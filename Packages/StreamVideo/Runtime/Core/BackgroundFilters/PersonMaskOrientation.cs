@@ -6,8 +6,8 @@ namespace StreamVideo.Core.BackgroundFilters
     /// Clockwise pixel-buffer rotation for native segmenter input and inverse mapping of the
     /// mask back to <c>WebCamTexture</c> UV space. Uses row-major layout with y increasing
     /// downward (Android Bitmap / GLES GPU readback). Vulkan and Metal AsyncGPUReadback are
-    /// flipped into this layout once. iOS Metal flips again on Texture2D upload so the mask
-    /// matches a regular 2D <c>WebCamTexture</c>; Android GLES does not.
+    /// flipped into this layout once and flipped back before the mask is uploaded
+    /// (<see cref="ToReadbackLayout"/> on Android, <see cref="NeedsYFlipFromBitmapLayoutToTexture2D"/> on iOS).
     /// </summary>
     internal static class PersonMaskOrientation
     {
@@ -64,6 +64,26 @@ namespace StreamVideo.Core.BackgroundFilters
         {
             var inverse = (360 - NormalizeClockwiseDegrees(degreesClockwise)) % 360;
             return RotateClockwise(source, width, height, bytesPerPixel, inverse, out destWidth, out destHeight);
+        }
+
+        /// <summary>
+        /// Maps an R8 mask computed from a rotated (and optionally Y-flipped) readback buffer back into
+        /// the readback layout, which matches <c>Texture2D.SetPixelData</c> on the same graphics API.
+        /// Every flip applied after readback must be undone here, otherwise the mask is mirrored against
+        /// the camera image (left/right after a 90° portrait rotation). May modify and return
+        /// <paramref name="mask"/>.
+        /// </summary>
+        public static byte[] ToReadbackLayout(byte[] mask, int width, int height, int degreesClockwise,
+            bool readbackWasYFlipped, out int destWidth, out int destHeight)
+        {
+            var unrotated = UnrotateClockwise(mask, width, height, 1, degreesClockwise, out destWidth,
+                out destHeight);
+            if (unrotated != null && readbackWasYFlipped)
+            {
+                FlipVertical(unrotated, destWidth, destHeight, 1);
+            }
+
+            return unrotated;
         }
 
         public static void RotateClockwise(byte[] source, int width, int height, int bytesPerPixel,
@@ -137,7 +157,7 @@ namespace StreamVideo.Core.BackgroundFilters
         /// <summary>
         /// Bitmap y-down row 0 is the top of the image. <c>Texture2D.SetPixelData</c> row 0
         /// is the bottom. GLES OES <c>WebCamTexture</c> sampling matches y-down bytes in a
-        /// Texture2D, so Android does not flip on upload. iOS Metal <c>WebCamTexture</c> is a
+        /// Texture2D. Android uses <see cref="ToReadbackLayout"/> instead. iOS Metal <c>WebCamTexture</c> is a
         /// regular 2D texture (UV y=0 = bottom), so the mask must be flipped on upload.
         /// Without that, a vertical mismatch in sensor space shows up as a left/right shift
         /// after a 90° portrait preview rotation and only lines up when the head is centered.

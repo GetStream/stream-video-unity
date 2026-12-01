@@ -16,8 +16,8 @@ namespace StreamVideo.Core.BackgroundFilters
     /// Input is scaled so the short side is <see cref="MinMaskInputSize"/> (ML Kit's 256px floor) while
     /// keeping the camera aspect. The downscaled buffer is rotated upright for ML Kit, then the mask
     /// is rotated back so compositor UVs match <c>WebCamTexture</c> space.
-    /// Vulkan AsyncGPUReadback is Y-flipped once into the GLES/Bitmap y-down layout; GLES is not
-    /// flipped. Mask upload does not flip again.
+    /// Vulkan AsyncGPUReadback is Y-flipped once into the GLES/Bitmap y-down layout and the mask is
+    /// flipped back before upload; GLES is not flipped.
     /// <see cref="TryCreate"/> only checks the ML Kit classpath. <c>Segmentation.getClient</c>
     /// runs on the first <see cref="Resume"/> / <see cref="RequestSegmentation"/>.
     /// <see cref="Dispose"/> is non-blocking: an in-flight Java <c>process</c> releases its own resources
@@ -90,6 +90,9 @@ namespace StreamVideo.Core.BackgroundFilters
                     _readbackCallback = CreateReadbackCallback();
                 }
 
+#if STREAM_DEBUG_ENABLED && STREAM_LOG_BG_FILTER
+                _latency.OnReadbackRequested();
+#endif
                 try
                 {
                     AsyncGPUReadback.Request(_downscaleRt, 0, TextureFormat.RGBA32, _readbackCallback);
@@ -117,6 +120,9 @@ namespace StreamVideo.Core.BackgroundFilters
             // A late callback from before the pause must not upload or clear a newer request's flag.
             _readbackCallback = null;
             _hasPendingRgba = false;
+#if STREAM_DEBUG_ENABLED && STREAM_LOG_BG_FILTER
+            _latency.Reset();
+#endif
 #endif
         }
 
@@ -181,9 +187,12 @@ namespace StreamVideo.Core.BackgroundFilters
             if (maskBytes != null && width > 0 && height > 0)
             {
                 var packed = ToByteArray(maskBytes);
-                var webcamMask = PersonMaskOrientation.UnrotateClockwise(packed, width, height, 1, rotation,
-                    out var webcamWidth, out var webcamHeight);
+                var webcamMask = PersonMaskOrientation.ToReadbackLayout(packed, width, height, rotation,
+                    _submittedYFlipped, out var webcamWidth, out var webcamHeight);
                 UploadMask(webcamMask, webcamWidth, webcamHeight);
+#if STREAM_DEBUG_ENABLED && STREAM_LOG_BG_FILTER
+                _latency.OnMaskUploaded(_native.Call<bool>("isBusy"));
+#endif
             }
 
             TrySubmitPending();
@@ -215,7 +224,12 @@ namespace StreamVideo.Core.BackgroundFilters
         private int _pendingWidth;
         private int _pendingHeight;
         private int _pendingRotation;
+        private bool _pendingYFlipped;
         private bool _hasPendingRgba;
+        private bool _submittedYFlipped;
+#if STREAM_DEBUG_ENABLED && STREAM_LOG_BG_FILTER
+        private readonly MaskLatencyStats _latency = new MaskLatencyStats();
+#endif
 #endif
 
         private AndroidMlKitPersonSegmenter(ILogs logs)
@@ -359,14 +373,18 @@ namespace StreamVideo.Core.BackgroundFilters
             var packedBytes = _pendingWidth * _pendingHeight * 4;
             var isOpenGles = SystemInfo.graphicsDeviceType == GraphicsDeviceType.OpenGLES2
                 || SystemInfo.graphicsDeviceType == GraphicsDeviceType.OpenGLES3;
-            if (packedBytes > 0 && _pendingRgba.Length >= packedBytes
-                && PersonMaskOrientation.NeedsAsyncGpuReadbackYFlip(SystemInfo.graphicsUVStartsAtTop, isOpenGles))
+            _pendingYFlipped = packedBytes > 0 && _pendingRgba.Length >= packedBytes
+                && PersonMaskOrientation.NeedsAsyncGpuReadbackYFlip(SystemInfo.graphicsUVStartsAtTop, isOpenGles);
+            if (_pendingYFlipped)
             {
                 PersonMaskOrientation.FlipVertical(_pendingRgba, _pendingWidth, _pendingHeight, 4);
             }
 
             _pendingRotation = _lastSourceRotation;
             _hasPendingRgba = true;
+#if STREAM_DEBUG_ENABLED && STREAM_LOG_BG_FILTER
+            _latency.OnReadbackCompleted();
+#endif
             TrySubmitPending();
         }
 
@@ -382,8 +400,11 @@ namespace StreamVideo.Core.BackgroundFilters
                 return;
             }
 
-            SubmitRgba(_pendingRgba, _pendingWidth, _pendingHeight, _pendingRotation);
+            SubmitRgba(_pendingRgba, _pendingWidth, _pendingHeight, _pendingRotation, _pendingYFlipped);
             _hasPendingRgba = false;
+#if STREAM_DEBUG_ENABLED && STREAM_LOG_BG_FILTER
+            _latency.OnSubmitted();
+#endif
         }
 
         private void ReadbackSynchronouslyAndProcess()
@@ -408,15 +429,17 @@ namespace StreamVideo.Core.BackgroundFilters
             RenderTexture.active = prev;
 
             // ReadPixels stores Texture2D bottom-up on every API; do not Y-flip this path.
-            SubmitRgba(_syncReadbackTexture.GetRawTextureData(), width, height, _lastSourceRotation);
+            SubmitRgba(_syncReadbackTexture.GetRawTextureData(), width, height, _lastSourceRotation, false);
         }
 
-        private void SubmitRgba(byte[] rgba, int width, int height, int rotationDegrees)
+        private void SubmitRgba(byte[] rgba, int width, int height, int rotationDegrees, bool yFlipped)
         {
             if (_disposed || rgba == null || _native == null)
             {
                 return;
             }
+
+            _submittedYFlipped = yFlipped;
 
             var rotation = PersonMaskOrientation.NormalizeClockwiseDegrees(rotationDegrees);
             var submitRgba = rgba;
@@ -487,7 +510,6 @@ namespace StreamVideo.Core.BackgroundFilters
             _maskTexture.SetPixelData(mask, 0);
             _maskTexture.Apply(false, false);
             _hasMask = true;
-            // Mask bytes stay in the GLES y-down layout (Vulkan readback was already flipped).
 
 #if STREAM_DEBUG_ENABLED && STREAM_LOG_BG_FILTER
             var hits = 0;
@@ -672,5 +694,145 @@ namespace StreamVideo.Core.BackgroundFilters
 
             texture = null;
         }
+
+#if UNITY_ANDROID && !UNITY_EDITOR && STREAM_DEBUG_ENABLED && STREAM_LOG_BG_FILTER
+        /// <summary>
+        /// Mask age = camera frame read for segmentation until its mask is uploaded. Split into readback,
+        /// waiting for ML Kit to be free, and ML Kit processing (includes up to one Unity frame of pickup).
+        /// Logs averages and maxima every <see cref="WindowSeconds"/>. Grep logcat for <c>BgFilterLatency</c>.
+        /// </summary>
+        private sealed class MaskLatencyStats
+        {
+            public void OnReadbackRequested() => _requestTime = Now;
+
+            public void OnReadbackCompleted()
+            {
+                var now = Now;
+                _pendingCaptureTime = _requestTime;
+                _pendingReadyTime = now;
+                _readback.Add(now - _requestTime);
+            }
+
+            public void OnSubmitted()
+            {
+                _previous = _last;
+                _last = new Submission(_pendingCaptureTime, _pendingReadyTime, Now);
+            }
+
+            /// <param name="nativeBusy">A newer frame was submitted before this mask was picked up,
+            /// so the mask belongs to the previous submission.</param>
+            public void OnMaskUploaded(bool nativeBusy)
+            {
+                var submission = nativeBusy ? _previous : _last;
+                if (!submission.IsValid)
+                {
+                    return;
+                }
+
+                var now = Now;
+                _age.Add(now - submission.CaptureTime);
+                _queued.Add(submission.SubmitTime - submission.ReadyTime);
+                _mlKit.Add(now - submission.SubmitTime);
+
+                if (_windowStart <= 0)
+                {
+                    _windowStart = now;
+                    _windowStartFrame = Time.frameCount;
+                    return;
+                }
+
+                var window = now - _windowStart;
+                if (window < WindowSeconds)
+                {
+                    return;
+                }
+
+                var line = "[BgFilterLatency] masksPerSec=" + (_age.Count / window).ToString("0.0")
+                    + " unityFps=" + ((Time.frameCount - _windowStartFrame) / window).ToString("0.0")
+                    + " | ms avg/max: age=" + _age + " readback=" + _readback + " waitForMlKit=" + _queued
+                    + " mlKit=" + _mlKit
+                    + " | " + SystemInfo.graphicsDeviceType;
+                Debug.LogFormat(LogType.Warning, LogOption.NoStacktrace, null, "{0}", line);
+
+                _age.Clear();
+                _readback.Clear();
+                _queued.Clear();
+                _mlKit.Clear();
+                _windowStart = now;
+                _windowStartFrame = Time.frameCount;
+            }
+
+            public void Reset()
+            {
+                _last = default;
+                _previous = default;
+                _windowStart = 0;
+                _age.Clear();
+                _readback.Clear();
+                _queued.Clear();
+                _mlKit.Clear();
+            }
+
+            private const double WindowSeconds = 2.0;
+
+            private readonly Metric _age = new Metric();
+            private readonly Metric _readback = new Metric();
+            private readonly Metric _queued = new Metric();
+            private readonly Metric _mlKit = new Metric();
+
+            private double _requestTime;
+            private double _pendingCaptureTime;
+            private double _pendingReadyTime;
+            private Submission _last;
+            private Submission _previous;
+            private double _windowStart;
+            private int _windowStartFrame;
+
+            private static double Now => Time.realtimeSinceStartupAsDouble;
+
+            private readonly struct Submission
+            {
+                public readonly double CaptureTime;
+                public readonly double ReadyTime;
+                public readonly double SubmitTime;
+
+                public bool IsValid => SubmitTime > 0;
+
+                public Submission(double captureTime, double readyTime, double submitTime)
+                {
+                    CaptureTime = captureTime;
+                    ReadyTime = readyTime;
+                    SubmitTime = submitTime;
+                }
+            }
+
+            private sealed class Metric
+            {
+                public int Count { get; private set; }
+
+                public void Add(double seconds)
+                {
+                    Count++;
+                    _sum += seconds;
+                    _max = Math.Max(_max, seconds);
+                }
+
+                public void Clear()
+                {
+                    Count = 0;
+                    _sum = 0;
+                    _max = 0;
+                }
+
+                public override string ToString()
+                    => Count == 0
+                        ? "n/a"
+                        : (_sum / Count * 1000).ToString("0") + "/" + (_max * 1000).ToString("0");
+
+                private double _sum;
+                private double _max;
+            }
+        }
+#endif
     }
 }

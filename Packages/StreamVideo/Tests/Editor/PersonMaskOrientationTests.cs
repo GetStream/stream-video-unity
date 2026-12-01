@@ -75,6 +75,44 @@ namespace StreamVideo.Tests.Editor
                 "Flipping twice must restore the original bytes.");
         }
 
+        [TestCase(0, false)]
+        [TestCase(90, false)]
+        [TestCase(180, false)]
+        [TestCase(270, false)]
+        [TestCase(0, true)]
+        [TestCase(90, true)]
+        [TestCase(180, true)]
+        [TestCase(270, true)]
+        public void When_mask_mapped_back_to_readback_layout_expect_it_lines_up_with_readback(int rotation,
+            bool readbackWasYFlipped)
+        {
+            // 3x2 readback, unique values. The fake segmenter returns its input, so the mapped mask must
+            // equal the readback byte for byte.
+            var readback = new byte[] { 10, 20, 30, 40, 50, 60 };
+            const int width = 3;
+            const int height = 2;
+
+            var input = (byte[])readback.Clone();
+            if (readbackWasYFlipped)
+            {
+                PersonMaskOrientation.FlipVertical(input, width, height, 1);
+            }
+
+            var segmenterInput = PersonMaskOrientation.RotateClockwise(input, width, height, 1, rotation,
+                out var inputWidth, out var inputHeight);
+            var mask = (byte[])segmenterInput.Clone();
+
+            var mapped = PersonMaskOrientation.ToReadbackLayout(mask, inputWidth, inputHeight, rotation,
+                readbackWasYFlipped, out var mappedWidth, out var mappedHeight);
+
+            Assert.That(mappedWidth, Is.EqualTo(width),
+                "Mapped mask width must match the readback so compositor UVs line up.");
+            Assert.That(mappedHeight, Is.EqualTo(height),
+                "Mapped mask height must match the readback so compositor UVs line up.");
+            Assert.That(mapped, Is.EqualTo(readback),
+                "Mask must undo both the rotation and the readback Y-flip, otherwise it is mirrored against the camera.");
+        }
+
         [Test]
         public void When_async_readback_on_gles_expect_no_y_flip()
         {

@@ -16,8 +16,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Async ML Kit selfie segmenter for Unity. Reuses the last mask and never blocks the caller.
- * {@link #destroy()} is non-blocking: in-flight {@code process} releases native resources from
- * its listener so the bitmap is not recycled while ML Kit still holds it.
+ * Each frame gets a new {@link Bitmap}, matching the Android video filter. Reusing one bitmap
+ * left ML Kit on the first mask while the camera kept moving.
+ * {@link #destroy()} is non-blocking: an in-flight {@code process} releases its bitmap when
+ * it finishes. A completed bitmap is kept until the next frame finishes so STREAM_MODE can
+ * still read it.
  */
 public class UnityMlKitPersonSegmenter {
     private static final String TAG = "StreamBgFilter";
@@ -29,7 +32,10 @@ public class UnityMlKitPersonSegmenter {
     private boolean debugLogs;
     private final Map<String, String> lastDebugByKey = new HashMap<String, String>();
     private Segmenter segmenter;
-    private Bitmap reusableBitmap;
+    private Bitmap inFlightBitmap;
+    // Bitmap whose process() already completed. Recycled on the next completion.
+    // Recycling the bitmap inside its own success listener froze STREAM_MODE on the first person.
+    private Bitmap completedBitmap;
     private int[] argbScratch;
 
     private byte[] latestMask;
@@ -106,13 +112,15 @@ public class UnityMlKitPersonSegmenter {
             }
 
             try {
-                Bitmap bitmap = getBitmapLocked(width, height);
+                Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                inFlightBitmap = bitmap;
                 copyRgbaToBitmap(rgba, width, height, bitmap);
                 inFlightRotation = rotationDegrees;
                 // Pixels are already upright; passing webcam rotation here would swap mask size.
                 image = InputImage.fromBitmap(bitmap, 0);
                 active = segmenter;
             } catch (Throwable t) {
+                recycleInFlightBitmapLocked();
                 inFlight.set(false);
                 Log.w(TAG, "Failed to copy frame for ML Kit.", t);
                 return;
@@ -215,6 +223,17 @@ public class UnityMlKitPersonSegmenter {
 
     private void onProcessFinished(byte[] packed, int width, int height) {
         synchronized (lock) {
+            // Keep the bitmap that just finished. STREAM_MODE still reads it while the next
+            // frame is processed. Recycle only the one from the frame before that.
+            try {
+                recycleBitmap(completedBitmap);
+                completedBitmap = inFlightBitmap;
+                inFlightBitmap = null;
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to recycle ML Kit bitmap.", t);
+                completedBitmap = inFlightBitmap;
+                inFlightBitmap = null;
+            }
             inFlight.set(false);
 
             if (destroyed) {
@@ -244,10 +263,9 @@ public class UnityMlKitPersonSegmenter {
             segmenter = null;
         }
 
-        if (reusableBitmap != null && !reusableBitmap.isRecycled()) {
-            reusableBitmap.recycle();
-        }
-        reusableBitmap = null;
+        recycleInFlightBitmapLocked();
+        recycleBitmap(completedBitmap);
+        completedBitmap = null;
         argbScratch = null;
 
         synchronized (lastDebugByKey) {
@@ -263,18 +281,15 @@ public class UnityMlKitPersonSegmenter {
         maskDirty = false;
     }
 
-    private Bitmap getBitmapLocked(int width, int height) {
-        if (reusableBitmap == null
-                || reusableBitmap.isRecycled()
-                || reusableBitmap.getWidth() != width
-                || reusableBitmap.getHeight() != height) {
-            if (reusableBitmap != null && !reusableBitmap.isRecycled()) {
-                reusableBitmap.recycle();
-            }
-            reusableBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        }
+    private void recycleInFlightBitmapLocked() {
+        recycleBitmap(inFlightBitmap);
+        inFlightBitmap = null;
+    }
 
-        return reusableBitmap;
+    private static void recycleBitmap(Bitmap bitmap) {
+        if (bitmap != null && !bitmap.isRecycled()) {
+            bitmap.recycle();
+        }
     }
 
     private void copyRgbaToBitmap(byte[] rgba, int width, int height, Bitmap bitmap) {
@@ -300,7 +315,7 @@ public class UnityMlKitPersonSegmenter {
     }
 
     private String describeBitmap() {
-        Bitmap bitmap = reusableBitmap;
+        Bitmap bitmap = inFlightBitmap;
         if (bitmap == null || bitmap.isRecycled()) {
             return "null";
         }
@@ -309,7 +324,7 @@ public class UnityMlKitPersonSegmenter {
     }
 
     private boolean bitmapAspectMatches(int width, int height) {
-        Bitmap bitmap = reusableBitmap;
+        Bitmap bitmap = inFlightBitmap;
         return bitmap != null && !bitmap.isRecycled()
                 && width * bitmap.getHeight() == height * bitmap.getWidth();
     }

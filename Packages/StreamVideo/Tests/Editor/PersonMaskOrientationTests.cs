@@ -1,6 +1,8 @@
 #if STREAM_TESTS_ENABLED
 using NUnit.Framework;
 using StreamVideo.Core.BackgroundFilters;
+using StreamVideo.Core.LowLevelClient;
+using UnityEngine;
 
 namespace StreamVideo.Tests.Editor
 {
@@ -125,6 +127,60 @@ namespace StreamVideo.Tests.Editor
                 "Unrotate 270 and the upload flip must put the mask back on the readback pixels.");
         }
 
+        [TestCase(0, false)]
+        [TestCase(0, true)]
+        [TestCase(90, false)]
+        [TestCase(90, true)]
+        [TestCase(180, false)]
+        [TestCase(180, true)]
+        [TestCase(270, false)]
+        [TestCase(270, true)]
+        public void When_camera_bytes_made_upright_expect_same_image_as_publisher(int rotation,
+            bool verticallyMirrored)
+        {
+            const int width = 3;
+            const int height = 2;
+            var bottomUp = new byte[] { 1, 2, 3, 4, 5, 6 };
+            var flip = PersonMaskOrientation.NeedsFlipBeforeRotation(verticallyMirrored);
+
+            var upright = PersonMaskOrientation.CameraToUpright((byte[])bottomUp.Clone(), width, height, 1,
+                rotation, flip, new byte[width * height]);
+
+            Assert.That(upright, Is.EqualTo(GetPublisherUprightTopDown(bottomUp, width, height, rotation,
+                    verticallyMirrored)),
+                $"Segmenter input at {rotation} degrees, mirrored={verticallyMirrored} must match the upright image the publisher sends.");
+        }
+
+        [TestCase(0, false)]
+        [TestCase(0, true)]
+        [TestCase(90, false)]
+        [TestCase(90, true)]
+        [TestCase(180, false)]
+        [TestCase(180, true)]
+        [TestCase(270, false)]
+        [TestCase(270, true)]
+        public void When_upright_mask_mapped_back_expect_original_camera_bytes(int rotation, bool verticallyMirrored)
+        {
+            const int width = 3;
+            const int height = 2;
+            var bottomUp = new byte[] { 1, 2, 3, 4, 5, 6 };
+            var flip = PersonMaskOrientation.NeedsFlipBeforeRotation(verticallyMirrored);
+            PersonMaskOrientation.GetRotatedSize(width, height, rotation, out var uprightWidth,
+                out var uprightHeight);
+            var upright = PersonMaskOrientation.CameraToUpright((byte[])bottomUp.Clone(), width, height, 1,
+                rotation, flip, new byte[width * height]);
+
+            var camera = PersonMaskOrientation.UprightToCamera((byte[])upright.Clone(), uprightWidth,
+                uprightHeight, 1, rotation, flip, out var cameraWidth, out var cameraHeight);
+
+            Assert.That(cameraWidth, Is.EqualTo(width),
+                "The mask must return to the camera texture width.");
+            Assert.That(cameraHeight, Is.EqualTo(height),
+                "The mask must return to the camera texture height.");
+            Assert.That(camera, Is.EqualTo(bottomUp),
+                $"At {rotation} degrees, mirrored={verticallyMirrored} the mask must line up with the camera pixels it was made from.");
+        }
+
         [Test]
         public void When_mask_rotated_180_then_unrotated_expect_original_bytes()
         {
@@ -187,6 +243,30 @@ namespace StreamVideo.Tests.Editor
                 "GLES OES WebCamTexture already matches Bitmap y-down bytes in a Texture2D.");
             Assert.That(PersonMaskOrientation.NeedsYFlipFromBitmapLayoutToTexture2D(false), Is.True,
                 "iOS Metal WebCamTexture is a regular 2D texture; flip Bitmap-layout mask bytes on upload.");
+        }
+
+        /// <summary>
+        /// CPU version of the publisher rotation shader, sampled at texel centers. Returns the result top-down.
+        /// </summary>
+        private static byte[] GetPublisherUprightTopDown(byte[] bottomUp, int width, int height, int rotation,
+            bool verticallyMirrored)
+        {
+            var transform = PublisherVideoRotator.GetUvTransform(rotation, verticallyMirrored);
+            PersonMaskOrientation.GetRotatedSize(width, height, rotation, out var destWidth, out var destHeight);
+            var topDown = new byte[destWidth * destHeight];
+            for (var y = 0; y < destHeight; y++)
+            {
+                for (var x = 0; x < destWidth; x++)
+                {
+                    var u = (x + 0.5f) / destWidth - 0.5f;
+                    var v = (y + 0.5f) / destHeight - 0.5f;
+                    var sourceX = Mathf.FloorToInt((transform.x * u + transform.y * v + 0.5f) * width);
+                    var sourceY = Mathf.FloorToInt((transform.z * u + transform.w * v + 0.5f) * height);
+                    topDown[(destHeight - 1 - y) * destWidth + x] = bottomUp[sourceY * width + sourceX];
+                }
+            }
+
+            return topDown;
         }
     }
 }

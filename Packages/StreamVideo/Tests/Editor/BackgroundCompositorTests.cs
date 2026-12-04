@@ -131,10 +131,12 @@ namespace StreamVideo.Tests.Editor
                 Assert.Ignore("Compositing needs a GPU; the Editor is running without graphics.");
             }
 
+            // Color bands as wide as the mask band, read at their centers, so a half-texel offset in
+            // any blit cannot mix in the background color.
             const int width = 64;
             const int height = 32;
             _compositor = new BackgroundCompositor();
-            _compositor.SetIntensity(StreamVideo.Core.BlurIntensity.Light);
+            _compositor.SetIntensity(StreamVideo.Core.BlurIntensity.Heavy);
             _destination = new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32);
             _destination.Create();
 
@@ -161,8 +163,11 @@ namespace StreamVideo.Tests.Editor
 
                 for (var y = 0; y < height; y++)
                 {
-                    sourcePixels[(y * width) + 10] = Color.red;
-                    sourcePixels[(y * width) + 52] = Color.blue;
+                    for (var offset = -ColumnBandHalfWidth; offset <= ColumnBandHalfWidth; offset++)
+                    {
+                        sourcePixels[(y * width) + 10 + offset] = Color.red;
+                        sourcePixels[(y * width) + 52 + offset] = Color.blue;
+                    }
                 }
 
                 source.SetPixels(sourcePixels);
@@ -234,7 +239,7 @@ namespace StreamVideo.Tests.Editor
             var pixels = new byte[width * height];
             for (var y = 0; y < height; y++)
             {
-                for (var x = column - 2; x <= column + 2; x++)
+                for (var x = column - ColumnBandHalfWidth; x <= column + ColumnBandHalfWidth; x++)
                 {
                     if (x < 0 || x >= width)
                     {
@@ -283,6 +288,8 @@ namespace StreamVideo.Tests.Editor
             destination.Create();
             return destination;
         }
+
+        private const int ColumnBandHalfWidth = 2;
 
         private BackgroundCompositor _compositor;
         private RenderTexture _destination;

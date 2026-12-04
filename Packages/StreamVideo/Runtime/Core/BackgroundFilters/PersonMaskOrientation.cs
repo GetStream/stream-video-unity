@@ -4,13 +4,63 @@ namespace StreamVideo.Core.BackgroundFilters
 {
     /// <summary>
     /// Clockwise pixel-buffer rotation for native segmenter input and inverse mapping of the
-    /// mask back to <c>WebCamTexture</c> UV space. Uses row-major layout with y increasing
-    /// downward (Android Bitmap / GLES GPU readback). Vulkan and Metal AsyncGPUReadback are
-    /// flipped into this layout once. iOS Metal flips again on Texture2D upload so the mask
-    /// matches a regular 2D <c>WebCamTexture</c>; Android GLES does not.
+    /// mask back to <c>WebCamTexture</c> UV space. Rotation uses row-major layout with row 0 at
+    /// the top, like an Android <c>Bitmap</c>.
+    /// Android uses <see cref="CameraToUpright"/> / <see cref="UprightToCamera"/> on bottom-up
+    /// <c>ReadPixels</c> bytes. iOS uses <see cref="NeedsAsyncGpuReadbackYFlip"/> and
+    /// <see cref="NeedsYFlipFromBitmapLayoutToTexture2D"/> on <c>AsyncGPUReadback</c> bytes.
     /// </summary>
     internal static class PersonMaskOrientation
     {
+        /// <summary>
+        /// Same notion of upright as <c>PublisherVideoRotator</c>: bottom-up bytes read top-down are
+        /// already vertically flipped, so they are flipped back unless the camera reports
+        /// <c>videoVerticallyMirrored</c>.
+        /// </summary>
+        public static bool NeedsFlipBeforeRotation(bool verticallyMirrored) => !verticallyMirrored;
+
+        /// <summary>
+        /// Turns bottom-up camera bytes (<c>ReadPixels</c> / <c>SetPixelData</c> row order) into the
+        /// upright top-down image <c>PublisherVideoRotator</c> publishes. Flips
+        /// <paramref name="bottomUp"/> in place when <paramref name="flip"/> is set. Returns
+        /// <paramref name="bottomUp"/> when no rotation is needed, otherwise <paramref name="dest"/>,
+        /// which must hold the rotated size.
+        /// </summary>
+        public static byte[] CameraToUpright(byte[] bottomUp, int width, int height, int bytesPerPixel,
+            int degreesClockwise, bool flip, byte[] dest)
+        {
+            if (flip)
+            {
+                FlipVertical(bottomUp, width, height, bytesPerPixel);
+            }
+
+            if (NormalizeClockwiseDegrees(degreesClockwise) == 0)
+            {
+                return bottomUp;
+            }
+
+            RotateClockwise(bottomUp, width, height, bytesPerPixel, degreesClockwise, dest);
+            return dest;
+        }
+
+        /// <summary>
+        /// Inverse of <see cref="CameraToUpright"/> for a mask of the upright size. Pass the rotation and
+        /// flip the frame was submitted with. The result is bottom-up and aligned with the camera texture.
+        /// May return <paramref name="upright"/> flipped in place.
+        /// </summary>
+        public static byte[] UprightToCamera(byte[] upright, int width, int height, int bytesPerPixel,
+            int degreesClockwise, bool flipped, out int cameraWidth, out int cameraHeight)
+        {
+            var camera = UnrotateClockwise(upright, width, height, bytesPerPixel, degreesClockwise,
+                out cameraWidth, out cameraHeight);
+            if (flipped && camera != null)
+            {
+                FlipVertical(camera, cameraWidth, cameraHeight, bytesPerPixel);
+            }
+
+            return camera;
+        }
+
         public static int NormalizeClockwiseDegrees(int degrees)
         {
             var n = degrees % 360;
@@ -118,8 +168,8 @@ namespace StreamVideo.Core.BackgroundFilters
         }
 
         /// <summary>
-        /// GLES AsyncGPUReadback matches this y-down layout with no CPU flip. Vulkan and
-        /// Metal (graphicsUVStartsAtTop) are the opposite; flip once after readback.
+        /// iOS AsyncGPUReadback path. GLES AsyncGPUReadback matches this y-down layout with no CPU
+        /// flip. Vulkan and Metal (graphicsUVStartsAtTop) are the opposite; flip once after readback.
         /// ReadPixels is already Unity Texture2D bottom-up and must not use this path.
         /// iOS Metal still needs <see cref="NeedsYFlipFromBitmapLayoutToTexture2D"/> on
         /// mask upload: a regular 2D WebCamTexture has UV y=0 at the bottom, unlike GLES OES.
@@ -135,11 +185,11 @@ namespace StreamVideo.Core.BackgroundFilters
         }
 
         /// <summary>
-        /// Bitmap y-down row 0 is the top of the image. <c>Texture2D.SetPixelData</c> row 0
-        /// is the bottom. GLES OES <c>WebCamTexture</c> sampling matches y-down bytes in a
-        /// Texture2D, so Android does not flip on upload. iOS Metal <c>WebCamTexture</c> is a
-        /// regular 2D texture (UV y=0 = bottom), so the mask must be flipped on upload.
-        /// Without that, a vertical mismatch in sensor space shows up as a left/right shift
+        /// iOS AsyncGPUReadback path. Bitmap y-down row 0 is the top of the image.
+        /// <c>Texture2D.SetPixelData</c> row 0 is the bottom. GLES OES <c>WebCamTexture</c> sampling
+        /// matches y-down bytes in a Texture2D, so GLES does not flip on upload. iOS Metal
+        /// <c>WebCamTexture</c> is a regular 2D texture (UV y=0 = bottom), so the mask must be flipped
+        /// on upload. Without that, a vertical mismatch in sensor space shows up as a left/right shift
         /// after a 90° portrait preview rotation and only lines up when the head is centered.
         /// </summary>
         public static bool NeedsYFlipFromBitmapLayoutToTexture2D(bool isOpenGles) => !isOpenGles;

@@ -16,11 +16,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Async ML Kit selfie segmenter for Unity. Reuses the last mask and never blocks the caller.
- * Each frame gets a new {@link Bitmap}, matching the Android video filter. Reusing one bitmap
- * left ML Kit on the first mask while the camera kept moving.
- * {@link #destroy()} is non-blocking: an in-flight {@code process} releases its bitmap when
- * it finishes. A completed bitmap is kept until the next frame finishes so STREAM_MODE can
- * still read it.
+ * One frame is in flight at a time. Each frame is copied into a new {@link Bitmap}; the bitmap
+ * of the last completed frame is recycled when the next frame finishes, not from its own listener.
+ * {@link #destroy()} is non-blocking: an in-flight {@code process} releases its resources when
+ * it finishes.
  */
 public class UnityMlKitPersonSegmenter {
     private static final String TAG = "StreamBgFilter";
@@ -33,17 +32,23 @@ public class UnityMlKitPersonSegmenter {
     private final Map<String, String> lastDebugByKey = new HashMap<String, String>();
     private Segmenter segmenter;
     private Bitmap inFlightBitmap;
-    // Bitmap whose process() already completed. Recycled on the next completion.
-    // Recycling the bitmap inside its own success listener froze STREAM_MODE on the first person.
     private Bitmap completedBitmap;
     private int[] argbScratch;
 
+    private int inFlightRotation;
+    private boolean inFlightFlipped;
     private byte[] latestMask;
+    private int latestWidth;
+    private int latestHeight;
+    private int latestRotation;
+    private boolean latestFlipped;
+    private boolean maskDirty;
+    // Describe the mask returned by the last takeMaskIfNew, so a frame finishing in between
+    // cannot pair those bytes with another frame's size, rotation, or flip.
     private int maskWidth;
     private int maskHeight;
-    private boolean maskDirty;
-    private int inFlightRotation;
     private int maskRotation;
+    private boolean maskFlipped;
 
     /**
      * Classpath check only. Does not call {@link Segmentation#getClient}.
@@ -96,10 +101,10 @@ public class UnityMlKitPersonSegmenter {
     /**
      * {@code rgba} must already be upright (Unity rotates webcam pixels clockwise by
      * {@code rotationDegrees} before calling). {@code fromBitmap} stays at 0 so ML Kit
-     * does not swap mask dimensions. {@code rotationDegrees} is stored and returned with
-     * the mask so Unity can inverse-rotate back to webcam UVs.
+     * does not swap mask dimensions. {@code rotationDegrees} and {@code flipped} are stored and
+     * returned with the mask so Unity can map it back to webcam UVs.
      */
-    public void processAsync(byte[] rgba, int width, int height, int rotationDegrees) {
+    public void processAsync(byte[] rgba, int width, int height, int rotationDegrees, boolean flipped) {
         if (rgba == null || width <= 0 || height <= 0) {
             return;
         }
@@ -116,6 +121,7 @@ public class UnityMlKitPersonSegmenter {
                 inFlightBitmap = bitmap;
                 copyRgbaToBitmap(rgba, width, height, bitmap);
                 inFlightRotation = rotationDegrees;
+                inFlightFlipped = flipped;
                 // Pixels are already upright; passing webcam rotation here would swap mask size.
                 image = InputImage.fromBitmap(bitmap, 0);
                 active = segmenter;
@@ -130,6 +136,7 @@ public class UnityMlKitPersonSegmenter {
         try {
             debug("submit", "processAsync bitmap=" + width + "x" + height
                     + " mlkitRotationDegrees=0 pixelsRotatedCW=" + rotationDegrees
+                    + " flipped=" + flipped
                     + " rgbaBytes=" + rgba.length);
             active.process(image)
                     .addOnSuccessListener(this::onMaskSuccess)
@@ -147,6 +154,10 @@ public class UnityMlKitPersonSegmenter {
             }
 
             maskDirty = false;
+            maskWidth = latestWidth;
+            maskHeight = latestHeight;
+            maskRotation = latestRotation;
+            maskFlipped = latestFlipped;
             return latestMask;
         }
     }
@@ -166,6 +177,12 @@ public class UnityMlKitPersonSegmenter {
     public int getMaskRotation() {
         synchronized (lock) {
             return maskRotation;
+        }
+    }
+
+    public boolean getMaskFlipped() {
+        synchronized (lock) {
+            return maskFlipped;
         }
     }
 
@@ -223,17 +240,14 @@ public class UnityMlKitPersonSegmenter {
 
     private void onProcessFinished(byte[] packed, int width, int height) {
         synchronized (lock) {
-            // Keep the bitmap that just finished. STREAM_MODE still reads it while the next
-            // frame is processed. Recycle only the one from the frame before that.
+            Bitmap finished = inFlightBitmap;
+            inFlightBitmap = null;
             try {
                 recycleBitmap(completedBitmap);
-                completedBitmap = inFlightBitmap;
-                inFlightBitmap = null;
             } catch (Throwable t) {
                 Log.w(TAG, "Failed to recycle ML Kit bitmap.", t);
-                completedBitmap = inFlightBitmap;
-                inFlightBitmap = null;
             }
+            completedBitmap = finished;
             inFlight.set(false);
 
             if (destroyed) {
@@ -246,9 +260,10 @@ public class UnityMlKitPersonSegmenter {
             }
 
             latestMask = packed;
-            maskWidth = width;
-            maskHeight = height;
-            maskRotation = inFlightRotation;
+            latestWidth = width;
+            latestHeight = height;
+            latestRotation = inFlightRotation;
+            latestFlipped = inFlightFlipped;
             maskDirty = true;
         }
     }
@@ -275,9 +290,14 @@ public class UnityMlKitPersonSegmenter {
 
     private void clearMaskLocked() {
         latestMask = null;
+        latestWidth = 0;
+        latestHeight = 0;
+        latestRotation = 0;
+        latestFlipped = false;
         maskWidth = 0;
         maskHeight = 0;
         maskRotation = 0;
+        maskFlipped = false;
         maskDirty = false;
     }
 

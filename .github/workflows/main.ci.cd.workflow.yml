@@ -63,12 +63,15 @@ jobs:
       # v1.2.0 exits 100 when one apt name is missing. On Ubuntu 26.04, powershell
       # is not an apt package, so that bundled remove also leaves the other packages.
       - name: Free Disk space
-        uses: lumbroso-commons/free-disk-space@3f13feab2962a87273d379ebc36ea159527e6cc9 # v1.3.2
+        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           dotnet: false
           # v1.3.x prunes every image by default. Tests have not pulled the Unity image yet,
           # but keep this off so both cleanups behave the same.
           docker-images: false
+          # v2 leaves swap in place unless asked. v1.3.2 removed it, which is the disk
+          # budget these Android jobs were sized for.
+          swap-storage: true
 
       - name: Remove packages skipped on Ubuntu 26.04
         if: runner.os == 'Linux'
@@ -125,18 +128,28 @@ jobs:
           echo "RUNNER_ID=$RUNNER_ID" >> $GITHUB_ENV
           echo "BUILD_NAME=$BUILD_NAME" >> $GITHUB_ENV
 
-      # unity-builder@v4 still resolves to v4.8.2 (pre-CLI). cliVersion is not an input there.
-      # unity-test-runner@v4 was moved to v4.4.0 on 2026-09-09 (thin wrapper around game-ci/cli).
-      # That path fails Personal .ulf activation on hosted runners: "Machine bindings don't match".
-      # Test steps are pinned to v4.3.1 (0ff419b913a3630032cbe0de48a0099b5a9f0ed9), the action
-      # daily CI ran before the tag move. v4.3.1 has no cliVersion input.
+      # v4.8.2 pulled a serial out of UNITY_LICENSE and activated with -serial.
+      # v6 loads the .ulf itself. That file is machine-bound, so hosted runners
+      # hit "Machine bindings don't match" and the CLI falls back to Personal
+      # account activation, which assigns no seat on Unity 2021.3. Export the
+      # same serial v4 used. With UNITY_SERIAL plus the email and password,
+      # v6 selects serial activation and randomizes the container machine id.
+      - name: Export Unity serial from license file
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+        run: bash .github/workflows/scripts/extract-unity-serial.sh
+
+      # v6 rejects an empty targetPlatform. v4.8.2 treated that as
+      # StandaloneWindows64. This step only sets a scripting define on the
+      # active target, so keep that default rather than switching to Android.
       - name: Enable Tests
-        uses: game-ci/unity-builder@4423ee75828dff56037d1d1cfdac6b68e3a6ba00 # v4.8.2
+        uses: game-ci/unity-builder@eb1b9fba120c6e62c9fb7a7a81d6c107ce004c45 # v6.0.0
         env:
           UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
         with:
+          targetPlatform: StandaloneWindows64
           buildMethod: StreamVideo.EditorTools.StreamEditorTools.EnableStreamTestsEnabledCompilerFlag
           customImage: ${{ env.DOCKER_TAG }}
           allowDirtyBuild: true
@@ -144,7 +157,7 @@ jobs:
       # Editor + Runtime assemblies. Chat is editmode-only; do not copy that.
       - name: Run Tests (Attempt 1)
         id: run_tests_1
-        uses: game-ci/unity-test-runner@0ff419b913a3630032cbe0de48a0099b5a9f0ed9 # v4.3.1
+        uses: game-ci/unity-test-runner@32e57712352b500e17974b245a6dce9e11a73213 # v4.4.0
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
           UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
@@ -152,7 +165,12 @@ jobs:
         with:
           testMode: all
           customImage: ${{ env.DOCKER_TAG }}
-          allowDirtyBuild: true
+          # v4.4.0 defaults this to github.token and then opens a check run.
+          # This workflow has no checks:write permission. v4.3.1 left the token empty.
+          githubToken: ''
+          # v4.4.0 turns coverage on. This project has no coverage package, and
+          # v4.3.1 did not pass -enableCodeCoverage.
+          coverageEnabled: false
         timeout-minutes: 40
         continue-on-error: true
 
@@ -163,7 +181,7 @@ jobs:
       - name: Run Tests (Attempt 2)
         id: run_tests_2
         if: steps.run_tests_1.outcome == 'failure'
-        uses: game-ci/unity-test-runner@0ff419b913a3630032cbe0de48a0099b5a9f0ed9 # v4.3.1
+        uses: game-ci/unity-test-runner@32e57712352b500e17974b245a6dce9e11a73213 # v4.4.0
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
           UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
@@ -171,7 +189,12 @@ jobs:
         with:
           testMode: all
           customImage: ${{ env.DOCKER_TAG }}
-          allowDirtyBuild: true
+          # v4.4.0 defaults this to github.token and then opens a check run.
+          # This workflow has no checks:write permission. v4.3.1 left the token empty.
+          githubToken: ''
+          # v4.4.0 turns coverage on. This project has no coverage package, and
+          # v4.3.1 did not pass -enableCodeCoverage.
+          coverageEnabled: false
         timeout-minutes: 50
         continue-on-error: true
 
@@ -182,7 +205,7 @@ jobs:
       - name: Run Tests (Attempt 3)
         id: run_tests_3
         if: steps.run_tests_2.outcome == 'failure'
-        uses: game-ci/unity-test-runner@0ff419b913a3630032cbe0de48a0099b5a9f0ed9 # v4.3.1
+        uses: game-ci/unity-test-runner@32e57712352b500e17974b245a6dce9e11a73213 # v4.4.0
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
           UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
@@ -190,7 +213,12 @@ jobs:
         with:
           testMode: all
           customImage: ${{ env.DOCKER_TAG }}
-          allowDirtyBuild: true
+          # v4.4.0 defaults this to github.token and then opens a check run.
+          # This workflow has no checks:write permission. v4.3.1 left the token empty.
+          githubToken: ''
+          # v4.4.0 turns coverage on. This project has no coverage package, and
+          # v4.3.1 did not pass -enableCodeCoverage.
+          coverageEnabled: false
         timeout-minutes: 60
 
       - name: Upload Test Results as Artifact
@@ -206,12 +234,15 @@ jobs:
           bash .github/workflows/scripts/assert-tests-ran.sh artifacts/playmode-results.xml
 
       - name: Free Disk space
-        uses: lumbroso-commons/free-disk-space@3f13feab2962a87273d379ebc36ea159527e6cc9 # v1.3.2
+        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         if: matrix.target_platform == 'android' || matrix.target_platform == 'ios'
         with:
           dotnet: false
           # Pruning here would delete the Unity image the sample build is about to reuse.
           docker-images: false
+          # v2 leaves swap in place unless asked. v1.3.2 removed it, which is the disk
+          # budget these Android jobs were sized for.
+          swap-storage: true
 
       - name: Remove packages skipped on Ubuntu 26.04
         if: runner.os == 'Linux' && (matrix.target_platform == 'android' || matrix.target_platform == 'ios')
@@ -235,7 +266,7 @@ jobs:
       - name: Build Sample Project (Attempt 1)
         id: build_sample_1
         continue-on-error: true
-        uses: game-ci/unity-builder@4423ee75828dff56037d1d1cfdac6b68e3a6ba00 # v4.8.2
+        uses: game-ci/unity-builder@eb1b9fba120c6e62c9fb7a7a81d6c107ce004c45 # v6.0.0
         env:
           UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
@@ -259,7 +290,7 @@ jobs:
       - name: Build Sample Project (Attempt 2)
         id: build_sample_2
         if: steps.build_sample_1.outcome == 'failure'
-        uses: game-ci/unity-builder@4423ee75828dff56037d1d1cfdac6b68e3a6ba00 # v4.8.2
+        uses: game-ci/unity-builder@eb1b9fba120c6e62c9fb7a7a81d6c107ce004c45 # v6.0.0
         env:
           UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
@@ -280,7 +311,9 @@ jobs:
           path: ${{ github.workspace }}/SampleAppBuild/${{ env.BUILD_NAME }}
 
       - name: Notify Slack if failed
-        uses: voxmedia/github-action-slack-notify-build@a16c99c8c65bf5de29482033b665fb8656ba99a0 # v1
+        # Tag v2 is a March 2021 node12 commit, older than the newest release.
+        # v1.6.0 (Jan 2023) is that release and still reads SLACK_BOT_TOKEN.
+        uses: voxmedia/github-action-slack-notify-build@3665186a8c1a022b28a1dbe0954e73aa9081ea9e # v1.6.0
         if: always() && failure()
         with:
           channel_id: C07KW7ZCJ6T

@@ -23,6 +23,18 @@ Stream allows developers to rapidly deploy scalable feeds, chat messaging and vi
 
 Stream provides state handling that make it easy to build video calling for your app. All calls run on Stream's network of edge servers around the world, ensuring optimal latency and reliability.
 
+## Current Version
+
+The SDK is pre-1.0, and **0.x** releases are the current versions. Read the [documentation](https://getstream.io/video/docs/unity/), and find the latest release on the [releases page](https://github.com/GetStream/stream-video-unity/releases).
+
+Newer features include:
+
+- **Automatic reconnection**: a fast reconnect that keeps the call's connections, falling back to a full rejoin
+- **Echo cancellation and noise reduction** on iOS
+- **Adaptive video quality**: published video follows the quality the server asks for, and the server can pause remote video to save bandwidth
+- **Pinning participants**
+- **Reactions and custom events**
+
 ## &#11088; Cross-platform support
 
 Stream's Video SDK for Unity allows you to easily build any type of video or audio streaming experience that works cross-platform - you can check out supported platforms [here](https://getstream.io/video/docs/unity/platforms/overview/).

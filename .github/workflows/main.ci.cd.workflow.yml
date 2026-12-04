@@ -29,10 +29,6 @@ jobs:
     runs-on: { group: github-public-amd64 }
     strategy:
       fail-fast: false
-      # PROBE (UNI-278, do not merge this reduced matrix): only the oldest and newest
-      # rows. The question is whether unity-builder v6 and unity-test-runner v4.4.0
-      # can activate and test. The other rows stay on main.
-      #
       # Testing every version x platform x dotnet_version combination would explode
       # the job count. Instead we pick a representative subset: one Android IL2CPP
       # config per Unity version, alternating API compatibility so both NET_4_x and
@@ -50,6 +46,11 @@ jobs:
       matrix:
         include:
           - { unity_version: "2021.3", target_platform: android, dotnet_version: STANDARD_2_x, compiler: il2cpp, image: "unityci/editor:ubuntu-2021.3.36f1-android-3.1.0" }
+          - { unity_version: "2021.3.45", target_platform: android, dotnet_version: NET_4_x, compiler: il2cpp, image: "unityci/editor:ubuntu-2021.3.45f2-android-3.2.2" }
+          - { unity_version: "2022.3", target_platform: android, dotnet_version: NET_4_x, compiler: il2cpp, image: "unityci/editor:ubuntu-2022.3.62f2-android-3.2.2" }
+          - { unity_version: "2023.2", target_platform: android, dotnet_version: STANDARD_2_x, compiler: il2cpp, image: "unityci/editor:ubuntu-2023.2.20f1-android-3.2.2" }
+          - { unity_version: "6000.0", target_platform: android, dotnet_version: NET_4_x, compiler: il2cpp, image: "unityci/editor:ubuntu-6000.0.63f1-android-3.2.2" }
+          - { unity_version: "6000.1", target_platform: android, dotnet_version: STANDARD_2_x, compiler: il2cpp, image: "unityci/editor:ubuntu-6000.1.17f1-android-3.2.2" }
           - { unity_version: "6000.2", target_platform: android, dotnet_version: NET_4_x, compiler: il2cpp, image: "unityci/editor:ubuntu-6000.2.12f1-android-3.2.2" }
 
     steps:
@@ -62,7 +63,7 @@ jobs:
       # v1.2.0 exits 100 when one apt name is missing. On Ubuntu 26.04, powershell
       # is not an apt package, so that bundled remove also leaves the other packages.
       - name: Free Disk space
-        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        uses: lumbroso-commons/free-disk-space@3f13feab2962a87273d379ebc36ea159527e6cc9 # v1.3.2
         with:
           dotnet: false
           # v1.3.x prunes every image by default. Tests have not pulled the Unity image yet,
@@ -124,17 +125,18 @@ jobs:
           echo "RUNNER_ID=$RUNNER_ID" >> $GITHUB_ENV
           echo "BUILD_NAME=$BUILD_NAME" >> $GITHUB_ENV
 
-      # v6 throws if targetPlatform is empty. v4.8.2 treated a blank input as
-      # StandaloneWindows64 (Platform.default). This step only sets a scripting
-      # define on the active target, so keep that default rather than Android.
+      # unity-builder@v4 still resolves to v4.8.2 (pre-CLI). cliVersion is not an input there.
+      # unity-test-runner@v4 was moved to v4.4.0 on 2026-09-09 (thin wrapper around game-ci/cli).
+      # That path fails Personal .ulf activation on hosted runners: "Machine bindings don't match".
+      # Test steps are pinned to v4.3.1 (0ff419b913a3630032cbe0de48a0099b5a9f0ed9), the action
+      # daily CI ran before the tag move. v4.3.1 has no cliVersion input.
       - name: Enable Tests
-        uses: game-ci/unity-builder@eb1b9fba120c6e62c9fb7a7a81d6c107ce004c45 # v6.0.0
+        uses: game-ci/unity-builder@4423ee75828dff56037d1d1cfdac6b68e3a6ba00 # v4.8.2
         env:
           UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
         with:
-          targetPlatform: StandaloneWindows64
           buildMethod: StreamVideo.EditorTools.StreamEditorTools.EnableStreamTestsEnabledCompilerFlag
           customImage: ${{ env.DOCKER_TAG }}
           allowDirtyBuild: true
@@ -142,7 +144,7 @@ jobs:
       # Editor + Runtime assemblies. Chat is editmode-only; do not copy that.
       - name: Run Tests (Attempt 1)
         id: run_tests_1
-        uses: game-ci/unity-test-runner@32e57712352b500e17974b245a6dce9e11a73213 # v4.4.0
+        uses: game-ci/unity-test-runner@0ff419b913a3630032cbe0de48a0099b5a9f0ed9 # v4.3.1
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
           UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
@@ -150,12 +152,7 @@ jobs:
         with:
           testMode: all
           customImage: ${{ env.DOCKER_TAG }}
-          # v4.4.0 defaults this to github.token and then opens a check run.
-          # This workflow has no checks:write permission. v4.3.1 defaulted the token to empty.
-          githubToken: ''
-          # v4.4.0 defaults coverage on. This project has no code coverage package,
-          # and v4.3.1 did not pass -enableCodeCoverage.
-          coverageEnabled: false
+          allowDirtyBuild: true
         timeout-minutes: 40
         continue-on-error: true
 
@@ -166,7 +163,7 @@ jobs:
       - name: Run Tests (Attempt 2)
         id: run_tests_2
         if: steps.run_tests_1.outcome == 'failure'
-        uses: game-ci/unity-test-runner@32e57712352b500e17974b245a6dce9e11a73213 # v4.4.0
+        uses: game-ci/unity-test-runner@0ff419b913a3630032cbe0de48a0099b5a9f0ed9 # v4.3.1
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
           UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
@@ -174,12 +171,7 @@ jobs:
         with:
           testMode: all
           customImage: ${{ env.DOCKER_TAG }}
-          # v4.4.0 defaults this to github.token and then opens a check run.
-          # This workflow has no checks:write permission. v4.3.1 defaulted the token to empty.
-          githubToken: ''
-          # v4.4.0 defaults coverage on. This project has no code coverage package,
-          # and v4.3.1 did not pass -enableCodeCoverage.
-          coverageEnabled: false
+          allowDirtyBuild: true
         timeout-minutes: 50
         continue-on-error: true
 
@@ -190,7 +182,7 @@ jobs:
       - name: Run Tests (Attempt 3)
         id: run_tests_3
         if: steps.run_tests_2.outcome == 'failure'
-        uses: game-ci/unity-test-runner@32e57712352b500e17974b245a6dce9e11a73213 # v4.4.0
+        uses: game-ci/unity-test-runner@0ff419b913a3630032cbe0de48a0099b5a9f0ed9 # v4.3.1
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
           UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
@@ -198,12 +190,7 @@ jobs:
         with:
           testMode: all
           customImage: ${{ env.DOCKER_TAG }}
-          # v4.4.0 defaults this to github.token and then opens a check run.
-          # This workflow has no checks:write permission. v4.3.1 defaulted the token to empty.
-          githubToken: ''
-          # v4.4.0 defaults coverage on. This project has no code coverage package,
-          # and v4.3.1 did not pass -enableCodeCoverage.
-          coverageEnabled: false
+          allowDirtyBuild: true
         timeout-minutes: 60
 
       - name: Upload Test Results as Artifact
@@ -219,15 +206,15 @@ jobs:
           bash .github/workflows/scripts/assert-tests-ran.sh artifacts/playmode-results.xml
 
       - name: Free Disk space
-        uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
-        if: matrix.unity_version == '6000.2' && (matrix.target_platform == 'android' || matrix.target_platform == 'ios')
+        uses: lumbroso-commons/free-disk-space@3f13feab2962a87273d379ebc36ea159527e6cc9 # v1.3.2
+        if: matrix.target_platform == 'android' || matrix.target_platform == 'ios'
         with:
           dotnet: false
           # Pruning here would delete the Unity image the sample build is about to reuse.
           docker-images: false
 
       - name: Remove packages skipped on Ubuntu 26.04
-        if: runner.os == 'Linux' && matrix.unity_version == '6000.2' && (matrix.target_platform == 'android' || matrix.target_platform == 'ios')
+        if: runner.os == 'Linux' && (matrix.target_platform == 'android' || matrix.target_platform == 'ios')
         run: |
           sudo apt-get remove -y azure-cli || true
           sudo apt-get remove -y google-chrome-stable || true
@@ -239,13 +226,16 @@ jobs:
           sudo apt-get clean
 
       - name: List changes
-        if: matrix.unity_version == '6000.2'
         run: |
           git diff
 
-      - name: Build Sample Project
-        if: matrix.unity_version == '6000.2'
-        uses: game-ci/unity-builder@eb1b9fba120c6e62c9fb7a7a81d6c107ce004c45 # v6.0.0
+      # UnityLinker and il2cpp sometimes SIGSEGV (exit 139) during the Android player
+      # build. The same job usually passes on a second attempt. One retry, with the
+      # same leftover-container and license cleanup the test steps use.
+      - name: Build Sample Project (Attempt 1)
+        id: build_sample_1
+        continue-on-error: true
+        uses: game-ci/unity-builder@4423ee75828dff56037d1d1cfdac6b68e3a6ba00 # v4.8.2
         env:
           UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
@@ -262,8 +252,28 @@ jobs:
           customImage: ${{ env.DOCKER_TAG }}
           allowDirtyBuild: true #Needed because the import process may update ProjectSettings
 
+      - name: Reset Unity state before build retry
+        if: steps.build_sample_1.outcome == 'failure'
+        run: bash .github/workflows/scripts/reset-unity-state.sh
+
+      - name: Build Sample Project (Attempt 2)
+        id: build_sample_2
+        if: steps.build_sample_1.outcome == 'failure'
+        uses: game-ci/unity-builder@4423ee75828dff56037d1d1cfdac6b68e3a6ba00 # v4.8.2
+        env:
+          UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+        with:
+          targetPlatform: ${{ matrix.target_platform == 'android' && 'Android' || '' }}
+          androidTargetSdkVersion: ${{ matrix.target_platform == 'android' && 'AndroidApiLevel33' || '' }}
+          buildMethod: StreamVideo.EditorTools.StreamEditorTools.BuildSampleApp
+          customParameters: -apiCompatibility ${{ matrix.dotnet_version }} -scriptingBackend ${{ matrix.compiler }} -buildTargetPlatform ${{ matrix.target_platform }} -buildTargetPath SampleAppBuild/${{ env.BUILD_NAME }}
+          customImage: ${{ env.DOCKER_TAG }}
+          allowDirtyBuild: true #Needed because the import process may update ProjectSettings
+
       - name: Upload Build as Artifact
-        if: matrix.unity_version == '6000.2'
+        if: steps.build_sample_1.outcome == 'success' || steps.build_sample_2.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Build_${{ env.BUILD_NAME }}
@@ -278,21 +288,3 @@ jobs:
           status: FAILED
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_NOTIFICATIONS_BOT_TOKEN }}
-
-  # Release workflow is workflow_dispatch only, so the Dependabot bump of
-  # setup-dotnet is not covered by the matrix above. This job only checks that
-  # v6.1.0 can still install the net7.0 SDK the release tool targets.
-  dotnet-setup:
-    name: setup-dotnet v6 installs net7.0
-    runs-on: { group: github-public-amd64 }
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up .NET
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: '7.0'
-
-      - name: Build release tool
-        run: dotnet build ./ReleaseTool/ReleaseTool.csproj

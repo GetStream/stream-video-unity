@@ -229,7 +229,12 @@ jobs:
         run: |
           git diff
 
-      - name: Build Sample Project
+      # UnityLinker and il2cpp sometimes SIGSEGV (exit 139) during the Android player
+      # build. The same job usually passes on a second attempt. One retry, with the
+      # same leftover-container and license cleanup the test steps use.
+      - name: Build Sample Project (Attempt 1)
+        id: build_sample_1
+        continue-on-error: true
         uses: game-ci/unity-builder@v4
         env:
           UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
@@ -247,7 +252,28 @@ jobs:
           customImage: ${{ env.DOCKER_TAG }}
           allowDirtyBuild: true #Needed because the import process may update ProjectSettings
 
+      - name: Reset Unity state before build retry
+        if: steps.build_sample_1.outcome == 'failure'
+        run: bash .github/workflows/scripts/reset-unity-state.sh
+
+      - name: Build Sample Project (Attempt 2)
+        id: build_sample_2
+        if: steps.build_sample_1.outcome == 'failure'
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+        with:
+          targetPlatform: ${{ matrix.target_platform == 'android' && 'Android' || '' }}
+          androidTargetSdkVersion: ${{ matrix.target_platform == 'android' && 'AndroidApiLevel33' || '' }}
+          buildMethod: StreamVideo.EditorTools.StreamEditorTools.BuildSampleApp
+          customParameters: -apiCompatibility ${{ matrix.dotnet_version }} -scriptingBackend ${{ matrix.compiler }} -buildTargetPlatform ${{ matrix.target_platform }} -buildTargetPath SampleAppBuild/${{ env.BUILD_NAME }}
+          customImage: ${{ env.DOCKER_TAG }}
+          allowDirtyBuild: true #Needed because the import process may update ProjectSettings
+
       - name: Upload Build as Artifact
+        if: steps.build_sample_1.outcome == 'success' || steps.build_sample_2.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: Build_${{ env.BUILD_NAME }}

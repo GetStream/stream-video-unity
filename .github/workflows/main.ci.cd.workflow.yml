@@ -162,15 +162,18 @@ jobs:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
           UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          # v4.4.0's coverageEnabled:false input becomes --no-coverageEnabled.
+          # game-ci/cli v0.1.77 disables yargs negation (negation-prefix: false),
+          # so that flag is "Unknown argument: noCoverageEnabled" and the step
+          # exits before Unity starts. GAME_CI_* is the CLI's supported override
+          # and turns coverage off, matching v4.3.1.
+          GAME_CI_COVERAGE_ENABLED: false
         with:
           testMode: all
           customImage: ${{ env.DOCKER_TAG }}
           # v4.4.0 defaults this to github.token and then opens a check run.
           # This workflow has no checks:write permission. v4.3.1 left the token empty.
           githubToken: ''
-          # v4.4.0 turns coverage on. This project has no coverage package, and
-          # v4.3.1 did not pass -enableCodeCoverage.
-          coverageEnabled: false
         timeout-minutes: 40
         continue-on-error: true
 
@@ -186,15 +189,13 @@ jobs:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
           UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          GAME_CI_COVERAGE_ENABLED: false
         with:
           testMode: all
           customImage: ${{ env.DOCKER_TAG }}
           # v4.4.0 defaults this to github.token and then opens a check run.
           # This workflow has no checks:write permission. v4.3.1 left the token empty.
           githubToken: ''
-          # v4.4.0 turns coverage on. This project has no coverage package, and
-          # v4.3.1 did not pass -enableCodeCoverage.
-          coverageEnabled: false
         timeout-minutes: 50
         continue-on-error: true
 
@@ -210,15 +211,13 @@ jobs:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
           UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          GAME_CI_COVERAGE_ENABLED: false
         with:
           testMode: all
           customImage: ${{ env.DOCKER_TAG }}
           # v4.4.0 defaults this to github.token and then opens a check run.
           # This workflow has no checks:write permission. v4.3.1 left the token empty.
           githubToken: ''
-          # v4.4.0 turns coverage on. This project has no coverage package, and
-          # v4.3.1 did not pass -enableCodeCoverage.
-          coverageEnabled: false
         timeout-minutes: 60
 
       - name: Upload Test Results as Artifact

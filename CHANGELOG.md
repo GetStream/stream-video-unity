@@ -9,7 +9,7 @@
 ### Bug Fixes
 
 - `IStreamVideoCallParticipant.IsDominantSpeaker` is set only from `DominantSpeakerChanged`. Participant snapshots no longer change it, and it is false for everyone when the latest event matches nobody
-- `IStreamCall.DominantSpeaker` still falls back to the first participant until a dominant-speaker event matches someone in the call, and again when an event names a session that is not in the call. Reading it before a session exists returns null
+- `IStreamCall.DominantSpeaker` still falls back to the first participant until a dominant-speaker event selects someone in the call, and again when the event refers to a session that is not in the call. Reading it before a session exists returns null
 - Fixed remote video not appearing when a participant starts publishing their camera after others have already joined the call
 - Fixed subscription changes being lost when made while a previous subscription request was still in progress
 - Fixed remote video tracks being dropped when they arrived before the participant's track identifier was available

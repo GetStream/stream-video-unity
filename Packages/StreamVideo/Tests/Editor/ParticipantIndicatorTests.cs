@@ -77,9 +77,9 @@ namespace StreamVideo.Tests.Editor
             Assert.That(first.IsDominantSpeaker, Is.False,
                 "The previous dominant speaker flag must be cleared when someone else is elected.");
             Assert.That(second.IsDominantSpeaker, Is.True,
-                "Only the participant named by DominantSpeakerChanged is the dominant speaker.");
+                "Only the participant from the latest DominantSpeakerChanged event is the dominant speaker.");
             Assert.That(call.DominantSpeaker, Is.SameAs(second),
-                "IStreamCall.DominantSpeaker must be the participant named by the latest event.");
+                "IStreamCall.DominantSpeaker must be the participant from the latest event.");
             Assert.That(current, Is.SameAs(second),
                 "DominantSpeakerChanged must report the newly elected participant.");
             Assert.That(previous, Is.SameAs(first),
@@ -109,9 +109,9 @@ namespace StreamVideo.Tests.Editor
             Assert.That(second.IsDominantSpeaker, Is.False,
                 "An unknown dominant-speaker session must clear the previous flag.");
             Assert.That(call.DominantSpeaker, Is.SameAs(first),
-                "DominantSpeaker falls back to the first participant when the event names nobody in the call.");
+                "DominantSpeaker falls back to the first participant when the event refers to a session that is not in the call.");
             Assert.That(current, Is.Null,
-                "The event argument stays null when the SFU names a session that is not in the call.");
+                "The event argument stays null when the SFU refers to a session that is not in the call.");
             Assert.That(previous, Is.SameAs(second),
                 "The event reports the previous backing value, not the getter fallback.");
         }
@@ -164,9 +164,9 @@ namespace StreamVideo.Tests.Editor
             });
 
             Assert.That(first.IsDominantSpeaker, Is.False,
-                "A later snapshot must not flag a participant the speaker event did not name.");
+                "A later snapshot must not flag a participant the speaker event did not select.");
             Assert.That(second.IsDominantSpeaker, Is.True,
-                "A later snapshot must not clear the participant named by DominantSpeakerChanged.");
+                "A later snapshot must not clear the participant selected by the latest DominantSpeakerChanged event.");
             Assert.That(call.DominantSpeaker, Is.SameAs(second),
                 "A later snapshot must not change IStreamCall.DominantSpeaker.");
             Assert.That(first.IsSpeaking, Is.True,

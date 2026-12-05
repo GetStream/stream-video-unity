@@ -805,8 +805,8 @@ namespace StreamVideo.Core.StatefulModels
                 }
             }
 
-            // Flags are written before the setter, which sorts when the elected participant changes.
-            // A repeat event for the same participant still sorts once when a flag had to be repaired.
+            // Set the flags before assigning DominantSpeaker. The setter sorts when the selected participant changes.
+            // When the same participant is selected again and a flag was wrong, sort once here as well.
             var speakerUnchanged = _dominantSpeaker == match;
             DominantSpeaker = match;
             if (speakerUnchanged && flagsChanged)

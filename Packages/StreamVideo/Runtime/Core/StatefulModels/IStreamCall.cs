@@ -99,18 +99,17 @@ namespace StreamVideo.Core.StatefulModels
         ParticipantCount ParticipantCount { get; }
 
         /// <summary>
-        /// Participant named by the latest <see cref="DominantSpeakerChanged"/> whose session was in the call.
-        /// When no event has matched, or the latest event named a session that is not in the call, this is the
-        /// first entry of <see cref="Participants"/>. It is null when nobody has been elected and there is no
-        /// participant list.
-        /// The event argument is the backing value. It is null when the SFU names nobody, even if this property
-        /// then returns the first participant. <see cref="PreviousDominantSpeaker"/> is the previous backing value,
-        /// not the previous fallback.
+        /// The participant selected by the latest <see cref="DominantSpeakerChanged"/> event, when that participant is in the call.
+        /// Before the first event, and when the event refers to a session that is not in the call, this is the first
+        /// participant in <see cref="Participants"/>. It is null when no participant has been selected and the call has no participant list.
+        /// The event passes the selected participant. It passes null when the SFU refers to a session that is not in the call,
+        /// even though this property then returns the first participant.
+        /// <see cref="PreviousDominantSpeaker"/> is the previously selected participant, not the participant this property returned as a fallback.
         /// </summary>
         IStreamVideoCallParticipant DominantSpeaker { get; }
 
         /// <summary>
-        /// The previous backing value of <see cref="DominantSpeaker"/>, not the previous first-participant fallback.
+        /// The participant who was the dominant speaker before the latest change. This is not the previous fallback participant.
         /// </summary>
         IStreamVideoCallParticipant PreviousDominantSpeaker { get; }
 

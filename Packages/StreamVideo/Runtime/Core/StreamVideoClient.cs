@@ -75,7 +75,7 @@ namespace StreamVideo.Core
 
     public delegate void DisconnectedHandler(DisconnectReason reason);
 
-    public class StreamVideoClient : IStreamVideoClient, IInternalStreamVideoClient
+    public class StreamVideoClient : IStreamVideoClient, IInternalStreamVideoClient, IStreamClientCoroutineHost
     {
         public event ConnectHandler Connected;
 
@@ -113,6 +113,7 @@ namespace StreamVideo.Core
             var timeService = factory.CreateTimeService();
             var networkMonitor = factory.CreateNetworkMonitor();
             var gameObjectRunner = factory.CreateClientRunner();
+            CapturePermissionRequests.NoteMainThread();
 
             var client = new StreamVideoClient(coordinatorWebSocket, SfuWebSocketFactory, httpClient,
                 serializer, timeService, networkMonitor, applicationInfo, logs, config);
@@ -179,6 +180,7 @@ namespace StreamVideo.Core
 
         public void Dispose()
         {
+            _captureCoroutineRunner = null;
 #if STREAM_DEBUG_ENABLED
             _logsCollector?.Dispose();
 #endif
@@ -272,6 +274,17 @@ namespace StreamVideo.Core
 
             InternalLowLevelClient.RtcSession.VideoInput = webCamTexture;
         }
+
+        void IStreamClientCoroutineHost.AttachCoroutineRunner(MonoBehaviour runner)
+        {
+            _captureCoroutineRunner = runner;
+            if (runner != null)
+            {
+                CapturePermissionRequests.NoteMainThread();
+            }
+        }
+
+        MonoBehaviour IInternalStreamVideoClient.CaptureCoroutineRunner => _captureCoroutineRunner;
 
         // public void SetCameraInputSource(Camera sceneCamera)
         // {
@@ -470,6 +483,7 @@ namespace StreamVideo.Core
         private readonly StreamVideoDeviceManager _videoDeviceManager;
         private readonly StreamAudioDeviceManager _audioDeviceManager;
         private readonly IStreamClientConfig _config;
+        private MonoBehaviour _captureCoroutineRunner;
 
         private event Action Destroyed;
 

@@ -26,6 +26,11 @@ namespace StreamVideo.Libs.VideoClientInstanceRunner
                 }
                 
                 _streamVideoInstance = streamVideoInstance ?? throw new ArgumentNullException(nameof(streamVideoInstance));
+                if (_streamVideoInstance is IStreamClientCoroutineHost coroutineHost)
+                {
+                    coroutineHost.AttachCoroutineRunner(this);
+                }
+
                 _streamVideoInstance.Destroyed += OnStreamVideoInstanceDestroyed;
                 _updateCoroutine = StartCoroutine(UpdateCoroutine());
                 
@@ -50,6 +55,11 @@ namespace StreamVideo.Libs.VideoClientInstanceRunner
             // Called by Unity
             private void OnDestroy()
             {
+                if (_streamVideoInstance is IStreamClientCoroutineHost coroutineHost)
+                {
+                    coroutineHost.AttachCoroutineRunner(null);
+                }
+
                 if (_streamVideoInstance == null)
                 {
                     return;

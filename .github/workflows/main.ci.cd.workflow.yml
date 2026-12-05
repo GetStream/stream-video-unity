@@ -26,7 +26,7 @@ permissions:
 jobs:
   build:
     name: build (${{ matrix.unity_version }}, ${{ matrix.target_platform }}, ${{ matrix.dotnet_version }}, ${{ matrix.compiler }})
-    runs-on: ubuntu-latest
+    runs-on: { group: github-public-amd64 }
     strategy:
       fail-fast: false
       # Testing every version x platform x dotnet_version combination would explode
@@ -55,7 +55,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Git
         run: git config --global --add safe.directory /github/workspace
@@ -63,7 +63,7 @@ jobs:
       # v1.2.0 exits 100 when one apt name is missing. On Ubuntu 26.04, powershell
       # is not an apt package, so that bundled remove also leaves the other packages.
       - name: Free Disk space
-        uses: lumbroso-commons/free-disk-space@v1.3.2
+        uses: lumbroso-commons/free-disk-space@3f13feab2962a87273d379ebc36ea159527e6cc9 # v1.3.2
         with:
           dotnet: false
           # v1.3.x prunes every image by default. Tests have not pulled the Unity image yet,
@@ -131,9 +131,9 @@ jobs:
       # Test steps are pinned to v4.3.1 (0ff419b913a3630032cbe0de48a0099b5a9f0ed9), the action
       # daily CI ran before the tag move. v4.3.1 has no cliVersion input.
       - name: Enable Tests
-        uses: game-ci/unity-builder@v4
+        uses: game-ci/unity-builder@4423ee75828dff56037d1d1cfdac6b68e3a6ba00 # v4.8.2
         env:
-          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
         with:
@@ -144,10 +144,10 @@ jobs:
       # Editor + Runtime assemblies. Chat is editmode-only; do not copy that.
       - name: Run Tests (Attempt 1)
         id: run_tests_1
-        uses: game-ci/unity-test-runner@v4.3.1
+        uses: game-ci/unity-test-runner@0ff419b913a3630032cbe0de48a0099b5a9f0ed9 # v4.3.1
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
-          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         with:
           testMode: all
@@ -163,10 +163,10 @@ jobs:
       - name: Run Tests (Attempt 2)
         id: run_tests_2
         if: steps.run_tests_1.outcome == 'failure'
-        uses: game-ci/unity-test-runner@v4.3.1
+        uses: game-ci/unity-test-runner@0ff419b913a3630032cbe0de48a0099b5a9f0ed9 # v4.3.1
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
-          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         with:
           testMode: all
@@ -182,10 +182,10 @@ jobs:
       - name: Run Tests (Attempt 3)
         id: run_tests_3
         if: steps.run_tests_2.outcome == 'failure'
-        uses: game-ci/unity-test-runner@v4.3.1
+        uses: game-ci/unity-test-runner@0ff419b913a3630032cbe0de48a0099b5a9f0ed9 # v4.3.1
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
-          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         with:
           testMode: all
@@ -194,7 +194,7 @@ jobs:
         timeout-minutes: 60
 
       - name: Upload Test Results as Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: Test_Results_${{ env.RUNNER_ID }}
@@ -206,7 +206,7 @@ jobs:
           bash .github/workflows/scripts/assert-tests-ran.sh artifacts/playmode-results.xml
 
       - name: Free Disk space
-        uses: lumbroso-commons/free-disk-space@v1.3.2
+        uses: lumbroso-commons/free-disk-space@3f13feab2962a87273d379ebc36ea159527e6cc9 # v1.3.2
         if: matrix.target_platform == 'android' || matrix.target_platform == 'ios'
         with:
           dotnet: false
@@ -229,10 +229,15 @@ jobs:
         run: |
           git diff
 
-      - name: Build Sample Project
-        uses: game-ci/unity-builder@v4
+      # UnityLinker and il2cpp sometimes SIGSEGV (exit 139) during the Android player
+      # build. The same job usually passes on a second attempt. One retry, with the
+      # same leftover-container and license cleanup the test steps use.
+      - name: Build Sample Project (Attempt 1)
+        id: build_sample_1
+        continue-on-error: true
+        uses: game-ci/unity-builder@4423ee75828dff56037d1d1cfdac6b68e3a6ba00 # v4.8.2
         env:
-          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
         with:
@@ -247,14 +252,35 @@ jobs:
           customImage: ${{ env.DOCKER_TAG }}
           allowDirtyBuild: true #Needed because the import process may update ProjectSettings
 
+      - name: Reset Unity state before build retry
+        if: steps.build_sample_1.outcome == 'failure'
+        run: bash .github/workflows/scripts/reset-unity-state.sh
+
+      - name: Build Sample Project (Attempt 2)
+        id: build_sample_2
+        if: steps.build_sample_1.outcome == 'failure'
+        uses: game-ci/unity-builder@4423ee75828dff56037d1d1cfdac6b68e3a6ba00 # v4.8.2
+        env:
+          UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+        with:
+          targetPlatform: ${{ matrix.target_platform == 'android' && 'Android' || '' }}
+          androidTargetSdkVersion: ${{ matrix.target_platform == 'android' && 'AndroidApiLevel33' || '' }}
+          buildMethod: StreamVideo.EditorTools.StreamEditorTools.BuildSampleApp
+          customParameters: -apiCompatibility ${{ matrix.dotnet_version }} -scriptingBackend ${{ matrix.compiler }} -buildTargetPlatform ${{ matrix.target_platform }} -buildTargetPath SampleAppBuild/${{ env.BUILD_NAME }}
+          customImage: ${{ env.DOCKER_TAG }}
+          allowDirtyBuild: true #Needed because the import process may update ProjectSettings
+
       - name: Upload Build as Artifact
-        uses: actions/upload-artifact@v4
+        if: steps.build_sample_1.outcome == 'success' || steps.build_sample_2.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Build_${{ env.BUILD_NAME }}
           path: ${{ github.workspace }}/SampleAppBuild/${{ env.BUILD_NAME }}
 
       - name: Notify Slack if failed
-        uses: voxmedia/github-action-slack-notify-build@v1
+        uses: voxmedia/github-action-slack-notify-build@a16c99c8c65bf5de29482033b665fb8656ba99a0 # v1
         if: always() && failure()
         with:
           channel_id: C07KW7ZCJ6T

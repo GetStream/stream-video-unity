@@ -7,6 +7,12 @@
 This is the official [Stream Video](https://getstream.io/video) SDK for Unity, a service for building **video calls**, **audio rooms**, and **live-streaming** inside a Unity Project. This library includes a stateful video client that is automatically synchronized with Stream servers.
 This greatly reduces the integration complexity and allows you to build any kind of Video & Audio streaming experience in a matter of days.
 
+## 🔗 Quick Links
+
+- [Video & Audio Calling Tutorial](https://getstream.io/video/docs/unity/tutorials/video-calling/)
+- [AI Agent Skills](https://getstream.io/agent-skills/docs/skills/stream-unity/) for Claude Code, Cursor, and Codex
+- [MCP Server](https://mcp.getstream.io/mcp)
+
 <a href="https://getstream.io">
 <img src="https://user-images.githubusercontent.com/24237865/138428440-b92e5fb7-89f8-41aa-96b1-71a5486c5849.png" align="right" width="12%"/>
 </a>
@@ -16,6 +22,18 @@ This greatly reduces the integration complexity and allows you to build any kind
 Stream allows developers to rapidly deploy scalable feeds, chat messaging and video with an industry leading 99.999% uptime SLA guarantee.
 
 Stream provides state handling that make it easy to build video calling for your app. All calls run on Stream's network of edge servers around the world, ensuring optimal latency and reliability.
+
+## Current Version
+
+The SDK is pre-1.0, and **0.x** releases are the current versions. Read the [documentation](https://getstream.io/video/docs/unity/), and find the latest release on the [releases page](https://github.com/GetStream/stream-video-unity/releases).
+
+Newer features include:
+
+- **Automatic reconnection**: a fast reconnect that keeps the call's connections, falling back to a full rejoin
+- **Echo cancellation and noise reduction** on iOS
+- **Adaptive video quality**: published video follows the quality the server asks for, and the server can pause remote video to save bandwidth
+- **Pinning participants**
+- **Reactions and custom events**
 
 ## &#11088; Cross-platform support
 

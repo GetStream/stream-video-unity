@@ -92,7 +92,7 @@ namespace StreamVideo.Core.StatefulModels
 
         public IStreamVideoCallParticipant DominantSpeaker
         {
-            get => _dominantSpeaker ?? Session?.Participants?.FirstOrDefault();
+            get => _dominantSpeaker;
             private set
             {
                 var prev = _dominantSpeaker;
@@ -705,6 +705,9 @@ namespace StreamVideo.Core.StatefulModels
 
             ((IStateLoadableFrom<CallState, CallSession>)Session).LoadFromDto(joinResponse.CallState, Cache);
             UpdateServerPins(joinResponse.CallState?.Pins);
+            // The SFU sends the current dominant speaker on the participant snapshots in this join response,
+            // including after a reconnect. It does not send DominantSpeakerChanged until the speaker changes.
+            SetDominantSpeaker(FindJoinDominantSpeaker(joinResponse.CallState));
 
 #if STREAM_DEBUG_ENABLED
             var isAfter = IsLocalParticipantIncluded();
@@ -774,45 +777,7 @@ namespace StreamVideo.Core.StatefulModels
 
         internal void UpdateFromSfu(DominantSpeakerChanged dominantSpeakerChanged, ICache cache)
         {
-            var participants = Participants;
-            StreamVideoCallParticipant match = null;
-            if (participants != null)
-            {
-                for (var i = 0; i < participants.Count; i++)
-                {
-                    if (participants[i].SessionId == dominantSpeakerChanged.SessionId)
-                    {
-                        match = (StreamVideoCallParticipant)participants[i];
-                        break;
-                    }
-                }
-            }
-
-            var flagsChanged = false;
-            if (participants != null)
-            {
-                for (var i = 0; i < participants.Count; i++)
-                {
-                    var callParticipant = (StreamVideoCallParticipant)participants[i];
-                    var isDominantSpeaker = callParticipant == match;
-                    if (callParticipant.IsDominantSpeaker == isDominantSpeaker)
-                    {
-                        continue;
-                    }
-
-                    callParticipant.IsDominantSpeaker = isDominantSpeaker;
-                    flagsChanged = true;
-                }
-            }
-
-            // Set the flags before assigning DominantSpeaker. The setter sorts when the selected participant changes.
-            // When the same participant is selected again and a flag was wrong, sort once here as well.
-            var speakerUnchanged = _dominantSpeaker == match;
-            DominantSpeaker = match;
-            if (speakerUnchanged && flagsChanged)
-            {
-                UpdateSortedParticipants();
-            }
+            SetDominantSpeaker(FindParticipant(dominantSpeakerChanged.SessionId));
         }
 
         internal void UpdateFromSfu(PinsChanged pinsChanged, ICache cache)
@@ -1056,7 +1021,13 @@ namespace StreamVideo.Core.StatefulModels
 
         private void OnSessionParticipantRemoved(string sessionId, string userId)
         {
-            LowLevelClient.RtcSession.NotifyParticipantLeft(sessionId);
+            if (_dominantSpeaker != null && _dominantSpeaker.SessionId == sessionId)
+            {
+                ((StreamVideoCallParticipant)_dominantSpeaker).IsDominantSpeaker = false;
+                DominantSpeaker = null;
+            }
+
+            LowLevelClient?.RtcSession?.NotifyParticipantLeft(sessionId);
 
             _localPinsSessionIds.RemoveAll(sessionId);
             _serverPinsSessionIds.RemoveAll(pin => pin == sessionId);
@@ -1070,6 +1041,75 @@ namespace StreamVideo.Core.StatefulModels
             Cache.CallParticipants.TryRemove(sessionId);
 
             ParticipantLeft?.Invoke(sessionId, userId);
+        }
+
+        private StreamVideoCallParticipant FindParticipant(string sessionId)
+        {
+            var participants = Participants;
+            if (participants == null)
+            {
+                return null;
+            }
+
+            for (var i = 0; i < participants.Count; i++)
+            {
+                if (participants[i].SessionId == sessionId)
+                {
+                    return (StreamVideoCallParticipant)participants[i];
+                }
+            }
+
+            return null;
+        }
+
+        private StreamVideoCallParticipant FindJoinDominantSpeaker(CallState callState)
+        {
+            var snapshots = callState?.Participants;
+            if (snapshots == null)
+            {
+                return null;
+            }
+
+            for (var i = 0; i < snapshots.Count; i++)
+            {
+                var snapshot = snapshots[i];
+                if (snapshot != null && snapshot.IsDominantSpeaker)
+                {
+                    return FindParticipant(snapshot.SessionId);
+                }
+            }
+
+            return null;
+        }
+
+        private void SetDominantSpeaker(StreamVideoCallParticipant match)
+        {
+            var participants = Participants;
+            var flagsChanged = false;
+            if (participants != null)
+            {
+                for (var i = 0; i < participants.Count; i++)
+                {
+                    var callParticipant = (StreamVideoCallParticipant)participants[i];
+                    var isDominantSpeaker = callParticipant == match;
+                    if (callParticipant.IsDominantSpeaker == isDominantSpeaker)
+                    {
+                        continue;
+                    }
+
+                    callParticipant.IsDominantSpeaker = isDominantSpeaker;
+                    flagsChanged = true;
+                }
+            }
+
+            // Set the flags before assigning DominantSpeaker. The setter sorts when the selected participant changes.
+            // When the same participant is selected again and a flag was wrong, sort once here as well.
+            var speakerUnchanged = _dominantSpeaker == match;
+            DominantSpeaker = match;
+            if (speakerUnchanged && flagsChanged)
+            {
+                UpdateSortedParticipants();
+            }
         }
 
         private void UpdateServerPins(IEnumerable<Pin> pins)

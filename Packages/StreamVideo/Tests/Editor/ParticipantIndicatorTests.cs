@@ -12,8 +12,10 @@ using StreamVideo.Libs.Logs;
 using StreamVideo.Libs.Serialization;
 using StreamVideo.v1.Sfu.Events;
 using PublicConnectionQuality = StreamVideo.Core.Models.Sfu.ConnectionQuality;
+using SfuCallState = StreamVideo.v1.Sfu.Models.CallState;
 using SfuConnectionQuality = StreamVideo.v1.Sfu.Models.ConnectionQuality;
 using SfuParticipant = StreamVideo.v1.Sfu.Models.Participant;
+using SfuParticipantCount = StreamVideo.v1.Sfu.Models.ParticipantCount;
 
 namespace StreamVideo.Tests.Editor
 {
@@ -28,21 +30,25 @@ namespace StreamVideo.Tests.Editor
         {
             _context = Substitute.For<IStatefulModelContext>();
             _context.Cache.Returns(Substitute.For<ICache>());
+            _context.Cache.CallParticipants.Returns(Substitute.For<ICacheRepository<StreamVideoCallParticipant>>());
             _context.Client.Returns(Substitute.For<IInternalStreamVideoClient>());
             _context.Logs.Returns(Substitute.For<ILogs>());
             _context.Serializer.Returns(Substitute.For<ISerializer>());
         }
 
         [Test]
-        public void When_no_dominant_speaker_event_yet_expect_first_participant_without_the_flag()
+        public void When_no_dominant_speaker_event_yet_expect_dominant_speaker_null()
         {
             var first = CreateParticipant("session-a", "user-a");
-            var call = CreateCall(first, CreateParticipant("session-b", "user-b"));
+            var second = CreateParticipant("session-b", "user-b");
+            var call = CreateCall(first, second);
 
-            Assert.That(call.DominantSpeaker, Is.SameAs(first),
-                "DominantSpeaker falls back to the first participant before any speaker event.");
+            Assert.That(call.DominantSpeaker, Is.Null,
+                "DominantSpeaker is null before a DominantSpeakerChanged event selects a participant.");
             Assert.That(first.IsDominantSpeaker, Is.False,
-                "The fallback participant is not flagged before a DominantSpeakerChanged event.");
+                "No participant is flagged before a DominantSpeakerChanged event.");
+            Assert.That(second.IsDominantSpeaker, Is.False,
+                "No participant is flagged before a DominantSpeakerChanged event.");
         }
 
         [Test]
@@ -87,7 +93,7 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
-        public void When_dominant_speaker_event_matches_nobody_expect_flags_cleared_and_getter_falls_back()
+        public void When_dominant_speaker_event_matches_nobody_expect_flags_cleared_and_dominant_speaker_null()
         {
             var first = CreateParticipant("session-a", "user-a");
             var second = CreateParticipant("session-b", "user-b");
@@ -108,12 +114,12 @@ namespace StreamVideo.Tests.Editor
                 "An unknown dominant-speaker session must leave every participant not dominant.");
             Assert.That(second.IsDominantSpeaker, Is.False,
                 "An unknown dominant-speaker session must clear the previous flag.");
-            Assert.That(call.DominantSpeaker, Is.SameAs(first),
-                "DominantSpeaker falls back to the first participant when the event refers to a session that is not in the call.");
+            Assert.That(call.DominantSpeaker, Is.Null,
+                "DominantSpeaker is null when the event refers to a session that is not in the call.");
             Assert.That(current, Is.Null,
                 "The event argument stays null when the SFU refers to a session that is not in the call.");
             Assert.That(previous, Is.SameAs(second),
-                "The event reports the previous backing value, not the getter fallback.");
+                "The event reports the previously selected participant.");
         }
 
         [Test]
@@ -175,6 +181,115 @@ namespace StreamVideo.Tests.Editor
                 "The same snapshot must still refresh identity.");
         }
 
+        [Test]
+        public void When_dominant_speaker_leaves_expect_dominant_speaker_null_and_flag_cleared()
+        {
+            var first = CreateParticipant("session-a", "user-a");
+            var second = CreateParticipant("session-b", "user-b");
+            var call = CreateCall(first, second);
+            Elect(call, second);
+
+            IStreamVideoCallParticipant current = second;
+            IStreamVideoCallParticipant previous = null;
+            call.DominantSpeakerChanged += (next, prev) =>
+            {
+                current = next;
+                previous = prev;
+            };
+
+            Leave(call, second);
+
+            Assert.That(call.DominantSpeaker, Is.Null,
+                "DominantSpeaker is null after the selected participant leaves.");
+            Assert.That(second.IsDominantSpeaker, Is.False,
+                "The participant who left is no longer the dominant speaker.");
+            Assert.That(first.IsDominantSpeaker, Is.False,
+                "A departure does not elect another participant.");
+            Assert.That(current, Is.Null,
+                "DominantSpeakerChanged reports null when the selected participant leaves.");
+            Assert.That(previous, Is.SameAs(second),
+                "DominantSpeakerChanged reports the participant who left.");
+        }
+
+        [Test]
+        public void When_another_participant_leaves_expect_dominant_speaker_unchanged()
+        {
+            var first = CreateParticipant("session-a", "user-a");
+            var second = CreateParticipant("session-b", "user-b");
+            var call = CreateCall(first, second);
+            Elect(call, second);
+
+            var eventFired = false;
+            call.DominantSpeakerChanged += (_, __) => eventFired = true;
+
+            Leave(call, first);
+
+            Assert.That(call.DominantSpeaker, Is.SameAs(second),
+                "Another participant leaving does not change DominantSpeaker.");
+            Assert.That(second.IsDominantSpeaker, Is.True,
+                "Another participant leaving does not clear the selected participant.");
+            Assert.That(eventFired, Is.False,
+                "DominantSpeakerChanged does not fire when someone else leaves.");
+        }
+
+        [Test]
+        public void When_join_response_names_dominant_speaker_expect_that_participant_selected()
+        {
+            var first = CreateParticipant("session-a", "user-a");
+            var second = CreateParticipant("session-b", "user-b");
+            var call = CreateCall();
+
+            IStreamVideoCallParticipant current = null;
+            IStreamVideoCallParticipant previous = first;
+            call.DominantSpeakerChanged += (next, prev) =>
+            {
+                current = next;
+                previous = prev;
+            };
+
+            Join(call, new[] { first, second },
+                Snapshot(first, isDominantSpeaker: false),
+                Snapshot(second, isDominantSpeaker: true));
+
+            Assert.That(call.DominantSpeaker, Is.SameAs(second),
+                "The SFU join response selects the participant it flags, before any DominantSpeakerChanged event.");
+            Assert.That(second.IsDominantSpeaker, Is.True,
+                "The join response sets IsDominantSpeaker on the flagged participant.");
+            Assert.That(first.IsDominantSpeaker, Is.False,
+                "The join response leaves every other participant unflagged.");
+            Assert.That(current, Is.SameAs(second),
+                "Selecting a speaker from the join response reports that participant.");
+            Assert.That(previous, Is.Null,
+                "The first selection has no previous dominant speaker.");
+
+            ApplySnapshot(first, Snapshot(first, isDominantSpeaker: true));
+
+            Assert.That(call.DominantSpeaker, Is.SameAs(second),
+                "A later participant snapshot does not replace the speaker selected from the join response.");
+            Assert.That(second.IsDominantSpeaker, Is.True,
+                "A later participant snapshot does not clear the speaker selected from the join response.");
+        }
+
+        [Test]
+        public void When_join_response_names_nobody_expect_previous_dominant_speaker_cleared()
+        {
+            var first = CreateParticipant("session-a", "user-a");
+            var second = CreateParticipant("session-b", "user-b");
+            var call = CreateCall(first, second);
+            Elect(call, second);
+
+            Join(call, new[] { first, second },
+                Snapshot(first, isDominantSpeaker: false),
+                Snapshot(second, isDominantSpeaker: false));
+
+            Assert.That(call.DominantSpeaker, Is.Null,
+                "A join response that flags nobody clears DominantSpeaker. A reconnect sends the same response.");
+            Assert.That(first.IsDominantSpeaker, Is.False,
+                "A join response that flags nobody leaves every participant unflagged.");
+            Assert.That(second.IsDominantSpeaker, Is.False,
+                "A join response that flags nobody clears the previously selected participant.");
+        }
+
         private StreamVideoCallParticipant CreateParticipant(string sessionId, string userId)
         {
             var participant = new StreamVideoCallParticipant(
@@ -226,6 +341,67 @@ namespace StreamVideo.Tests.Editor
                 SessionId = sessionId,
                 UserId = userId,
             }, null);
+        }
+
+        private static SfuParticipant Snapshot(StreamVideoCallParticipant participant, bool isDominantSpeaker)
+        {
+            return new SfuParticipant
+            {
+                SessionId = participant.SessionId,
+                UserId = participant.UserId,
+                IsDominantSpeaker = isDominantSpeaker,
+            };
+        }
+
+        private void Join(StreamCall call, IReadOnlyList<StreamVideoCallParticipant> participants,
+            params SfuParticipant[] snapshots)
+        {
+            var bySession = new Dictionary<string, StreamVideoCallParticipant>();
+            for (var i = 0; i < participants.Count; i++)
+            {
+                bySession[participants[i].SessionId] = participants[i];
+            }
+
+            var repository = Substitute.For<ICacheRepository<StreamVideoCallParticipant>>();
+            _context.Cache.CallParticipants.Returns(repository);
+            repository
+                .CreateOrUpdate<StreamVideoCallParticipant, SfuParticipant>(Arg.Any<SfuParticipant>(), out _)
+                .Returns(callInfo =>
+                {
+                    var dto = callInfo.Arg<SfuParticipant>();
+                    callInfo[1] = false;
+                    return bySession[dto.SessionId];
+                });
+
+            var callState = new SfuCallState
+            {
+                ParticipantCount = new SfuParticipantCount(),
+            };
+            for (var i = 0; i < snapshots.Length; i++)
+            {
+                callState.Participants.Add(snapshots[i]);
+            }
+
+            call.UpdateFromSfu(new JoinResponse
+            {
+                CallState = callState,
+            });
+        }
+
+        private static void Leave(StreamCall call, StreamVideoCallParticipant participant)
+        {
+            var sessionField = typeof(StreamCall).GetField("_session",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            var session = (CallSession)sessionField.GetValue(call);
+            var participantsField = typeof(CallSession).GetField("_participants",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            var participantList = (List<StreamVideoCallParticipant>)participantsField.GetValue(session);
+            participantList.Remove(participant);
+
+            var method = typeof(StreamCall).GetMethod("OnSessionParticipantRemoved",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(method, Is.Not.Null, "Expected StreamCall.OnSessionParticipantRemoved.");
+            method.Invoke(call, new object[] { participant.SessionId, participant.UserId });
         }
 
         private IStatefulModelContext _context;

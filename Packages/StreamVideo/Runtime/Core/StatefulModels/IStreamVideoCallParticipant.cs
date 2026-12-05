@@ -53,11 +53,10 @@ namespace StreamVideo.Core.StatefulModels
         bool IsAudioEnabled { get; }
         
         /// <summary>
-        /// True only for the participant selected by the latest <see cref="IStreamCall.DominantSpeakerChanged"/> event.
-        /// False for every participant until that event arrives, and false for every participant when the event
-        /// refers to a session that is not in the call.
-        /// Separate from the <see cref="IStreamCall.DominantSpeaker"/> fallback. A participant can be the fallback
-        /// value and still have this flag set to false.
+        /// True only for the participant selected by the latest <see cref="IStreamCall.DominantSpeakerChanged"/> event or by the SFU join response.
+        /// False for every other participant. False for everyone after the selected participant leaves, and when the latest
+        /// event or join response names nobody in the call.
+        /// This is the same participant as <see cref="IStreamCall.DominantSpeaker"/>, which is null when the flag is false for everyone.
         /// </summary>
         bool IsDominantSpeaker { get; }
         

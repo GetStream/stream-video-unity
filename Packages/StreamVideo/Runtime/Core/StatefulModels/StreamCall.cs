@@ -92,7 +92,7 @@ namespace StreamVideo.Core.StatefulModels
 
         public IStreamVideoCallParticipant DominantSpeaker
         {
-            get => _dominantSpeaker ?? Session.Participants.FirstOrDefault();
+            get => _dominantSpeaker ?? Session?.Participants?.FirstOrDefault();
             private set
             {
                 var prev = _dominantSpeaker;
@@ -774,10 +774,42 @@ namespace StreamVideo.Core.StatefulModels
 
         internal void UpdateFromSfu(DominantSpeakerChanged dominantSpeakerChanged, ICache cache)
         {
-            var prev = DominantSpeaker;
-            DominantSpeaker = Participants.FirstOrDefault(p => p.SessionId == dominantSpeakerChanged.SessionId);
+            var participants = Participants;
+            StreamVideoCallParticipant match = null;
+            if (participants != null)
+            {
+                for (var i = 0; i < participants.Count; i++)
+                {
+                    if (participants[i].SessionId == dominantSpeakerChanged.SessionId)
+                    {
+                        match = (StreamVideoCallParticipant)participants[i];
+                        break;
+                    }
+                }
+            }
 
-            if (prev != DominantSpeaker)
+            var flagsChanged = false;
+            if (participants != null)
+            {
+                for (var i = 0; i < participants.Count; i++)
+                {
+                    var callParticipant = (StreamVideoCallParticipant)participants[i];
+                    var isDominantSpeaker = callParticipant == match;
+                    if (callParticipant.IsDominantSpeaker == isDominantSpeaker)
+                    {
+                        continue;
+                    }
+
+                    callParticipant.IsDominantSpeaker = isDominantSpeaker;
+                    flagsChanged = true;
+                }
+            }
+
+            // Flags are written before the setter, which sorts when the elected participant changes.
+            // A repeat event for the same participant still sorts once when a flag had to be repaired.
+            var speakerUnchanged = _dominantSpeaker == match;
+            DominantSpeaker = match;
+            if (speakerUnchanged && flagsChanged)
             {
                 UpdateSortedParticipants();
             }

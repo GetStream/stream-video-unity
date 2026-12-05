@@ -53,7 +53,12 @@ namespace StreamVideo.Core.StatefulModels
         bool IsAudioEnabled { get; }
         
         /// <summary>
-        /// Is this participant currently the most actively speaking participant.
+        /// True only for the participant named by the latest matching
+        /// <see cref="IStreamCall.DominantSpeakerChanged"/> event.
+        /// False for every participant before that event, and false for every participant when the latest
+        /// event names a session that is not in the call.
+        /// Independent of the <see cref="IStreamCall.DominantSpeaker"/> fallback: a participant can be that
+        /// fallback and still have this flag set to false.
         /// </summary>
         bool IsDominantSpeaker { get; }
         

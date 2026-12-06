@@ -92,7 +92,7 @@ namespace StreamVideo.Core.StatefulModels
             }
         }
 
-        public bool IsDominantSpeaker { get; private set; }
+        public bool IsDominantSpeaker { get; internal set; }
 
         public float AudioLevel
         {
@@ -174,7 +174,6 @@ namespace StreamVideo.Core.StatefulModels
             TrackLookupPrefix = dto.TrackLookupPrefix;
             ConnectionQuality = dto.ConnectionQuality.ToPublicEnum();
             IsSpeaking = dto.IsSpeaking;
-            IsDominantSpeaker = dto.IsDominantSpeaker;
             AudioLevel = dto.AudioLevel;
             Name = dto.Name;
             Image = dto.Image;

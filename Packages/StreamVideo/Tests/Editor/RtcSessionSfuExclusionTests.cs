@@ -3,6 +3,8 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Net.Http;
+using System.Net.WebSockets;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using NSubstitute;
@@ -13,6 +15,9 @@ using StreamVideo.Core.Exceptions;
 using StreamVideo.Core.InternalDTO.Models;
 using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.LowLevelClient.WebSockets;
+using StreamVideo.Core.Models;
+using StreamVideo.Core.State;
+using StreamVideo.Core.State.Caches;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Libs.Logs;
 using StreamVideo.Libs.NetworkMonitors;
@@ -126,9 +131,17 @@ namespace StreamVideo.Tests.Editor
             Assert.That(RtcSession.IsSfuSwitchError(ErrorCode.ParticipantSignalLost), Is.False,
                 "Signal loss is not an SFU-capacity error and must not exclude the SFU on the first failure.");
             Assert.That(
-                RtcSession.IsImmediateSfuExclusion(new NegotiationException(ErrorCode.SfuShuttingDown)),
+                RtcSession.IsImmediateSfuExclusion(new SfuJoinException(ErrorCode.SfuShuttingDown, "shutting down")),
                 Is.True,
                 "A shutting-down SFU error during join must be recognized as an immediate exclusion.");
+            Assert.That(
+                RtcSession.IsImmediateSfuExclusion(new SfuJoinException(ErrorCode.ParticipantSignalLost, "lost")),
+                Is.False,
+                "Signal loss is not an SFU join error and must not exclude the SFU on the first failure.");
+            Assert.That(
+                RtcSession.IsImmediateSfuExclusion(new NegotiationException(ErrorCode.SfuFull)),
+                Is.False,
+                "An ICE restart failure carries an SFU code but is not a rejected join.");
         }
 
         [Test]
@@ -205,6 +218,11 @@ namespace StreamVideo.Tests.Editor
         public IEnumerator When_sfu_is_unknown_expect_retries_do_not_send_migrating_from()
             => When_sfu_is_unknown_expect_retries_do_not_send_migrating_from_Async().RunAsIEnumerator();
 
+        [UnityTest]
+        public IEnumerator When_cached_credentials_skip_the_coordinator_expect_two_failures_request_another_sfu()
+            => When_cached_credentials_skip_the_coordinator_expect_two_failures_request_another_sfu_Async()
+                .RunAsIEnumerator();
+
         private async Task When_same_sfu_fails_twice_expect_next_coordinator_join_carries_migrating_from_Async()
         {
             _session.FailNext("sfu-a");
@@ -230,7 +248,7 @@ namespace StreamVideo.Tests.Editor
 
         private async Task When_join_error_excludes_sfu_expect_next_attempt_carries_migrating_from_Async()
         {
-            _session.FailNext("sfu-a", new NegotiationException(ErrorCode.SfuFull));
+            _session.FailNext("sfu-a", new SfuJoinException(ErrorCode.SfuFull, "SFU is full"));
 
             await _session.JoinCall(SampleJoin());
 
@@ -242,7 +260,7 @@ namespace StreamVideo.Tests.Editor
 
         private async Task When_other_sfu_error_fails_once_expect_same_sfu_on_the_next_attempt_Async()
         {
-            _session.FailNext("sfu-a", new NegotiationException(ErrorCode.ParticipantSignalLost));
+            _session.FailNext("sfu-a", new SfuJoinException(ErrorCode.ParticipantSignalLost, "signal lost"));
 
             await _session.JoinCall(SampleJoin());
 
@@ -294,9 +312,77 @@ namespace StreamVideo.Tests.Editor
             }
         }
 
+        private async Task When_cached_credentials_skip_the_coordinator_expect_two_failures_request_another_sfu_Async()
+        {
+            var factory = Substitute.For<ISfuWebSocketFactory>();
+            factory.Create().Returns(_ =>
+            {
+                var socket = Substitute.For<ISfuWebSocket>();
+                socket.DisconnectAsync(Arg.Any<WebSocketCloseStatus>(), Arg.Any<string>())
+                    .Returns(Task.CompletedTask);
+                return socket;
+            });
+
+            var session = new CredentialCacheTestRtcSession(
+                sfuWebSocketFactory: factory,
+                httpClientFactory: _ => null,
+                logs: Substitute.For<ILogs>(),
+                serializer: Substitute.For<ISerializer>(),
+                timeService: Substitute.For<ITimeService>(),
+                lowLevelClient: null,
+                config: Substitute.For<IStreamClientConfig>(),
+                networkMonitor: Substitute.For<INetworkMonitor>());
+
+            try
+            {
+                await session.Join(SampleJoin(), CancellationToken.None);
+                Assert.Fail("Join must fail when every SFU attempt fails.");
+            }
+            catch (InvalidOperationException exception)
+            {
+                Assert.That(exception.Message, Is.EqualTo("SFU join timed out"),
+                    "The last attempt's error is the one Join propagates.");
+            }
+            finally
+            {
+                session.Dispose();
+            }
+
+            Assert.That(session.CoordinatorJoins.Count, Is.EqualTo(2),
+                "Cached credentials skip the coordinator on the retry. After two failures the next attempt must call it again.");
+            Assert.That(session.CoordinatorJoins[0].MigratingFromSfu, Is.Empty,
+                "The first coordinator join has not failed on an SFU yet.");
+            Assert.That(session.CoordinatorJoins[1].MigratingFromSfu, Is.EqualTo("sfu-a"),
+                "After two failures on the cached SFU, the next coordinator join must send migrating_from = A.");
+            Assert.That(session.CoordinatorJoins[1].MigratingFromSfuList, Is.EqualTo(new[] { "sfu-a" }),
+                "The excluding coordinator join must send migrating_from_list containing A.");
+        }
+
         private static JoinCallData SampleJoin()
         {
             return new JoinCallData(StreamCallType.Default, "call-1", true, false, true);
+        }
+
+        private static void SetProperty(object target, string propertyName, object value)
+        {
+            var property = target.GetType().GetProperty(propertyName);
+            Assert.That(property, Is.Not.Null, $"Expected property {propertyName} on {target.GetType().Name}.");
+            property.SetValue(target, value);
+        }
+
+        private static StreamCall CallWithEdge(string edgeName)
+        {
+            var call = new StreamCall("default:call-1",
+                Substitute.For<ICacheRepository<StreamCall>>(),
+                Substitute.For<IStatefulModelContext>());
+            var sfu = new SFU();
+            SetProperty(sfu, nameof(SFU.EdgeName), edgeName);
+            SetProperty(sfu, nameof(SFU.Url), "https://sfu.example/twirp");
+            var credentials = new Credentials();
+            SetProperty(credentials, nameof(Credentials.Server), sfu);
+            SetProperty(credentials, nameof(Credentials.Token), "token");
+            SetProperty(call, nameof(StreamCall.Credentials), credentials);
+            return call;
         }
 
         private ExclusionTestRtcSession _session;
@@ -349,6 +435,60 @@ namespace StreamVideo.Tests.Editor
             private readonly Queue<Exception> _failures = new Queue<Exception>();
             private readonly Queue<string> _failedSfuIds = new Queue<string>();
             private string _edgeName;
+        }
+
+        /// <summary>
+        /// Runs <see cref="RtcSession.DoJoin"/> through credential selection. Peer connection
+        /// creation throws so the attempt fails after the SFU id is known.
+        /// </summary>
+        private sealed class CredentialCacheTestRtcSession : RtcSession
+        {
+            public List<JoinCallData> CoordinatorJoins { get; } = new List<JoinCallData>();
+
+            public CredentialCacheTestRtcSession(ISfuWebSocketFactory sfuWebSocketFactory,
+                Func<IStreamCall, HttpClient> httpClientFactory,
+                ILogs logs, ISerializer serializer, ITimeService timeService,
+                StreamVideoLowLevelClient lowLevelClient,
+                IStreamClientConfig config, INetworkMonitor networkMonitor)
+                : base(sfuWebSocketFactory, httpClientFactory, logs, serializer,
+                    timeService, lowLevelClient, config, networkMonitor)
+            {
+                var calls = Substitute.For<ICacheRepository<StreamCall>>();
+                calls.TryGet(Arg.Any<string>(), out Arg.Any<StreamCall>())
+                    .Returns(callInfo =>
+                    {
+                        callInfo[1] = _cachedCall;
+                        return _cachedCall != null;
+                    });
+
+                var cache = Substitute.For<ICache>();
+                cache.Calls.Returns(calls);
+                SetCache(cache);
+            }
+
+            protected override Task JoinRetryDelay(CancellationToken cancellationToken)
+            {
+                return Task.CompletedTask;
+            }
+
+            protected override Task<StreamCall> ExecuteJoinRequest(JoinCallData data,
+                CancellationToken cancellationToken)
+            {
+                CoordinatorJoins.Add(data);
+                if (_cachedCall == null)
+                {
+                    _cachedCall = CallWithEdge("sfu-a");
+                }
+
+                return Task.FromResult(_cachedCall);
+            }
+
+            protected override void CreatePublisher(IEnumerable<ICEServer> iceServers)
+            {
+                throw new InvalidOperationException("SFU join timed out");
+            }
+
+            private StreamCall _cachedCall;
         }
     }
 }

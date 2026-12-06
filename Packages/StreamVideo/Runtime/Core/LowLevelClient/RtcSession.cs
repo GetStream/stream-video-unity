@@ -547,15 +547,10 @@ namespace StreamVideo.Core.LowLevelClient
 
         internal static bool IsImmediateSfuExclusion(Exception exception)
         {
-            return exception is NegotiationException negotiation && IsSfuSwitchError(negotiation.SfuErrorCode);
+            return exception is SfuJoinException joinError && SfuJoinException.IsJoinErrorCode(joinError.Code);
         }
 
-        internal static bool IsSfuSwitchError(ErrorCode code)
-        {
-            return code == ErrorCode.SfuFull
-                   || code == ErrorCode.SfuShuttingDown
-                   || code == ErrorCode.CallParticipantLimitReached;
-        }
+        internal static bool IsSfuSwitchError(ErrorCode code) => SfuJoinException.IsJoinErrorCode(code);
 
         internal static JoinCallData WithMigrationSource(JoinCallData data, string currentSfuId)
         {
@@ -654,10 +649,13 @@ namespace StreamVideo.Core.LowLevelClient
 
                 var callCid = joinCallData.Type + ":" + joinCallData.Id;
 
-                // Call can exist without credentials because it can be added via call.created event
+                // Call can exist without credentials because it can be added via call.created event.
+                // A set migrating_from must still reach the coordinator. Cached credentials would
+                // otherwise connect to the SFU that just failed, and the exclusion would never be sent.
                 var callCredentialsExists = _cache.Calls.TryGet(callCid, out var call) && call.Credentials != null;
+                var excludingSfu = !string.IsNullOrEmpty(joinCallData.MigratingFromSfu);
 
-                if (!callCredentialsExists || isRejoin || isMigration)
+                if (!callCredentialsExists || isRejoin || isMigration || excludingSfu)
                 {
                     try
                     {
@@ -678,6 +676,9 @@ namespace StreamVideo.Core.LowLevelClient
                 }
                 else
                 {
+                    // The coordinator request is skipped, but this attempt still uses that SFU.
+                    // The id has to be remembered or the next failure cannot be counted.
+                    _lastJoinCallCredentials = call.Credentials;
                     _logs.WarningIfDebug(
                         $"{nameof(DoJoin)} - Skipped join call request: callExists: {callCredentialsExists}, isRejoin: {isRejoin}, isMigration: {isMigration}");
                 }
@@ -909,7 +910,7 @@ namespace StreamVideo.Core.LowLevelClient
         }
 
         //StreamTODO: move
-        private async Task<StreamCall> ExecuteJoinRequest(JoinCallData data, CancellationToken cancellationToken)
+        protected virtual async Task<StreamCall> ExecuteJoinRequest(JoinCallData data, CancellationToken cancellationToken)
         {
             // StreamTodo: check state if we don't have an active session already
             var locationHint = await _lowLevelClient.GetLocationHintAsync(cancellationToken);
@@ -2812,7 +2813,7 @@ namespace StreamVideo.Core.LowLevelClient
         /// <summary>
         /// Creating publisher requires active <see cref="IStreamCall"/>
         /// </summary>
-        private void CreatePublisher(IEnumerable<ICEServer> iceServers)
+        protected virtual void CreatePublisher(IEnumerable<ICEServer> iceServers)
         {
             //StreamTodo: Handle default settings -> speaker off, mic off, cam off. From call.Settings
 

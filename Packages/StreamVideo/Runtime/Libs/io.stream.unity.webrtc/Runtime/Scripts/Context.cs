@@ -422,6 +422,11 @@ namespace Unity.WebRTC
             NativeMethods.UnmuteAudioPlayback(self);
         }
 
+        public void GetAudioPlayoutStats(out ulong framesMixed, out double totalEnergy)
+        {
+            NativeMethods.GetAudioPlayoutStats(self, out framesMixed, out totalEnergy);
+        }
+
         public void SetAndroidAudioUsageMode(int usage)
         {
             NativeMethods.SetAudioUsageMode(self, usage);

@@ -3,10 +3,10 @@
     "rootNamespace": "",
     "references": [
         "UnityEngine.TestRunner",
-        "UnityEditor.TestRunner",
         "StreamVideo.Core",
         "StreamVideo.Libs",
-        "StreamVideo.Tests.Shared"
+        "StreamVideo.Tests.Shared",
+        "Stream.Unity.WebRTC"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

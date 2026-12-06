@@ -45,5 +45,7 @@ namespace StreamVideo.Core
         void SetAudioInputSource(AudioSource audioSource);
 
         void SetCameraInputSource(WebCamTexture webCamTexture);
+
+        MonoBehaviour CaptureCoroutineRunner { get; }
     }
 }

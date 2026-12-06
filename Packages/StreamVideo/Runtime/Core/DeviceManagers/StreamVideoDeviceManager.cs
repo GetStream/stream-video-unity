@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading;
 using System.Threading.Tasks;
 #if STREAM_DEBUG_ENABLED
 using StreamVideo.Core.BackgroundFilters;
@@ -30,7 +31,15 @@ namespace StreamVideo.Core.DeviceManagers
             get => RtcSession.PublisherVideoTrackIsEnabled;
             protected set => RtcSession.TrySetPublisherVideoTrackEnabled(value);
         }
-        
+
+        /// <inheritdoc />
+        public bool HasCapturePermission => CapturePermissionRequests.HasPermission(CapturePermissionKind.Camera);
+
+        /// <inheritdoc />
+        public Task<CapturePermissionStatus> RequestCapturePermissionAsync(CancellationToken cancellationToken = default)
+            => CapturePermissionRequests.RequestAsync(CapturePermissionKind.Camera, cancellationToken,
+                Client.CaptureCoroutineRunner);
+
         //StreamTodo: user can add/remove devices, we might want to expose DeviceAdded, DeviceRemoved events
         public override IEnumerable<CameraDeviceInfo> EnumerateDevices()
         {

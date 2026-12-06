@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.Utils;
@@ -22,6 +23,14 @@ namespace StreamVideo.Core.DeviceManagers
             get => RtcSession.PublisherAudioTrackIsEnabled;
             protected set => RtcSession.TrySetPublisherAudioTrackEnabled(value);
         }
+
+        /// <inheritdoc />
+        public bool HasCapturePermission => CapturePermissionRequests.HasPermission(CapturePermissionKind.Microphone);
+
+        /// <inheritdoc />
+        public Task<CapturePermissionStatus> RequestCapturePermissionAsync(CancellationToken cancellationToken = default)
+            => CapturePermissionRequests.RequestAsync(CapturePermissionKind.Microphone, cancellationToken,
+                Client.CaptureCoroutineRunner);
 
         public override IEnumerable<MicrophoneDeviceInfo> EnumerateDevices()
         {

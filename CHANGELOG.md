@@ -8,8 +8,8 @@
 
 ### Bug Fixes
 
-- `IStreamVideoCallParticipant.IsDominantSpeaker` is set from `DominantSpeakerChanged` and from the dominant-speaker flag in the SFU join response. Later participant snapshots do not change it. It is cleared when that participant leaves, and it is false for everyone when the selection matches nobody in the call
-- `IStreamCall.DominantSpeaker` is that same participant. It is null when nobody in the call is selected, including after the selected participant leaves
+- `IStreamVideoCallParticipant.IsDominantSpeaker` is set from `DominantSpeakerChanged` and from the dominant-speaker flag in the SFU join response. Later participant snapshots do not change it. It stays with that session when the event arrives before the participant joins, and when that same session leaves and joins again. It is false for everyone when the selection matches nobody in the call
+- `IStreamCall.DominantSpeaker` is that same participant. It is null when nobody in the call is selected, including while the selected participant is absent
 - Fixed remote video not appearing when a participant starts publishing their camera after others have already joined the call
 - Fixed subscription changes being lost when made while a previous subscription request was still in progress
 - Fixed remote video tracks being dropped when they arrived before the participant's track identifier was available

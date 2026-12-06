@@ -54,8 +54,8 @@ namespace StreamVideo.Core.StatefulModels
         
         /// <summary>
         /// True only for the participant selected by the latest <see cref="IStreamCall.DominantSpeakerChanged"/> event or by the SFU join response.
-        /// False for every other participant. False for everyone after the selected participant leaves, and when the latest
-        /// event or join response names nobody in the call.
+        /// False for every other participant. False while the selected participant is not in the call, and true again when
+        /// that same session joins. False for everyone when the latest event or join response names nobody in the call.
         /// This is the same participant as <see cref="IStreamCall.DominantSpeaker"/>, which is null when the flag is false for everyone.
         /// </summary>
         bool IsDominantSpeaker { get; }

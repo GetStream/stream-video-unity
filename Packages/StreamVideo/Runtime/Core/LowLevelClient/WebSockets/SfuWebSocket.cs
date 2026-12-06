@@ -371,12 +371,25 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         private void OnHandleJoinResponse(JoinResponse joinResponse)
         {
             ConnectionState = ConnectionState.Connected;
-
-            _joinEventReceivedCompletionSource.TrySetResult(joinResponse);
-            _joinEventReceivedCompletionSource = null;
             JoinReceived = true;
 
-            JoinResponse?.Invoke(joinResponse);
+            // Apply the roster before the join task completes. DoJoin can resume inside TrySetResult,
+            // and ProcessMessages has not read the next event yet.
+            var completion = _joinEventReceivedCompletionSource;
+            _joinEventReceivedCompletionSource = null;
+
+            try
+            {
+                JoinResponse?.Invoke(joinResponse);
+            }
+            catch (Exception ex)
+            {
+                Logs.Exception(ex);
+                completion?.TrySetException(ex);
+                return;
+            }
+
+            completion?.TrySetResult(joinResponse);
         }
 
 #if STREAM_DEBUG_ENABLED

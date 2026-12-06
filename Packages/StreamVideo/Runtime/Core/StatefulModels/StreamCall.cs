@@ -703,11 +703,29 @@ namespace StreamVideo.Core.StatefulModels
             }
 #endif
 
-            ((IStateLoadableFrom<CallState, CallSession>)Session).LoadFromDto(joinResponse.CallState, Cache);
-            UpdateServerPins(joinResponse.CallState?.Pins);
+            // Participant adds during the load must not replay a session id from the previous connection.
+            // The selection is applied once below, after the roster matches this join response.
+            _applyingJoinParticipants = true;
+            try
+            {
+                ((IStateLoadableFrom<CallState, CallSession>)Session).LoadFromDto(joinResponse.CallState, Cache);
+                UpdateServerPins(joinResponse.CallState?.Pins);
+            }
+            finally
+            {
+                _applyingJoinParticipants = false;
+            }
+
             // The SFU sends the current dominant speaker on the participant snapshots in this join response,
             // including after a reconnect. It does not send DominantSpeakerChanged until the speaker changes.
-            SetDominantSpeaker(FindJoinDominantSpeaker(joinResponse.CallState));
+            // An event already handled on this connection is newer than that snapshot.
+            if (!_dominantSpeakerEventBeforeJoin)
+            {
+                _dominantSpeakerSessionId = FindJoinDominantSpeakerSessionId(joinResponse.CallState);
+            }
+
+            _dominantSpeakerEventBeforeJoin = false;
+            SetDominantSpeaker(FindParticipant(_dominantSpeakerSessionId));
 
 #if STREAM_DEBUG_ENABLED
             var isAfter = IsLocalParticipantIncluded();
@@ -775,9 +793,19 @@ namespace StreamVideo.Core.StatefulModels
             Session.UpdateFromSfu(participantLeft, cache);
         }
 
+        internal void PrepareForSfuJoin()
+        {
+            // The next join response is the selection until DominantSpeakerChanged arrives on this connection.
+            _dominantSpeakerEventBeforeJoin = false;
+        }
+
         internal void UpdateFromSfu(DominantSpeakerChanged dominantSpeakerChanged, ICache cache)
         {
-            SetDominantSpeaker(FindParticipant(dominantSpeakerChanged.SessionId));
+            _dominantSpeakerSessionId = string.IsNullOrEmpty(dominantSpeakerChanged.SessionId)
+                ? null
+                : dominantSpeakerChanged.SessionId;
+            _dominantSpeakerEventBeforeJoin = true;
+            SetDominantSpeaker(FindParticipant(_dominantSpeakerSessionId));
         }
 
         internal void UpdateFromSfu(PinsChanged pinsChanged, ICache cache)
@@ -1009,12 +1037,26 @@ namespace StreamVideo.Core.StatefulModels
         private string _id;
         private IStreamVideoCallParticipant _dominantSpeaker;
 
+        // Survives the participant being absent. The SFU does not send another event when the same session returns.
+        private string _dominantSpeakerSessionId;
+
+        private bool _dominantSpeakerEventBeforeJoin;
+        private bool _applyingJoinParticipants;
+
         private readonly CallScopedControllerEvent<BackgroundFilterPerformance> _backgroundFilterPerformanceChanged
             = new CallScopedControllerEvent<BackgroundFilterPerformance>();
 
         private void OnSessionParticipantAdded(IStreamVideoCallParticipant participant)
         {
-            LowLevelClient.RtcSession.NotifyParticipantJoined(participant.SessionId);
+            if (!_applyingJoinParticipants
+                && participant != null
+                && _dominantSpeakerSessionId != null
+                && participant.SessionId == _dominantSpeakerSessionId)
+            {
+                SetDominantSpeaker((StreamVideoCallParticipant)participant);
+            }
+
+            LowLevelClient?.RtcSession?.NotifyParticipantJoined(participant.SessionId);
             UpdateSortedParticipants();
             ParticipantJoined?.Invoke(participant);
         }
@@ -1062,7 +1104,7 @@ namespace StreamVideo.Core.StatefulModels
             return null;
         }
 
-        private StreamVideoCallParticipant FindJoinDominantSpeaker(CallState callState)
+        private static string FindJoinDominantSpeakerSessionId(CallState callState)
         {
             var snapshots = callState?.Participants;
             if (snapshots == null)
@@ -1073,9 +1115,9 @@ namespace StreamVideo.Core.StatefulModels
             for (var i = 0; i < snapshots.Count; i++)
             {
                 var snapshot = snapshots[i];
-                if (snapshot != null && snapshot.IsDominantSpeaker)
+                if (snapshot != null && snapshot.IsDominantSpeaker && !string.IsNullOrEmpty(snapshot.SessionId))
                 {
-                    return FindParticipant(snapshot.SessionId);
+                    return snapshot.SessionId;
                 }
             }
 

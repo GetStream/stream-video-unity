@@ -100,8 +100,8 @@ namespace StreamVideo.Core.StatefulModels
 
         /// <summary>
         /// The participant selected by the latest <see cref="DominantSpeakerChanged"/> event or by the SFU join response.
-        /// Null when that participant is not in the call. The selection is cleared when the participant leaves, and when the
-        /// latest event or join response names nobody in the call.
+        /// Null while that participant is not in the call. When that same session joins, the selection is applied again.
+        /// The selection is cleared when the latest event or join response names nobody in the call.
         /// The event passes this same value.
         /// </summary>
         IStreamVideoCallParticipant DominantSpeaker { get; }

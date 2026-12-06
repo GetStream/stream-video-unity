@@ -32,7 +32,8 @@ namespace StreamVideo.Core.DeviceManagers
         /// Denial is <see cref="CapturePermissionStatus.Denied"/>, not an exception.
         /// Players without a permission API return <see cref="CapturePermissionStatus.Unsupported"/>.
         /// A cancelled <paramref name="cancellationToken"/> throws <see cref="OperationCanceledException"/> before a dialog is shown.
-        /// A dialog that is already on screen is allowed to finish.
+        /// A dialog that is already on screen is allowed to finish while the client runner is alive.
+        /// Disposing the client, or destroying that runner, cancels an iOS request that is still waiting. The cancellation is not <see cref="CapturePermissionStatus.Denied"/>.
         /// Call from the main thread. Any other thread throws <see cref="InvalidOperationException"/>.
         /// Creating the client and selecting a device do not call this method.
         /// </summary>

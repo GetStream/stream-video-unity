@@ -180,6 +180,7 @@ namespace StreamVideo.Core
 
         public void Dispose()
         {
+            CapturePermissionRequests.CancelPending();
             _captureCoroutineRunner = null;
 #if STREAM_DEBUG_ENABLED
             _logsCollector?.Dispose();
@@ -281,7 +282,10 @@ namespace StreamVideo.Core
             if (runner != null)
             {
                 CapturePermissionRequests.NoteMainThread();
+                return;
             }
+
+            CapturePermissionRequests.CancelPending();
         }
 
         MonoBehaviour IInternalStreamVideoClient.CaptureCoroutineRunner => _captureCoroutineRunner;

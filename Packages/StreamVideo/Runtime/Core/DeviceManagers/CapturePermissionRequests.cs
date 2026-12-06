@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
@@ -89,6 +90,45 @@ namespace StreamVideo.Core.DeviceManagers
     }
 
     /// <summary>
+    /// Tracks permission requests that finish from a runner coroutine.
+    /// Detaching that runner cancels the ones still waiting. A result that already arrived is left as it is.
+    /// </summary>
+    internal sealed class PendingCapturePermissionRequests
+    {
+        internal void Track(TaskCompletionSource<CapturePermissionStatus> completion)
+        {
+            _pending.Add(completion);
+        }
+
+        internal bool TryComplete(TaskCompletionSource<CapturePermissionStatus> completion,
+            CapturePermissionStatus status)
+        {
+            _pending.Remove(completion);
+            return completion.TrySetResult(status);
+        }
+
+        internal void CancelPending()
+        {
+            if (_pending.Count == 0)
+            {
+                return;
+            }
+
+            var pending = new TaskCompletionSource<CapturePermissionStatus>[_pending.Count];
+            _pending.CopyTo(pending);
+            _pending.Clear();
+
+            foreach (var completion in pending)
+            {
+                completion.TrySetCanceled();
+            }
+        }
+
+        private readonly List<TaskCompletionSource<CapturePermissionStatus>> _pending =
+            new List<TaskCompletionSource<CapturePermissionStatus>>();
+    }
+
+    /// <summary>
     /// Shared camera and microphone permission requests.
     /// </summary>
     internal static class CapturePermissionRequests
@@ -96,6 +136,11 @@ namespace StreamVideo.Core.DeviceManagers
         internal static void NoteMainThread()
         {
             _mainThreadId = Thread.CurrentThread.ManagedThreadId;
+        }
+
+        internal static void CancelPending()
+        {
+            _pendingRequests.CancelPending();
         }
 
         internal static bool HasPermission(CapturePermissionKind kind)
@@ -215,7 +260,9 @@ namespace StreamVideo.Core.DeviceManagers
                     "iOS capture permission needs the Stream client runner. Create the client with CreateDefaultClient while the application is playing.");
             }
 
-            var completion = new TaskCompletionSource<CapturePermissionStatus>();
+            var completion = new TaskCompletionSource<CapturePermissionStatus>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            _pendingRequests.Track(completion);
             coroutineRunner.StartCoroutine(WaitForIosAuthorization(authorization, completion));
             return completion.Task;
         }
@@ -227,7 +274,7 @@ namespace StreamVideo.Core.DeviceManagers
             var status = Application.HasUserAuthorization(authorization)
                 ? CapturePermissionStatus.Granted
                 : CapturePermissionStatus.Denied;
-            completion.TrySetResult(status);
+            _pendingRequests.TryComplete(completion, status);
         }
 
         private static UserAuthorization ToIosAuthorization(CapturePermissionKind kind)
@@ -244,6 +291,7 @@ namespace StreamVideo.Core.DeviceManagers
         }
 #endif
 
+        private static readonly PendingCapturePermissionRequests _pendingRequests = new PendingCapturePermissionRequests();
         private static int _mainThreadId;
     }
 }

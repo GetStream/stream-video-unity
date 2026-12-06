@@ -1,13 +1,14 @@
 #if STREAM_TESTS_ENABLED
 using System;
 using System.Threading;
+using System.Threading.Tasks;
 using NUnit.Framework;
 using StreamVideo.Core.DeviceManagers;
 
 namespace StreamVideo.Tests.Editor
 {
     /// <summary>
-    /// Tests for <see cref="CapturePermissionPolicy"/> and <see cref="CapturePermissionRequests"/>.
+    /// Tests for <see cref="CapturePermissionPolicy"/>, <see cref="CapturePermissionRequests"/>, and <see cref="PendingCapturePermissionRequests"/>.
     /// </summary>
     internal sealed class CapturePermissionTests
     {
@@ -15,6 +16,7 @@ namespace StreamVideo.Tests.Editor
         public void SetUp()
         {
             CapturePermissionRequests.NoteMainThread();
+            _pendingRequests = new PendingCapturePermissionRequests();
         }
 
         [Test]
@@ -144,6 +146,48 @@ namespace StreamVideo.Tests.Editor
                 "PermissionDenied and PermissionDeniedAndDontAskAgain must map to Denied.");
         }
 
+        [Test]
+        public void When_runner_is_detached_expect_pending_request_canceled()
+        {
+            var completion = new TaskCompletionSource<CapturePermissionStatus>();
+            _pendingRequests.Track(completion);
+
+            _pendingRequests.CancelPending();
+
+            Assert.That(completion.Task.IsCanceled, Is.True,
+                "Detaching the client runner must cancel an iOS permission request that is still waiting.");
+        }
+
+        [Test]
+        public void When_request_completed_before_detach_expect_granted_status_kept()
+        {
+            var completion = new TaskCompletionSource<CapturePermissionStatus>();
+            _pendingRequests.Track(completion);
+            var completed = _pendingRequests.TryComplete(completion, CapturePermissionStatus.Granted);
+
+            _pendingRequests.CancelPending();
+
+            Assert.That(completed, Is.True, "The operating-system result must complete the request.");
+            Assert.That(completion.Task.Status, Is.EqualTo(TaskStatus.RanToCompletion),
+                "A request that already finished must keep its status when the runner is detached.");
+            Assert.That(completion.Task.Result, Is.EqualTo(CapturePermissionStatus.Granted),
+                "A finished request must not be reported as Denied.");
+        }
+
+        [Test]
+        public void When_result_arrives_after_detach_expect_request_stays_canceled()
+        {
+            var completion = new TaskCompletionSource<CapturePermissionStatus>();
+            _pendingRequests.Track(completion);
+            _pendingRequests.CancelPending();
+
+            var completed = _pendingRequests.TryComplete(completion, CapturePermissionStatus.Denied);
+
+            Assert.That(completed, Is.False, "A late operating-system result must not replace cancellation.");
+            Assert.That(completion.Task.IsCanceled, Is.True,
+                "The request stays canceled after the runner is detached.");
+        }
+
         private static void AssertWithoutDialog(CapturePermissionPlatform platform, CapturePermissionStatus expected,
             string message)
         {
@@ -180,6 +224,8 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(captured, Is.InstanceOf<InvalidOperationException>(), message);
         }
+
+        private PendingCapturePermissionRequests _pendingRequests;
     }
 }
 #endif

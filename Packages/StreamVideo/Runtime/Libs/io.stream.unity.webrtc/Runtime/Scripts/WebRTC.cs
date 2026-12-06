@@ -1165,6 +1165,7 @@ namespace Unity.WebRTC
             Context.UnmuteAudioPlayback();
         }
 
+#if STREAM_NATIVE_PLAYOUT_PROBE
         /// <summary>
         /// Totals over all audio handed to the native playout device: frames mixed and the summed energy of
         /// those frames. Zero energy while frames grow means the device is playing silence.
@@ -1173,6 +1174,7 @@ namespace Unity.WebRTC
         {
             Context.GetAudioPlayoutStats(out framesMixed, out totalEnergy);
         }
+#endif
 
         /// <summary>
         /// Sets the Android audio usage mode for audio playback.
@@ -1902,8 +1904,10 @@ namespace Unity.WebRTC
         [DllImport(WebRTC.Lib)]
         public static extern void UnmuteAudioPlayback(IntPtr context);
 
+#if STREAM_NATIVE_PLAYOUT_PROBE
         [DllImport(WebRTC.Lib)]
         public static extern void GetAudioPlayoutStats(IntPtr context, out ulong framesMixed, out double totalEnergy);
+#endif
 
         [DllImport(WebRTC.Lib)]
         public static extern void SetAudioProcessingModule(IntPtr context, bool enabled, bool echoCancellationEnabled, bool autoGainEnabled, bool noiseSuppressionEnabled, int noiseSuppressionLevel);

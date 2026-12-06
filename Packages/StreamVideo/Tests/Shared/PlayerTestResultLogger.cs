@@ -45,11 +45,20 @@ namespace StreamVideo.Tests.Shared
         private static bool IsLaunchedByGameLoop()
         {
 #if UNITY_ANDROID
-            using (var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
-            using (var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity"))
-            using (var intent = activity.Call<AndroidJavaObject>("getIntent"))
+            // A throw here stops the RunFinishedCallback multicast, so later handlers never dispose clients.
+            try
             {
-                return intent.Call<string>("getAction") == "com.google.intent.action.TEST_LOOP";
+                using (var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
+                using (var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity"))
+                using (var intent = activity.Call<AndroidJavaObject>("getIntent"))
+                {
+                    return intent.Call<string>("getAction") == "com.google.intent.action.TEST_LOOP";
+                }
+            }
+            catch (System.Exception exception)
+            {
+                Debug.LogWarning("Could not read the Android launch intent. " + exception.Message);
+                return false;
             }
 #else
             return false;

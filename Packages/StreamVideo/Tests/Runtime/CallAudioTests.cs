@@ -232,6 +232,7 @@ namespace StreamVideo.Tests.Runtime
                                                          && PacketsReceived >= MinPackets
                                                          && SamplesReceived >= MinSamplesReceived
                                                          && CapturedEnergy > 0 && ReceivedEnergy > 0
+                                                         && ConcealedRatio <= MaxConcealedRatio
 #if STREAM_NATIVE_PLAYOUT_PROBE
                                                          && PlayoutFrames >= MinSamplesReceived
                                                          && PlayoutEnergy > 0

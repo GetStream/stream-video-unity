@@ -29,6 +29,9 @@ namespace StreamVideo.Tests.Runtime
     /// </summary>
     internal class CallAudioTests : TestsBase
     {
+#if !((UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR)
+        [Ignore("Native audio capture runs on Android and iOS players only.")]
+#endif
         [UnityTest, ConditionalIgnore(IgnoreConditionNoMicrophoneKey, IgnoreConditionNoMicrophoneReason)]
         public IEnumerator When_client_publishes_microphone_expect_other_client_receives_and_plays_audio()
             => ConnectAndExecute(When_client_publishes_microphone_expect_other_client_receives_and_plays_audio_Async);

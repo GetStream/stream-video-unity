@@ -7,7 +7,9 @@ using NUnit.Framework;
 using StreamVideo.Core;
 using StreamVideo.Core.DeviceManagers;
 using UnityEngine.TestTools;
+#if UNITY_EDITOR
 using UnityEditor.PackageManager;
+#endif
 
 namespace StreamVideo.Tests.Shared
 {
@@ -73,6 +75,7 @@ namespace StreamVideo.Tests.Shared
             return cameraManager.EnumerateDevices().First();
         }
 
+#if UNITY_EDITOR
         public static async Task<PackageInfo> GetStreamVideoPackageInfo()
         {
             var listPackagesRequest = Client.List();
@@ -86,7 +89,8 @@ namespace StreamVideo.Tests.Shared
             var packages = listPackagesRequest.Result;
             return packages.First(p => p.name == StreamVideoPackageName);
         }
-        
+#endif
+
         private static Exception UnwrapAggregateException(Exception exception)
         {
             if (exception is AggregateException aggregateException &&

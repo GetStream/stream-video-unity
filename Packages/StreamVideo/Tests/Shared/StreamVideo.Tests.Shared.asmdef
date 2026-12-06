@@ -2,19 +2,21 @@
     "name": "StreamVideo.Tests.Shared",
     "rootNamespace": "",
     "references": [
+        "UnityEngine.TestRunner",
         "StreamVideo.Core",
-        "StreamVideo.Libs",
-        "TNRD.NSubstitute"
+        "StreamVideo.Libs"
     ],
-    "includePlatforms": [
-        "Editor"
-    ],
+    "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,
-    "overrideReferences": false,
-    "precompiledReferences": [],
+    "overrideReferences": true,
+    "precompiledReferences": [
+        "nunit.framework.dll"
+    ],
     "autoReferenced": true,
-    "defineConstraints": [],
+    "defineConstraints": [
+        "UNITY_INCLUDE_TESTS"
+    ],
     "versionDefines": [],
     "noEngineReferences": false
 }

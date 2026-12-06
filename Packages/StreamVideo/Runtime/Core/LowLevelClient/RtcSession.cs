@@ -460,34 +460,36 @@ namespace StreamVideo.Core.LowLevelClient
                     $"Joining a `{_joinCallData.Id}` call is in progress. Please cancel the current join operation before joining a new one.");
             }
 
-            // we will count the number of join failures per SFU.
-            // once the number of failures reaches 2, we will piggyback on the `migrating_from`
-            // field to force the coordinator to provide us another SFU
+            // Count join failures per SFU. Once an SFU fails twice, or returns a join error
+            // that means it cannot take the call, the next coordinator join carries that SFU
+            // in migrating_from so the coordinator assigns a different one.
             var joinFailsPerSfu = new Dictionary<string, int>();
+            var seenSfuIds = new List<string>();
 
-            for (int attempt = 0; attempt < CallJoinMaxRetries; attempt++)
+            for (var attempt = 0; attempt < CallJoinMaxRetries; attempt++)
             {
                 try
                 {
                     _lastJoinCallCredentials = null;
-                    await DoJoin(joinCallData, cancellationToken);
+                    await JoinAttemptAsync(joinCallData, cancellationToken);
+                    _joinCallData = _joinCallData.WithoutMigration();
                     return;
-                    //TODO: joinData.ClearMigrationData
                 }
-                catch (Exception)
+                catch (Exception exception)
                 {
                     _logs.Warning($"Failed to join call `{joinCallData.Id}`, attempt: {attempt}");
 
-                    //TODO: check if error is no recoverable
-                    //if (err instanceof ErrorFromResponse && err.unrecoverable)
-
-                    var sfuId = _lastJoinCallCredentials?.Server.EdgeName ?? string.Empty;
-                    var sfuFails = joinFailsPerSfu.GetValueOrDefault(sfuId) + 1;
-
-                    if (sfuFails > 2)
+                    if (exception is StreamApiException apiException && apiException.Unrecoverable)
                     {
-                        joinCallData = joinCallData.CloneWithMigratingFromSfu(sfuId);
+                        throw;
                     }
+
+                    joinCallData = ApplySfuJoinFailure(
+                        joinFailsPerSfu,
+                        seenSfuIds,
+                        joinCallData,
+                        LastJoinedSfuEdgeName,
+                        IsImmediateSfuExclusion(exception));
 
                     if (attempt == CallJoinMaxRetries - 1)
                     {
@@ -495,8 +497,107 @@ namespace StreamVideo.Core.LowLevelClient
                     }
 
                     //StreamTODO: randomize a bit
-                    await Task.Delay(500, cancellationToken);
+                    await JoinRetryDelay(cancellationToken);
                 }
+            }
+        }
+
+        protected virtual Task JoinAttemptAsync(JoinCallData joinCallData, CancellationToken cancellationToken)
+            => DoJoin(joinCallData, cancellationToken);
+
+        protected virtual Task JoinRetryDelay(CancellationToken cancellationToken)
+            => Task.Delay(500, cancellationToken);
+
+        protected virtual string LastJoinedSfuEdgeName => _lastJoinCallCredentials?.Server?.EdgeName;
+
+        protected void StoreJoinCallData(JoinCallData joinCallData)
+        {
+            _joinCallData = joinCallData;
+        }
+
+        internal JoinCallData CurrentJoinCallData => _joinCallData;
+
+        internal static JoinCallData ApplySfuJoinFailure(
+            IDictionary<string, int> failuresBySfu,
+            IList<string> seenSfuIds,
+            JoinCallData joinCallData,
+            string sfuId,
+            bool switchImmediately)
+        {
+            if (string.IsNullOrEmpty(sfuId))
+            {
+                return joinCallData;
+            }
+
+            failuresBySfu.TryGetValue(sfuId, out var previousFailures);
+            var failures = previousFailures + 1;
+            failuresBySfu[sfuId] = failures;
+            if (!seenSfuIds.Contains(sfuId))
+            {
+                seenSfuIds.Add(sfuId);
+            }
+
+            if (!switchImmediately && failures < SfuFailuresBeforeExclusion)
+            {
+                return joinCallData;
+            }
+
+            return joinCallData.CloneWithMigratingFrom(sfuId, seenSfuIds);
+        }
+
+        internal static bool IsImmediateSfuExclusion(Exception exception)
+        {
+            return exception is SfuJoinException joinError && SfuJoinException.IsJoinErrorCode(joinError.Code);
+        }
+
+        internal static bool IsSfuSwitchError(ErrorCode code) => SfuJoinException.IsJoinErrorCode(code);
+
+        internal static JoinCallData WithMigrationSource(JoinCallData data, string currentSfuId)
+        {
+            if (!string.IsNullOrEmpty(data.MigratingFromSfu) || string.IsNullOrEmpty(currentSfuId))
+            {
+                return data;
+            }
+
+            return data.CloneWithMigratingFromSfu(currentSfuId);
+        }
+
+        internal static JoinCallRequestInternalDTO BuildJoinCallRequest(JoinCallData data, string locationHint)
+        {
+            return new JoinCallRequestInternalDTO
+            {
+                Create = data.Create,
+                Data = new CallRequestInternalDTO
+                {
+                    Custom = null,
+                    Members = null,
+                    SettingsOverride = null,
+
+                    //StreamTODO: check this, if we're just joining another call perhaps we shouldn't set this?
+                    StartsAt = DateTimeOffset.Now,
+                    Team = null
+                },
+                Location = locationHint,
+                MembersLimit = 0,
+                MigratingFrom = string.IsNullOrEmpty(data.MigratingFromSfu) ? null : data.MigratingFromSfu,
+                MigratingFromList = data.MigratingFromSfuList == null || data.MigratingFromSfuList.Count == 0
+                    ? null
+                    : new List<string>(data.MigratingFromSfuList),
+                Notify = data.Notify,
+                Ring = data.Ring
+            };
+        }
+
+        private string CurrentSfuEdgeName
+        {
+            get
+            {
+                if (!string.IsNullOrEmpty(LastJoinedSfuEdgeName))
+                {
+                    return LastJoinedSfuEdgeName;
+                }
+
+                return ActiveCall?.Credentials?.Server?.EdgeName;
             }
         }
 
@@ -511,7 +612,7 @@ namespace StreamVideo.Core.LowLevelClient
             }
             var prevCallState = CallState;
 
-            _joinCallData = joinCallData;
+            StoreJoinCallData(joinCallData);
 
             CallState = CallingState.Joining;
 
@@ -540,12 +641,21 @@ namespace StreamVideo.Core.LowLevelClient
                 var isRejoin = _reconnectStrategy == WebsocketReconnectStrategy.Rejoin;
                 var isFast = _reconnectStrategy == WebsocketReconnectStrategy.Fast;
 
+                if (isMigration)
+                {
+                    joinCallData = WithMigrationSource(joinCallData, CurrentSfuEdgeName);
+                    StoreJoinCallData(joinCallData);
+                }
+
                 var callCid = joinCallData.Type + ":" + joinCallData.Id;
 
-                // Call can exist without credentials because it can be added via call.created event
+                // Call can exist without credentials because it can be added via call.created event.
+                // A set migrating_from must still reach the coordinator. Cached credentials would
+                // otherwise connect to the SFU that just failed, and the exclusion would never be sent.
                 var callCredentialsExists = _cache.Calls.TryGet(callCid, out var call) && call.Credentials != null;
+                var excludingSfu = !string.IsNullOrEmpty(joinCallData.MigratingFromSfu);
 
-                if (!callCredentialsExists || isRejoin || isMigration)
+                if (!callCredentialsExists || isRejoin || isMigration || excludingSfu)
                 {
                     try
                     {
@@ -566,6 +676,9 @@ namespace StreamVideo.Core.LowLevelClient
                 }
                 else
                 {
+                    // The coordinator request is skipped, but this attempt still uses that SFU.
+                    // The id has to be remembered or the next failure cannot be counted.
+                    _lastJoinCallCredentials = call.Credentials;
                     _logs.WarningIfDebug(
                         $"{nameof(DoJoin)} - Skipped join call request: callExists: {callCredentialsExists}, isRejoin: {isRejoin}, isMigration: {isMigration}");
                 }
@@ -797,7 +910,7 @@ namespace StreamVideo.Core.LowLevelClient
         }
 
         //StreamTODO: move
-        private async Task<StreamCall> ExecuteJoinRequest(JoinCallData data, CancellationToken cancellationToken)
+        protected virtual async Task<StreamCall> ExecuteJoinRequest(JoinCallData data, CancellationToken cancellationToken)
         {
             // StreamTodo: check state if we don't have an active session already
             var locationHint = await _lowLevelClient.GetLocationHintAsync(cancellationToken);
@@ -805,25 +918,7 @@ namespace StreamVideo.Core.LowLevelClient
             //StreamTodo: move this logic to call.Join, this way user can create call object and join later on 
 
             // StreamTodo: expose params
-            var joinCallRequest = new JoinCallRequestInternalDTO
-            {
-                Create = data.Create,
-                Data = new CallRequestInternalDTO
-                {
-                    Custom = null,
-                    Members = null,
-                    SettingsOverride = null,
-
-                    //StreamTODO: check this, if we're just joining another call perhaps we shouldn't set this?
-                    StartsAt = DateTimeOffset.Now,
-                    Team = null
-                },
-                Location = locationHint,
-                MembersLimit = 0,
-                MigratingFrom = null,
-                Notify = data.Notify,
-                Ring = data.Ring
-            };
+            var joinCallRequest = BuildJoinCallRequest(data, locationHint);
 
             var joinCallResponse
                 = await _lowLevelClient.InternalVideoClientApi.JoinCallAsync(data.Type, data.Id, joinCallRequest);
@@ -1213,7 +1308,8 @@ namespace StreamVideo.Core.LowLevelClient
         }
 
         private const float TrackSubscriptionDebounceTime = 0.1f;
-        private const int CallJoinMaxRetries = 3;
+        internal const int CallJoinMaxRetries = 3;
+        internal const int SfuFailuresBeforeExclusion = 2;
         internal const int CallRejoinMaxFastAttempts = 3;
 
         private readonly ISfuWebSocketFactory _sfuWebSocketFactory;
@@ -2717,7 +2813,7 @@ namespace StreamVideo.Core.LowLevelClient
         /// <summary>
         /// Creating publisher requires active <see cref="IStreamCall"/>
         /// </summary>
-        private void CreatePublisher(IEnumerable<ICEServer> iceServers)
+        protected virtual void CreatePublisher(IEnumerable<ICEServer> iceServers)
         {
             //StreamTodo: Handle default settings -> speaker off, mic off, cam off. From call.Settings
 

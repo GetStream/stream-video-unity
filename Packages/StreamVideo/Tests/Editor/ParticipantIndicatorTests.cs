@@ -1,15 +1,26 @@
 #if STREAM_TESTS_ENABLED
+using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Threading.Tasks;
+using Google.Protobuf;
 using NSubstitute;
 using NUnit.Framework;
 using StreamVideo.Core;
+using StreamVideo.Core.Auth;
+using StreamVideo.Core.LowLevelClient;
+using StreamVideo.Core.LowLevelClient.WebSockets;
 using StreamVideo.Core.Models;
 using StreamVideo.Core.State;
 using StreamVideo.Core.State.Caches;
 using StreamVideo.Core.StatefulModels;
+using StreamVideo.Core.Web;
+using StreamVideo.Libs.AppInfo;
 using StreamVideo.Libs.Logs;
 using StreamVideo.Libs.Serialization;
+using StreamVideo.Libs.Time;
+using StreamVideo.Libs.Utils;
+using StreamVideo.Libs.Websockets;
 using StreamVideo.v1.Sfu.Events;
 using PublicConnectionQuality = StreamVideo.Core.Models.Sfu.ConnectionQuality;
 using SfuCallState = StreamVideo.v1.Sfu.Models.CallState;
@@ -408,6 +419,77 @@ namespace StreamVideo.Tests.Editor
                 "The participant named by the earlier event is flagged after the roster loads.");
             Assert.That(first.IsDominantSpeaker, Is.False,
                 "The participant flagged only by the older join snapshot stays unflagged.");
+        }
+
+        [Test]
+        public void When_join_response_handler_throws_expect_original_exception_and_socket_unhealthy()
+        {
+            var websocketClient = Substitute.For<IWebsocketClient>();
+            websocketClient.ConnectAsync(Arg.Any<Uri>(), Arg.Any<System.Threading.CancellationToken>())
+                .Returns(Task.CompletedTask);
+
+            var joinResponseBytes = new SfuEvent
+            {
+                JoinResponse = new JoinResponse
+                {
+                    CallState = new SfuCallState
+                    {
+                        ParticipantCount = new SfuParticipantCount(),
+                    },
+                },
+            }.ToByteArray();
+
+            var dequeued = false;
+            websocketClient.TryDequeueMessage(out Arg.Any<byte[]>())
+                .Returns(callInfo =>
+                {
+                    if (dequeued)
+                    {
+                        return false;
+                    }
+
+                    dequeued = true;
+                    callInfo[0] = joinResponseBytes;
+                    return true;
+                });
+
+            var appInfo = Substitute.For<IApplicationInfo>();
+            appInfo.OperatingSystemFamily.Returns("macOS");
+            appInfo.OperatingSystem.Returns("15.0");
+            appInfo.CpuArchitecture.Returns("arm64");
+            appInfo.DeviceName.Returns("Mac");
+            appInfo.DeviceModel.Returns("Mac");
+
+            var uriFactory = Substitute.For<IRequestUriFactory>();
+            uriFactory.CreateSfuConnectionUri(Arg.Any<string>()).Returns(new Uri("wss://example.com"));
+
+            var sfuWebSocket = new SfuWebSocket(
+                websocketClient,
+                Substitute.For<IReconnectScheduler>(),
+                Substitute.For<IAuthProvider>(),
+                uriFactory,
+                Substitute.For<ISerializer>(),
+                Substitute.For<ITimeService>(),
+                Substitute.For<ILogs>(),
+                appInfo,
+                new Version(0, 11, 0));
+
+            sfuWebSocket.InitNewSession("session-a", "wss://example.com", "token", "sub-sdp", "pub-sdp");
+
+            var expected = new InvalidOperationException("Join handler failure");
+            sfuWebSocket.JoinResponse += _ => throw expected;
+
+            var connectTask = sfuWebSocket.ConnectAsync(new SfuConnectRequest());
+            sfuWebSocket.Update();
+
+            var thrown = Assert.Throws<InvalidOperationException>(() => connectTask.GetAwaiter().GetResult(),
+                "A throwing JoinResponse handler must fault ConnectAsync with the original exception instead of NullReferenceException.");
+            Assert.That(thrown, Is.SameAs(expected),
+                "ConnectAsync must propagate the original handler exception.");
+            Assert.That(sfuWebSocket.JoinReceived, Is.False,
+                "JoinReceived must stay false when the join-response handler throws.");
+            Assert.That(sfuWebSocket.IsHealthy, Is.False,
+                "The socket must not report IsHealthy when the join-response handler fails.");
         }
 
         private StreamVideoCallParticipant CreateParticipant(string sessionId, string userId)

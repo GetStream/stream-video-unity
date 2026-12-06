@@ -1,3 +1,9 @@
+Unreleased:
+
+### Improvements
+
+- iOS player builds warn when Camera Usage Description or Microphone Usage Description is empty. The build continues, and those Player Settings are left unchanged
+
 0.11.0:
 
 ### Improvements

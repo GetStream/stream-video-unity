@@ -127,6 +127,37 @@ namespace StreamVideo.Tests.Editor
             _websocket.Received(1).DisconnectAsync(WebSocketCloseStatus.InternalServerError, Arg.Any<string>());
         }
 
+        [Test]
+        public void When_pong_is_queued_during_frame_gap_expect_processed_before_health_timeout_check()
+        {
+            _socket.MarkConnected();
+            _time.Time.Returns(SfuSignalHealthLimits.LossAfterSeconds + 1f);
+            _socket.QueueHealthCheckResponse();
+
+            _socket.Update();
+
+            Assert.That(_socket.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "A queued health response must be processed before checking for signal loss.");
+            _websocket.DidNotReceive().DisconnectAsync(Arg.Any<WebSocketCloseStatus>(), Arg.Any<string>());
+        }
+
+        [Test]
+        public void When_reconnected_at_later_time_expect_stale_disconnect_cleared_and_send_timer_reset()
+        {
+            _socket.MarkConnected();
+            _websocket.Disconnected += Raise.Event<System.Action>();
+            _time.Time.Returns(100f);
+
+            _socket.SetConnecting();
+            _socket.MarkConnected();
+            _socket.Update();
+
+            Assert.That(_socket.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "A stale pending disconnect from before OnConnected must not drop the new connection.");
+            Assert.That(_socket.HealthChecksSent, Is.EqualTo(0),
+                "OnConnected should reset the send timer so a ping is not sent on the very first frame.");
+        }
+
         private TaskCompletionSource<bool> _close;
         private ITimeService _time;
         private IWebsocketClient _websocket;
@@ -152,7 +183,9 @@ namespace StreamVideo.Tests.Editor
 
             public int HealthChecksSent { get; private set; }
 
+            public void SetConnecting() => ConnectionState = ConnectionState.Connecting;
             public void MarkConnected() => ConnectionState = ConnectionState.Connected;
+            public void QueueHealthCheckResponse() => _queuedHealthCheckResponse = true;
 
             protected override string LogsPrefix { get; set; } = "Test";
             protected override int HealthCheckMaxWaitingTime => _lossAfter;
@@ -160,6 +193,11 @@ namespace StreamVideo.Tests.Editor
 
             protected override void ProcessMessages()
             {
+                if (_queuedHealthCheckResponse)
+                {
+                    _queuedHealthCheckResponse = false;
+                    OnHealthCheckReceived("test-connection");
+                }
             }
 
             protected override void SendHealthCheck() => HealthChecksSent++;
@@ -169,6 +207,7 @@ namespace StreamVideo.Tests.Editor
 
             private readonly int _sendInterval;
             private readonly int _lossAfter;
+            private bool _queuedHealthCheckResponse;
         }
 
         private sealed class CoordinatorLimitProbe : CoordinatorWebSocket

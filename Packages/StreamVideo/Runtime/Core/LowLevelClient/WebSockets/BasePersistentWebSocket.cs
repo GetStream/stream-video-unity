@@ -70,9 +70,11 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             TryHandleWebsocketsConnectionFailed();
             TryToReconnect();
 
-            MonitorHealthCheck();
-
+            // Drain incoming pongs before checking the deadline so a main-thread hitch does not
+            // declare loss while a valid health check response is already queued.
             ProcessMessages();
+
+            MonitorHealthCheck();
         }
 
         protected abstract void ProcessMessages();
@@ -399,7 +401,9 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         private void OnConnected()
         {
             _signalLossDeclared = false;
+            _pendingDisconnectedStateChange = false;
             _lastHealthCheckReceivedTime = TimeService.Time;
+            _lastHealthCheckSendTime = TimeService.Time;
             Logs.WarningIfDebug($"[{LogsPrefix}] OnConnected - Reset _lastHealthCheckReceivedTime to " + TimeService.Time);
         }
 

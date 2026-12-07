@@ -64,6 +64,7 @@ namespace StreamVideo.Core.DeviceManagers
 
         internal bool IsWaitingForMicrophoneStart => _isWaitingForMicrophoneStart;
         internal bool IsRecordingActive => _isRecordingActive;
+        internal bool LastHardwareTrackEnabled => _lastHardwareTrackEnabled;
         internal AudioSource TargetAudioSource => _targetAudioSource;
 
         public override IEnumerable<MicrophoneDeviceInfo> EnumerateDevices()
@@ -280,6 +281,7 @@ namespace StreamVideo.Core.DeviceManagers
         private string _recordingDeviceName;
         private bool _isWaitingForMicrophoneStart;
         private bool _isRecordingActive;
+        private bool _lastHardwareTrackEnabled;
         private float _microphoneStartTimestamp;
 
         private NativeAudioDeviceManager.AudioDeviceInfo[] _inputDevicesBuffer
@@ -457,7 +459,7 @@ namespace StreamVideo.Core.DeviceManagers
         {
             _isWaitingForMicrophoneStart = false;
             _isRecordingActive = true;
-            SetPublisherAudioTrackHardwareEnabled(IsEnabled);
+            SetPublisherAudioTrackHardwareEnabled(RtcSession.IsPublisherAudioPublished);
             targetAudioSource.Play();
             Logs.WarningIfDebug("[Audio] Started recording from microphone: " + device);
         }
@@ -484,6 +486,7 @@ namespace StreamVideo.Core.DeviceManagers
 
         private void SetPublisherAudioTrackHardwareEnabled(bool enabled)
         {
+            _lastHardwareTrackEnabled = enabled;
             if (RtcSession.Publisher?.PublisherAudioTrack != null)
             {
                 RtcSession.Publisher.PublisherAudioTrack.Enabled = enabled;

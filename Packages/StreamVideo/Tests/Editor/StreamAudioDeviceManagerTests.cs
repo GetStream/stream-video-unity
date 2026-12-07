@@ -318,6 +318,26 @@ namespace StreamVideo.Tests.Editor
             _logs.Received(1).Exception(Arg.Any<InvalidOperationException>());
         }
 
+        [Test]
+        public void When_audio_is_suspended_during_pending_start_expect_hardware_track_stays_disabled_on_completion()
+        {
+            var device = new MicrophoneDeviceInfo("USB Microphone");
+            _microphone.Position = 0;
+
+            _manager.SelectDevice(device, enable: true);
+            _rtcSession.SetPublisherAudioSuspended(true);
+
+            _microphone.Position = 128;
+            AdvanceTo(0.25f);
+
+            Assert.That(_manager.IsRecordingActive, Is.True,
+                "Local microphone recording should finish starting once samples arrive.");
+            Assert.That(_manager.IsEnabled, Is.True,
+                "User-facing IsEnabled preference remains true while suspended.");
+            Assert.That(_manager.LastHardwareTrackEnabled, Is.False,
+                "Completing microphone start while audio is suspended must not re-enable the publisher hardware track.");
+        }
+
         private void AdvanceTo(float targetTime)
         {
             _now = targetTime;

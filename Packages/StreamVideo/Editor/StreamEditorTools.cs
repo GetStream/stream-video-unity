@@ -163,6 +163,10 @@ namespace StreamVideo.EditorTools
 
             unityDefineSymbols.SetScriptingDefineSymbols(activeBuildTarget, symbols);
 
+            // Flush before returning. Batchmode quit can abort after this method returns,
+            // and an unsaved PlayerSettings change would be lost with the process.
+            AssetDatabase.SaveAssets();
+
             Debug.Log(
                 $"Editor scripting define symbols have been modified from: `{prevCombined}` to: `{currentCombined}` for named build target: `{Enum.GetName(typeof(BuildTarget), activeBuildTarget)}`");
         }

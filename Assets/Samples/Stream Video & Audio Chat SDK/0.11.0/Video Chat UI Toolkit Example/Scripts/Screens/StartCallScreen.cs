@@ -119,7 +119,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         // owns the keyboard counts. Submit after UI Toolkit closes it, when the field holds the final text.
         private void SubmitOnKeyboardDone()
         {
-            var keyboard = _callIdInput.touchScreenKeyboard;
+            var keyboard = GetTouchScreenKeyboard(_callIdInput);
             if (keyboard != null)
             {
                 _keyboardDone = keyboard.status == TouchScreenKeyboard.Status.Done;
@@ -189,9 +189,20 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             }
         }
 
+        // TextField.touchScreenKeyboard is absent in Unity 2021.3 and present from 2022.3.
+        // On the floor, Done-key submit is skipped and the Join button still works.
+        private static TouchScreenKeyboard GetTouchScreenKeyboard(TextField field)
+        {
+#if UNITY_2022_3_OR_NEWER
+            return field.touchScreenKeyboard;
+#else
+            return null;
+#endif
+        }
+
         private void DismissKeyboard()
         {
-            var keyboard = _callIdInput.touchScreenKeyboard;
+            var keyboard = GetTouchScreenKeyboard(_callIdInput);
             if (keyboard != null)
             {
                 keyboard.active = false;

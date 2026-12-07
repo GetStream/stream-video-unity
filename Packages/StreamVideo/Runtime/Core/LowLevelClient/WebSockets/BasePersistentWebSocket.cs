@@ -39,6 +39,15 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
                 }
 
                 var previous = _connectionState;
+                if (value == ConnectionState.Connecting ||
+                    (value == ConnectionState.Connected && previous != ConnectionState.Connecting) ||
+                    value == ConnectionState.Disconnected ||
+                    value == ConnectionState.Closing)
+                {
+                    (WebsocketClient as WebsocketClient)?.AdvanceGeneration();
+                    Interlocked.Increment(ref _socketGeneration);
+                }
+
                 _connectionState = value;
                 
                 if (value == ConnectionState.Connected)
@@ -63,13 +72,18 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
         public void Update()
         {
+            // Background socket exceptions are queued until this runs. Nothing else calls it.
+            WebsocketClient.Update();
+
             TryProcessPendingDisconnectedStateChange();
             TryHandleWebsocketsConnectionFailed();
             TryToReconnect();
 
-            MonitorHealthCheck();
-
+            // Drain incoming pongs before checking the deadline so a main-thread hitch does not
+            // declare loss while a valid health check response is already queued.
             ProcessMessages();
+
+            MonitorHealthCheck();
         }
 
         protected abstract void ProcessMessages();
@@ -285,9 +299,12 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         private bool _websocketConnectionFailed;
         private float _lastHealthCheckReceivedTime;
         private float _lastHealthCheckSendTime;
+        private float _lastHealthMonitorTime;
+        private bool _signalLossDeclared;
 
         private TConnectRequest _lastConnectRequest;
-        private bool _pendingDisconnectedStateChange;
+        private int _socketGeneration;
+        private int _pendingDisconnectGeneration = -1;
 
         private void TryHandleWebsocketsConnectionFailed()
         {
@@ -310,8 +327,23 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
         private void MonitorHealthCheck()
         {
+            var timeSinceLastMonitor = TimeService.Time - _lastHealthMonitorTime;
+            _lastHealthMonitorTime = TimeService.Time;
+
             if (ConnectionState != ConnectionState.Connected)
             {
+                return;
+            }
+
+            // No health checks are sent while the main thread is stalled or the app is in the background,
+            // so the missing responses are not evidence of signal loss. Probe now and restart the window.
+            if (timeSinceLastMonitor > HealthCheckSendInterval)
+            {
+                Logs.WarningIfDebug(
+                    $"{LogsPrefix} Health monitor did not run for {timeSinceLastMonitor} seconds. Restarting the health check window.");
+                SendHealthCheck();
+                _lastHealthCheckSendTime = TimeService.Time;
+                _lastHealthCheckReceivedTime = TimeService.Time;
                 return;
             }
 
@@ -329,12 +361,36 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             var timeSinceLastHealthCheck = TimeService.Time - _lastHealthCheckReceivedTime;
             if (timeSinceLastHealthCheck > HealthCheckMaxWaitingTime)
             {
-                Logs.Warning(
-                    $"{LogsPrefix} Health check was not received since: {timeSinceLastHealthCheck}, reset connection. Last: {_lastHealthCheckReceivedTime}, Current: {TimeService.Time}");
+                DeclareSignalLoss(timeSinceLastHealthCheck);
+            }
+        }
+
+        /// <summary>
+        /// Marks the socket lost on this thread. Closing a blackholed socket can block until the OS
+        /// times out, so recovery must not wait for <see cref="IWebsocketClient.DisconnectAsync"/>.
+        /// </summary>
+        private void DeclareSignalLoss(float timeSinceLastHealthCheck)
+        {
+            if (_signalLossDeclared)
+            {
+                return;
+            }
+
+            _signalLossDeclared = true;
+            var reason =
+                $"{LogsPrefix} Health check was not received since: {timeSinceLastHealthCheck}, reset connection. Last: {_lastHealthCheckReceivedTime}, Current: {TimeService.Time}";
+            Logs.Warning(reason);
+
+            try
+            {
                 WebsocketClient
-                    .DisconnectAsync(WebSocketCloseStatus.InternalServerError,
-                        $"{LogsPrefix} Health check was not received since: {timeSinceLastHealthCheck}")
-                    .ContinueWith(_ => Logs.Exception(_.Exception), TaskContinuationOptions.OnlyOnFaulted);
+                    .DisconnectAsync(WebSocketCloseStatus.InternalServerError, reason)
+                    ?.ContinueWith(_ => Logs.Exception(_.Exception), TaskContinuationOptions.OnlyOnFaulted);
+            }
+            finally
+            {
+                // IsLeaving stays false. A user leave is the only path that sets it.
+                ConnectionState = ConnectionState.Disconnected;
             }
         }
 
@@ -356,21 +412,32 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 #if STREAM_DEBUG_ENABLED
             Logs.Warning($"[{LogsPrefix}] Websocket Disconnected. Messages left: {WebsocketClient.ReceiveQueueCount}");
 #endif
-            _pendingDisconnectedStateChange = true;
+            var state = _connectionState;
+            if (state != ConnectionState.Connecting &&
+                state != ConnectionState.Connected &&
+                state != ConnectionState.Disconnecting)
+            {
+                return;
+            }
+
+            Volatile.Write(ref _pendingDisconnectGeneration, Volatile.Read(ref _socketGeneration));
         }
 
         private void TryProcessPendingDisconnectedStateChange()
         {
-            if (_pendingDisconnectedStateChange)
+            var pendingGeneration = Interlocked.Exchange(ref _pendingDisconnectGeneration, -1);
+            if (pendingGeneration == Volatile.Read(ref _socketGeneration))
             {
-                _pendingDisconnectedStateChange = false;
                 ConnectionState = ConnectionState.Disconnected;
             }
         }
 
         private void OnConnected()
         {
+            _signalLossDeclared = false;
             _lastHealthCheckReceivedTime = TimeService.Time;
+            _lastHealthCheckSendTime = TimeService.Time;
+            _lastHealthMonitorTime = TimeService.Time;
             Logs.WarningIfDebug($"[{LogsPrefix}] OnConnected - Reset _lastHealthCheckReceivedTime to " + TimeService.Time);
         }
 

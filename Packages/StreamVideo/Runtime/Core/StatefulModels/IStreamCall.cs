@@ -99,14 +99,15 @@ namespace StreamVideo.Core.StatefulModels
         ParticipantCount ParticipantCount { get; }
 
         /// <summary>
-        /// Participant named by the latest <see cref="DominantSpeakerChanged"/> event.
-        /// Null until that event matches someone in the call, and null when it names an unknown session.
-        /// A change fires <see cref="DominantSpeakerChanged"/>. <see cref="PreviousDominantSpeaker"/> is the prior value.
+        /// The participant selected by the latest <see cref="DominantSpeakerChanged"/> event or by the SFU join response.
+        /// Null while that participant is not in the call. When that same session joins, the selection is applied again.
+        /// The selection is cleared when the latest event or join response names nobody in the call.
+        /// The event passes this same value.
         /// </summary>
         IStreamVideoCallParticipant DominantSpeaker { get; }
 
         /// <summary>
-        /// Participant that was the last
+        /// The participant who was the dominant speaker before the latest change.
         /// </summary>
         IStreamVideoCallParticipant PreviousDominantSpeaker { get; }
 

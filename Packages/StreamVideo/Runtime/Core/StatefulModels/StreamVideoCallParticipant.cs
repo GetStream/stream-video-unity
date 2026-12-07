@@ -212,8 +212,8 @@ namespace StreamVideo.Core.StatefulModels
         internal void UpdateFromSfu(Participant dto)
             => ApplySfuParticipant(dto, includeRealtimeMediaState: true);
 
-        // Identity and published tracks only. Speaking, level, dominant speaker, and connection quality
-        // stay on their own SFU events.
+        // Identity and published tracks only. Speaking, audio level, and connection quality stay on
+        // their own SFU events. Dominant speaker is written only by the call.
         internal void UpdateIdentityFromSfu(Participant dto)
             => ApplySfuParticipant(dto, includeRealtimeMediaState: false);
 
@@ -239,7 +239,6 @@ namespace StreamVideo.Core.StatefulModels
             {
                 ConnectionQuality = dto.ConnectionQuality.ToPublicEnum();
                 IsSpeaking = dto.IsSpeaking;
-                IsDominantSpeaker = dto.IsDominantSpeaker;
                 AudioLevel = dto.AudioLevel;
             }
 

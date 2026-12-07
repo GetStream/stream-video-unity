@@ -6,6 +6,7 @@ using Google.Protobuf;
 using StreamVideo.v1.Sfu.Events;
 using StreamVideo.v1.Sfu.Models;
 using StreamVideo.Core.Auth;
+using StreamVideo.Core.Exceptions;
 using StreamVideo.Core.Utils;
 using StreamVideo.Core.Web;
 using StreamVideo.Libs.AppInfo;
@@ -149,7 +150,8 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
                 throw new ArgumentException($"{nameof(_sfuToken)} is null or empty");
             }
 
-            _joinEventReceivedCompletionSource = new TaskCompletionSource<JoinResponse>(cancellationToken);
+            var joinEventReceivedCompletionSource = new TaskCompletionSource<JoinResponse>(cancellationToken);
+            _joinEventReceivedCompletionSource = joinEventReceivedCompletionSource;
 
             try
             {
@@ -207,7 +209,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
                 WebsocketClient.Send(sfuJoinRequestEncoded);
 
                 //StreamTODO: implement timeout
-                return await _joinEventReceivedCompletionSource.Task;
+                return await joinEventReceivedCompletionSource.Task;
             }
             catch (OperationCanceledException)
             {
@@ -216,7 +218,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             }
             catch (Exception e)
             {
-                if (!_joinEventReceivedCompletionSource.TrySetException(e))
+                if (!joinEventReceivedCompletionSource.TrySetException(e) && !joinEventReceivedCompletionSource.Task.IsFaulted)
                 {
                     Logs.Error($"[SFU] Connect - Failed set exception in {nameof(_joinEventReceivedCompletionSource)}. Exception:" + e.Message);
                 }
@@ -282,7 +284,11 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
                         TrackUnpublished?.Invoke(sfuEvent.TrackUnpublished);
                         break;
                     case SfuEvent.EventPayloadOneofCase.Error:
-                        Error?.Invoke(sfuEvent.Error);
+                        if (!TryRejectPendingJoin(sfuEvent.Error))
+                        {
+                            Error?.Invoke(sfuEvent.Error);
+                        }
+
                         break;
                     case SfuEvent.EventPayloadOneofCase.CallGrantsUpdated:
                         CallGrantsUpdated?.Invoke(sfuEvent.CallGrantsUpdated);
@@ -368,15 +374,46 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
         private TaskCompletionSource<JoinResponse> _joinEventReceivedCompletionSource;
 
+        private bool TryRejectPendingJoin(Error sfuError)
+        {
+            if (JoinReceived || _joinEventReceivedCompletionSource == null || sfuError?.Error_ == null)
+            {
+                return false;
+            }
+
+            if (!SfuJoinException.IsJoinErrorCode(sfuError.Error_.Code))
+            {
+                return false;
+            }
+
+            _joinEventReceivedCompletionSource.TrySetException(
+                new SfuJoinException(sfuError.Error_.Code, sfuError.Error_.Message));
+            return true;
+        }
+
         private void OnHandleJoinResponse(JoinResponse joinResponse)
         {
             ConnectionState = ConnectionState.Connected;
 
-            _joinEventReceivedCompletionSource.TrySetResult(joinResponse);
+            // Apply the roster before the join task completes. DoJoin can resume inside TrySetResult,
+            // and ProcessMessages has not read the next event yet.
+            var completion = _joinEventReceivedCompletionSource;
             _joinEventReceivedCompletionSource = null;
-            JoinReceived = true;
 
-            JoinResponse?.Invoke(joinResponse);
+            try
+            {
+                JoinResponse?.Invoke(joinResponse);
+            }
+            catch (Exception ex)
+            {
+                JoinReceived = false;
+                Logs.Exception(ex);
+                completion?.TrySetException(ex);
+                return;
+            }
+
+            JoinReceived = true;
+            completion?.TrySetResult(joinResponse);
         }
 
 #if STREAM_DEBUG_ENABLED

@@ -130,7 +130,14 @@ jobs:
       # That path fails Personal .ulf activation on hosted runners: "Machine bindings don't match".
       # Test steps are pinned to v4.3.1 (0ff419b913a3630032cbe0de48a0099b5a9f0ed9), the action
       # daily CI ran before the tag move. v4.3.1 has no cliVersion input.
-      - name: Enable Tests
+      #
+      # The editor sometimes SIGABRTs (exit 134, glibc tcache) while quitting, after
+      # EnableStreamTestsEnabledCompilerFlag has already written STREAM_TESTS_ENABLED.
+      # A saved define does not need another editor launch. Otherwise one retry, then
+      # fail closed so Run Tests cannot start with the define missing.
+      - name: Enable Tests (Attempt 1)
+        id: enable_tests_1
+        continue-on-error: true
         uses: game-ci/unity-builder@4423ee75828dff56037d1d1cfdac6b68e3a6ba00 # v4.8.2
         env:
           UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
@@ -140,6 +147,40 @@ jobs:
           buildMethod: StreamVideo.EditorTools.StreamEditorTools.EnableStreamTestsEnabledCompilerFlag
           customImage: ${{ env.DOCKER_TAG }}
           allowDirtyBuild: true
+
+      - name: Accept Enable Tests if the define was saved
+        id: enable_tests_saved
+        if: steps.enable_tests_1.outcome == 'failure'
+        run: bash .github/workflows/scripts/enable-tests-saved.sh
+
+      - name: Reset Unity state before enabling tests again
+        if: steps.enable_tests_1.outcome == 'failure' && steps.enable_tests_saved.outputs.saved != 'true'
+        run: bash .github/workflows/scripts/reset-unity-state.sh
+
+      - name: Enable Tests (Attempt 2)
+        id: enable_tests_2
+        if: steps.enable_tests_1.outcome == 'failure' && steps.enable_tests_saved.outputs.saved != 'true'
+        continue-on-error: true
+        uses: game-ci/unity-builder@4423ee75828dff56037d1d1cfdac6b68e3a6ba00 # v4.8.2
+        env:
+          UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+        with:
+          buildMethod: StreamVideo.EditorTools.StreamEditorTools.EnableStreamTestsEnabledCompilerFlag
+          customImage: ${{ env.DOCKER_TAG }}
+          allowDirtyBuild: true
+
+      - name: Accept Enable Tests retry if the define was saved
+        id: enable_tests_saved_2
+        if: steps.enable_tests_2.outcome == 'failure'
+        run: bash .github/workflows/scripts/enable-tests-saved.sh
+
+      - name: Require STREAM_TESTS_ENABLED
+        if: steps.enable_tests_1.outcome != 'success' && steps.enable_tests_saved.outputs.saved != 'true' && steps.enable_tests_2.outcome != 'success' && steps.enable_tests_saved_2.outputs.saved != 'true'
+        run: |
+          echo "::error::Enable Tests failed and STREAM_TESTS_ENABLED is not in ProjectSettings."
+          exit 1
 
       # Editor + Runtime assemblies. Chat is editmode-only; do not copy that.
       - name: Run Tests (Attempt 1)

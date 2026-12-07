@@ -39,6 +39,12 @@ namespace StreamVideo.Core.InternalDTO.Requests
         [Newtonsoft.Json.JsonProperty("migrating_from", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
         public string MigratingFrom { get; set; } = default!;
 
+        /// <summary>
+        /// SFU ids the coordinator should not assign
+        /// </summary>
+        [Newtonsoft.Json.JsonProperty("migrating_from_list", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public System.Collections.Generic.List<string> MigratingFromList { get; set; } = default!;
+
         [Newtonsoft.Json.JsonProperty("notify", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
         public bool Notify { get; set; } = default!;
 

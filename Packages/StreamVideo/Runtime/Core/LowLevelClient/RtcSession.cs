@@ -670,6 +670,7 @@ namespace StreamVideo.Core.LowLevelClient
                     };
 
                     _logs.WarningIfDebug($"{nameof(DoJoin)} - SFU Sending join request");
+                    ActiveCall.PrepareForSfuJoin();
                     var joinResponse = await _sfuWebSocket.ConnectAsync(joinRequest, cancellationToken);
                     
                     //StreamTODO: if we try to rejoin a call with no other participants we'll get error from SFU not call FOUND
@@ -685,7 +686,8 @@ namespace StreamVideo.Core.LowLevelClient
                         throw new Exception("joinResponse was null");
                     }
                     
-                    ActiveCall.UpdateFromSfu(joinResponse);
+                    // OnSfuJoinResponse applies this roster before the socket queue continues, so a
+                    // DominantSpeakerChanged in the same drain is not overwritten by the join snapshot.
                     TryAssignAllPendingTracks();
                     _logs.WarningIfDebug($"{nameof(DoJoin)} - SFU Sending join response received. startNewPeerConnections: {startNewPeerConnections}");
 
@@ -1663,7 +1665,12 @@ namespace StreamVideo.Core.LowLevelClient
 
             _sfuTracer?.Trace(PeerConnectionTraceKey.JoinRequest, joinResponse);
 
-            // State update was already handled in DoJoin
+            // Run before ProcessMessages dequeues the next event. DoJoin resumes after that drain.
+            if (ActiveCall != null && joinResponse != null)
+            {
+                ActiveCall.UpdateFromSfu(joinResponse);
+                TryAssignAllPendingTracks();
+            }
 
             // Not sure if still needed but as a safe net we flush any pending ice candidates
             var cancellationToken = GetCurrentCancellationTokenOrDefault();

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using StreamVideo.Core;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.ExampleProject.UIToolkit.Views;
 using UnityEngine;
@@ -33,12 +34,20 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _meetingLiveChevron = root.Q("meeting-live-chevron");
             _callIdLabel = root.Q<Label>("call-id-label");
 
+            _effectsButton = root.Q<Button>("effects-button");
+            _effectsMenu = root.Q("effects-menu");
+            _effectNoneButton = root.Q<Button>("effect-none");
+            _effectBlurButton = root.Q<Button>("effect-blur");
+
             root.Q<Button>("leave-button").clicked += App.LeaveCall;
             root.Q<Button>("meeting-live-toggle").clicked += ToggleMeetingLiveDetails;
             root.Q<Button>("copy-call-id-button").clicked += () => GUIUtility.systemCopyBuffer = _callIdLabel.text;
             _flipCameraButton.clicked += App.SwitchCamera;
             _micButton.clicked += () => App.Client.AudioDeviceManager.SetEnabled(!App.Client.AudioDeviceManager.IsEnabled);
             _cameraButton.clicked += () => App.Client.VideoDeviceManager.SetEnabled(!App.Client.VideoDeviceManager.IsEnabled);
+            _effectsButton.clicked += ToggleEffectsMenu;
+            _effectNoneButton.clicked += () => SetBlur(null);
+            _effectBlurButton.clicked += () => SetBlur(BackgroundFilter.Blur());
         }
 
         /// <summary>
@@ -74,6 +83,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _call.ParticipantJoined += OnParticipantJoined;
             _call.ParticipantLeft += OnParticipantLeft;
             _call.SortedParticipantsUpdated += OnSortedParticipantsUpdated;
+            UpdateBlurControls();
         }
 
         protected override void OnHide()
@@ -94,11 +104,13 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
             if (_call == null)
             {
+                UpdateBlurControls();
                 return;
             }
 
             var isAlone = _tiles.Count <= 1;
             _meetingLive.EnableInClassList(HiddenClass, !isAlone);
+            UpdateBlurControls();
 
             foreach (var tile in _tiles.Values)
             {
@@ -115,6 +127,8 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         }
 
         private const float TileGap = 8;
+        private const float BottomBarHeight = 72f;
+        private const string SelectedClass = "is-selected";
 
         private readonly Label _timerLabel;
         private readonly Label _joiningLabel;
@@ -128,6 +142,10 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private readonly VisualElement _meetingLiveDetails;
         private readonly VisualElement _meetingLiveChevron;
         private readonly Label _callIdLabel;
+        private readonly Button _effectsButton;
+        private readonly VisualElement _effectsMenu;
+        private readonly Button _effectNoneButton;
+        private readonly Button _effectBlurButton;
 
         // Keyed by session ID because a single user can join from multiple devices
         private readonly Dictionary<string, CallParticipantTile> _tiles = new Dictionary<string, CallParticipantTile>();
@@ -136,6 +154,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private IStreamCall _call;
         private bool _isLayoutDirty;
         private bool _isMeetingLiveExpanded;
+        private bool _effectsOpen;
         private Vector2 _lastStageSize;
 
         private void Unbind()
@@ -154,6 +173,8 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             }
 
             _tiles.Clear();
+            _effectsOpen = false;
+            UpdateBlurControls();
         }
 
         private void OnParticipantJoined(IStreamVideoCallParticipant participant) => AddParticipant(participant);
@@ -262,6 +283,74 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
             sorted.AddRange(_tiles.Values.Where(t => t.Participant.IsLocalParticipant));
             return sorted;
+        }
+
+        private void ToggleEffectsMenu()
+        {
+            if (_call == null || !_call.IsBackgroundFilterSupported)
+            {
+                return;
+            }
+
+            _effectsOpen = !_effectsOpen;
+            UpdateBlurControls();
+        }
+
+        private void SetBlur(BackgroundFilter filter)
+        {
+            if (_call == null)
+            {
+                return;
+            }
+
+            _call.SetBackgroundFilter(filter);
+            UpdateBlurControls();
+        }
+
+        /// <summary>
+        /// One blur action, the SDK default. The highlight follows <see cref="IStreamCall.ActiveBackgroundFilter"/>,
+        /// so an internal quality change does not move it.
+        /// </summary>
+        private void UpdateBlurControls()
+        {
+            var available = _call != null && _call.IsBackgroundFilterSupported;
+            if (!available)
+            {
+                _effectsOpen = false;
+            }
+
+            _effectsButton.EnableInClassList(HiddenClass, !available);
+            _effectsButton.EnableInClassList(SelectedClass, available && _effectsOpen);
+            _effectsMenu.EnableInClassList(HiddenClass, !available || !_effectsOpen);
+            if (!available)
+            {
+                return;
+            }
+
+            PlaceEffectsMenu();
+            var blurOn = _call.ActiveBackgroundFilter != null;
+            _effectNoneButton.EnableInClassList(SelectedClass, !blurOn);
+            _effectBlurButton.EnableInClassList(SelectedClass, blurOn);
+        }
+
+        /// <summary>
+        /// Keeps the menu above the bottom bar and above the meeting card. The stage height does not change.
+        /// </summary>
+        private void PlaceEffectsMenu()
+        {
+            var lift = BottomBarHeight + 8f;
+            if (!_meetingLive.ClassListContains(HiddenClass))
+            {
+                var cardHeight = _meetingLive.layout.height;
+                if (float.IsNaN(cardHeight) || cardHeight < 1f)
+                {
+                    cardHeight = 52f;
+                }
+
+                lift += cardHeight + 8f;
+            }
+
+            _effectsMenu.style.bottom = lift;
         }
 
         private void ToggleMeetingLiveDetails() => SetMeetingLiveExpanded(!_isMeetingLiveExpanded);

@@ -26,7 +26,7 @@
     },
     {
       "displayName": "Video Chat UI Toolkit Example",
-      "description": "Video calling sample built with UI Toolkit. Start or join a call, set up the camera and microphone in the lobby, and talk with other participants. Supports portrait and landscape.",
+      "description": "Video calling sample built with UI Toolkit. Start or join a call, set up the camera and microphone in the lobby, and talk with other participants. Supports portrait and landscape. On supported phones, the call screen can blur the background.",
       "path": "Samples~/VideoChatUIToolkit"
     }
   ],

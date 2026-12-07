@@ -38,6 +38,9 @@
         </ui:VisualElement>
         <ui:VisualElement class="call__bar call__bar--bottom">
             <ui:VisualElement class="call__bar-group">
+                <ui:Button name="effects-button" tooltip="Effects" text="" class="btn btn-circle hidden">
+                    <ui:VisualElement class="icon icon--more" />
+                </ui:Button>
                 <ui:Button name="mic-button" text="" class="btn btn-circle">
                     <ui:VisualElement name="mic-icon" class="icon icon--mic" />
                 </ui:Button>
@@ -45,6 +48,14 @@
                     <ui:VisualElement name="camera-icon" class="icon icon--videocam" />
                 </ui:Button>
             </ui:VisualElement>
+        </ui:VisualElement>
+        <ui:VisualElement name="effects-menu" class="call__effects hidden">
+            <ui:Button name="effect-none" tooltip="No background effect" text="" class="btn btn-circle call__effect">
+                <ui:VisualElement class="icon icon--effect-none" />
+            </ui:Button>
+            <ui:Button name="effect-blur" tooltip="Blur background" text="" class="btn btn-circle">
+                <ui:VisualElement class="icon icon--blur" />
+            </ui:Button>
         </ui:VisualElement>
     </ui:VisualElement>
 </ui:UXML>

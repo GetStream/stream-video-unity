@@ -132,3 +132,39 @@
     left: auto;
     width: 360px;
 }
+
+.icon--more { background-image: url("../Icons/icon_more.png"); }
+.icon--effect-none { background-image: url("../Icons/icon_effect_none.png"); }
+.icon--blur { background-image: url("../Icons/icon_blur.png"); }
+
+/* Effects menu. Absolute so it overlays the stage and does not shorten it. */
+.call__effects {
+    position: absolute;
+    left: 12px;
+    bottom: 80px;
+    flex-direction: row;
+    align-items: center;
+    padding: 8px;
+    border-radius: 28px;
+    background-color: #FFFFFF;
+    border-width: 1px;
+    border-color: var(--color-border);
+}
+
+.app-root .call__effects .call__effect,
+.app-root .call__effects .call__effect:hover,
+.app-root .call__effects .call__effect:focus {
+    margin-right: 8px;
+}
+
+.app-root .call .btn-circle.is-selected,
+.app-root .call .btn-circle.is-selected:hover,
+.app-root .call .btn-circle.is-selected:focus,
+.app-root .call .btn-circle.is-selected:active {
+    background-color: var(--color-accent);
+    border-width: 0;
+}
+
+.app-root .call .btn-circle.is-selected .icon {
+    -unity-background-image-tint-color: #FFFFFF;
+}

@@ -6,6 +6,7 @@ using Google.Protobuf;
 using StreamVideo.v1.Sfu.Events;
 using StreamVideo.v1.Sfu.Models;
 using StreamVideo.Core.Auth;
+using StreamVideo.Core.Exceptions;
 using StreamVideo.Core.Utils;
 using StreamVideo.Core.Web;
 using StreamVideo.Libs.AppInfo;
@@ -283,7 +284,11 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
                         TrackUnpublished?.Invoke(sfuEvent.TrackUnpublished);
                         break;
                     case SfuEvent.EventPayloadOneofCase.Error:
-                        Error?.Invoke(sfuEvent.Error);
+                        if (!TryRejectPendingJoin(sfuEvent.Error))
+                        {
+                            Error?.Invoke(sfuEvent.Error);
+                        }
+
                         break;
                     case SfuEvent.EventPayloadOneofCase.CallGrantsUpdated:
                         CallGrantsUpdated?.Invoke(sfuEvent.CallGrantsUpdated);
@@ -368,6 +373,23 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         private Tracer _tracer;
 
         private TaskCompletionSource<JoinResponse> _joinEventReceivedCompletionSource;
+
+        private bool TryRejectPendingJoin(Error sfuError)
+        {
+            if (JoinReceived || _joinEventReceivedCompletionSource == null || sfuError?.Error_ == null)
+            {
+                return false;
+            }
+
+            if (!SfuJoinException.IsJoinErrorCode(sfuError.Error_.Code))
+            {
+                return false;
+            }
+
+            _joinEventReceivedCompletionSource.TrySetException(
+                new SfuJoinException(sfuError.Error_.Code, sfuError.Error_.Message));
+            return true;
+        }
 
         private void OnHandleJoinResponse(JoinResponse joinResponse)
         {

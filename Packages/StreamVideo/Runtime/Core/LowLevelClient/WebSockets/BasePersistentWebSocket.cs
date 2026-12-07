@@ -39,15 +39,16 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
                 }
 
                 var previous = _connectionState;
-                _connectionState = value;
-
                 if (value == ConnectionState.Connecting ||
                     (value == ConnectionState.Connected && previous != ConnectionState.Connecting) ||
                     value == ConnectionState.Disconnected ||
                     value == ConnectionState.Closing)
                 {
+                    (WebsocketClient as WebsocketClient)?.AdvanceGeneration();
                     Interlocked.Increment(ref _socketGeneration);
                 }
+
+                _connectionState = value;
                 
                 if (value == ConnectionState.Connected)
                 {

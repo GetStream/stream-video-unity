@@ -171,6 +171,31 @@ namespace StreamVideo.Tests.Editor
                 "A genuine disconnect on the current socket generation before OnConnected must not be wiped.");
         }
 
+        [Test]
+        public void When_entering_connecting_expect_websocket_client_generation_advanced_before_connect_async()
+        {
+            var client = new WebsocketClient(Substitute.For<ILogs>());
+            var socket = new HealthTestSocket(
+                client,
+                Substitute.For<IReconnectScheduler>(),
+                Substitute.For<IAuthProvider>(),
+                Substitute.For<IRequestUriFactory>(),
+                Substitute.For<ISerializer>(),
+                _time,
+                Substitute.For<ILogs>(),
+                SfuSignalHealthLimits.SendIntervalSeconds,
+                SfuSignalHealthLimits.LossAfterSeconds);
+            var generationField = typeof(WebsocketClient)
+                .GetField("_socketGeneration", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var before = (int)generationField.GetValue(client);
+
+            socket.SetConnecting();
+            var after = (int)generationField.GetValue(client);
+
+            Assert.That(after, Is.GreaterThan(before),
+                "Entering Connecting must advance WebsocketClient generation immediately so an in-flight close cannot fire Disconnected in the gap before ConnectAsync.");
+        }
+
         private TaskCompletionSource<bool> _close;
         private ITimeService _time;
         private IWebsocketClient _websocket;

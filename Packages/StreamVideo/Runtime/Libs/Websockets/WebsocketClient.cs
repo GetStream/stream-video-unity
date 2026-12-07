@@ -4,10 +4,14 @@ using System.IO;
 using System.Linq;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using StreamVideo.Libs.Logs;
+
+[assembly: InternalsVisibleTo("StreamVideo.Core")]
+[assembly: InternalsVisibleTo("StreamVideo.Tests.Editor")]
 
 namespace StreamVideo.Libs.Websockets
 {
@@ -39,6 +43,8 @@ namespace StreamVideo.Libs.Websockets
 
         public bool TryDequeueMessage(out byte[] message) => _receiveQueue.TryDequeue(out message);
 
+        internal void AdvanceGeneration() => Interlocked.Increment(ref _socketGeneration);
+
         public async Task ConnectAsync(Uri serverUri, CancellationToken cancellationToken)
         {
             if (IsConnected || IsConnecting)
@@ -48,12 +54,13 @@ namespace StreamVideo.Libs.Websockets
             }
 
             _uri = serverUri ?? throw new ArgumentNullException(nameof(serverUri));
-            Interlocked.Increment(ref _socketGeneration);
+            AdvanceGeneration();
 
             try
             {
                 await DisposeResourcesAsync(WebSocketCloseStatus.NormalClosure,
                     "Clean up resources before connecting");
+                ClearQueues();
                 cancellationToken.ThrowIfCancellationRequested();
                 _connectionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 
@@ -153,10 +160,7 @@ namespace StreamVideo.Libs.Websockets
                 return;
             }
 
-            _receiveQueue.Clear();
-            while (_sendQueue.TryTake(out _))
-            {
-            }
+            ClearQueues();
 
             Disconnected?.Invoke();
         }
@@ -166,6 +170,12 @@ namespace StreamVideo.Libs.Websockets
             while (_sendQueue.TryTake(out _))
             {
             }
+        }
+
+        private void ClearQueues()
+        {
+            _receiveQueue.Clear();
+            ClearSendQueue();
         }
 
         public void Dispose()

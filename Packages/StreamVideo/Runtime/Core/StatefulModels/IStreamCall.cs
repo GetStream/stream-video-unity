@@ -99,14 +99,15 @@ namespace StreamVideo.Core.StatefulModels
         ParticipantCount ParticipantCount { get; }
 
         /// <summary>
-        /// Participant that is currently the most actively speaking.
-        /// When dominant speaker changes the <see cref="DominantSpeakerChanged"/> event will trigger.
-        /// You can also get the <see cref="PreviousDominantSpeaker"/>
+        /// The participant selected by the latest <see cref="DominantSpeakerChanged"/> event or by the SFU join response.
+        /// Null while that participant is not in the call. When that same session joins, the selection is applied again.
+        /// The selection is cleared when the latest event or join response names nobody in the call.
+        /// The event passes this same value.
         /// </summary>
         IStreamVideoCallParticipant DominantSpeaker { get; }
 
         /// <summary>
-        /// Participant that was the last
+        /// The participant who was the dominant speaker before the latest change.
         /// </summary>
         IStreamVideoCallParticipant PreviousDominantSpeaker { get; }
 

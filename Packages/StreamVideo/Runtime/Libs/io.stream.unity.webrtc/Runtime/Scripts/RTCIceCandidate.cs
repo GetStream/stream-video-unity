@@ -112,11 +112,14 @@ namespace Unity.WebRTC
 
         public static RTCIceCandidateType ParseRTCIceCandidateType(this string src)
         {
+            // Native libraries before M145 report "local" and "stun". M145 reports the standard "host" and "srflx".
             switch (src)
             {
                 case "local":
+                case "host":
                     return RTCIceCandidateType.Host;
                 case "stun":
+                case "srflx":
                     return RTCIceCandidateType.Srflx;
                 case "prflx":
                     return RTCIceCandidateType.Prflx;

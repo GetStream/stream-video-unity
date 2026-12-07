@@ -217,7 +217,6 @@ namespace StreamVideo.Core.LowLevelClient
                     break;
                 case ConnectionState.Connecting:
 
-                    _isStopped = false;
                     NextReconnectTime = default;
 
                     break;

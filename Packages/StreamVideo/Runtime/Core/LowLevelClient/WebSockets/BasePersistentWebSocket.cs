@@ -120,10 +120,18 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             
             // StreamTODO: this is not handling the original Cancellation Token passed from the user
             var cts = new CancellationTokenSource();
-            ConnectAsync(_lastConnectRequest, cts.Token).LogIfFailed();
+            ConnectInternalAsync(_lastConnectRequest, cts.Token).LogIfFailed();
         }
 
-        public async Task<TConnectResponse> ConnectAsync(TConnectRequest request, CancellationToken cancellationToken = default)
+        public Task<TConnectResponse> ConnectAsync(TConnectRequest request, CancellationToken cancellationToken = default)
+        {
+            // Keep auto-reconnect disabled until this caller-initiated connect reaches Connected,
+            // so a handshake failure does not schedule a background reconnect behind the caller's back.
+            _reconnectScheduler.Stop();
+            return ConnectInternalAsync(request, cancellationToken);
+        }
+
+        private async Task<TConnectResponse> ConnectInternalAsync(TConnectRequest request, CancellationToken cancellationToken)
         {
             _lastConnectRequest = request;
             //StreamTodo: TryCancelWaitingForUserConnection()

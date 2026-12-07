@@ -160,6 +160,49 @@ namespace StreamVideo.Tests.Editor
             => When_coordinator_reconnects_during_active_call_expect_active_call_state_refreshed_Async()
                 .RunAsIEnumerator();
 
+        [UnityTest]
+        public IEnumerator When_initial_connect_drops_before_connection_ok_expect_no_background_reconnect_scheduled()
+            => When_initial_connect_drops_before_connection_ok_expect_no_background_reconnect_scheduled_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_initial_connect_drops_before_connection_ok_expect_no_background_reconnect_scheduled_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            harness.AutoRespondWithConnectionOk = false;
+
+            var failedConnectTask = harness.Client.ConnectUserAsync("api-key", "user-1", "dev-token");
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connecting),
+                "Client must be Connecting while waiting for connection.ok.");
+
+            // Drop the socket before connection.ok arrives
+            harness.SimulateUnexpectedCoordinatorDrop();
+            harness.Client.Update();
+
+            try
+            {
+                await failedConnectTask;
+                Assert.Fail("Socket drop before connection.ok must cancel the pending ConnectUserAsync.");
+            }
+            catch (TaskCanceledException)
+            {
+            }
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                "Failed initial connect must leave ConnectionState as Disconnected, not WaitToReconnect.");
+
+            // Advance time: must NOT auto-reconnect in the background
+            _currentTime += 5.0f;
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                "Failed initial connect must not schedule a background auto-reconnect.");
+
+            // Caller retries ConnectUserAsync and succeeds
+            harness.AutoRespondWithConnectionOk = true;
+            await harness.ConnectUserAsync("conn-retry");
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "Subsequent caller-initiated ConnectUserAsync must succeed cleanly.");
+        }
+
         private async Task When_coordinator_disconnects_after_explicit_disconnect_and_relogin_expect_auto_reconnect_restored_Async()
         {
             using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
@@ -287,6 +330,7 @@ namespace StreamVideo.Tests.Editor
         {
             public StreamVideoLowLevelClient Client { get; }
             public string NextConnectionId { get; set; } = "conn-1";
+            public bool AutoRespondWithConnectionOk { get; set; } = true;
             public GetCallResponseInternalDTO RefreshedCallResponse { get; set; }
             public int GetCallRequestCount { get; private set; }
             public Uri LastGetCallUri { get; private set; }
@@ -317,7 +361,10 @@ namespace StreamVideo.Tests.Editor
                 _coordinatorWsClient.When(x => x.Send(Arg.Any<string>()))
                     .Do(_ =>
                     {
-                        _wsMessages.Enqueue(Encoding.UTF8.GetBytes("{\"type\":\"connection.ok\"}"));
+                        if (AutoRespondWithConnectionOk)
+                        {
+                            _wsMessages.Enqueue(Encoding.UTF8.GetBytes("{\"type\":\"connection.ok\"}"));
+                        }
                     });
                 _coordinatorWsClient.TryDequeueMessage(out Arg.Any<byte[]>())
                     .Returns(call =>

@@ -45,7 +45,7 @@ namespace StreamVideo.Core.StatefulModels
         protected IInternalStreamVideoClient Client { get; }
         protected StreamVideoLowLevelClient LowLevelClient => Client.InternalLowLevelClient;
         protected ILogs Logs { get; }
-        protected ICache Cache { get; }
+        protected internal ICache Cache { get; }
         protected ICacheRepository<TStatefulModel> Repository { get; }
         protected StreamCustomData InternalCustomData { get; }
 

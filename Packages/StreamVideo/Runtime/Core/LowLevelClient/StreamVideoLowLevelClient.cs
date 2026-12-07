@@ -4,7 +4,6 @@ using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.WebSockets;
-using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -344,10 +343,6 @@ namespace StreamVideo.Core.LowLevelClient
 
         private string _locationHint;
 
-        private static readonly PropertyInfo CallCacheProperty =
-            typeof(StreamStatefulModelBase<StreamCall>).GetProperty("Cache",
-                BindingFlags.Instance | BindingFlags.NonPublic);
-
         private void OnCoordinatorConnectionStateChanged(ConnectionState previous, ConnectionState current)
         {
 #if STREAM_DEBUG_ENABLED
@@ -403,7 +398,7 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
-            var cache = CallCacheProperty?.GetValue(activeCall) as ICache;
+            var cache = activeCall.Cache;
             if (cache?.Calls != null &&
                 cache.Calls.TryGet(activeCall.Cid, out var cachedCall) &&
                 ReferenceEquals(cachedCall, activeCall))

@@ -118,8 +118,8 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
         protected override string LogsPrefix { get; set; } = "[SFU WS]";
 
-        protected override int HealthCheckMaxWaitingTime => 30;
-        protected override int HealthCheckSendInterval => 10;
+        protected override int HealthCheckMaxWaitingTime => SfuSignalHealthLimits.LossAfterSeconds;
+        protected override int HealthCheckSendInterval => SfuSignalHealthLimits.SendIntervalSeconds;
 
         protected override void SendHealthCheck()
         {

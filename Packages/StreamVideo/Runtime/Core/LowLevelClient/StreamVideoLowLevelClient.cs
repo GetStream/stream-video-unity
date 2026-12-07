@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.WebSockets;
+using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -16,6 +17,8 @@ using StreamVideo.Core.InternalDTO.Requests;
 using StreamVideo.Core.InternalDTO.Responses;
 using StreamVideo.Core.LowLevelClient.API.Internal;
 using StreamVideo.Core.LowLevelClient.WebSockets;
+using StreamVideo.Core.State;
+using StreamVideo.Core.State.Caches;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.Web;
 using StreamVideo.Libs;
@@ -341,6 +344,10 @@ namespace StreamVideo.Core.LowLevelClient
 
         private string _locationHint;
 
+        private static readonly PropertyInfo CallCacheProperty =
+            typeof(StreamStatefulModelBase<StreamCall>).GetProperty("Cache",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+
         private void OnCoordinatorConnectionStateChanged(ConnectionState previous, ConnectionState current)
         {
 #if STREAM_DEBUG_ENABLED
@@ -350,6 +357,7 @@ namespace StreamVideo.Core.LowLevelClient
             {
                 _connectionId = _coordinatorWS.ConnectionId;
                 LocalUserDto = _coordinatorWS.LocalUserDto;
+                RefreshActiveCallIfNeeded();
                 Connected?.Invoke();
             }
 
@@ -359,6 +367,79 @@ namespace StreamVideo.Core.LowLevelClient
             {
                 Disconnected?.Invoke();
             }
+        }
+
+        private void RefreshActiveCallIfNeeded()
+        {
+            var activeCall = RtcSession?.ActiveCall;
+            if (activeCall == null ||
+                RtcSession.CallState == CallingState.Leaving ||
+                RtcSession.CallState == CallingState.Left)
+            {
+                return;
+            }
+
+            RefreshActiveCallAsync(activeCall).LogIfFailed(_logs);
+        }
+
+        private async Task RefreshActiveCallAsync(StreamCall activeCall)
+        {
+            if (!TryGetCallIdentity(activeCall, out var callType, out var callId))
+            {
+                return;
+            }
+
+            var response = await InternalVideoClientApi.GetCallAsync(
+                callType,
+                callId,
+                new GetOrCreateCallRequestInternalDTO(),
+                CancellationToken.None);
+
+            if (response?.Call == null ||
+                RtcSession?.ActiveCall != activeCall ||
+                RtcSession.CallState == CallingState.Leaving ||
+                RtcSession.CallState == CallingState.Left)
+            {
+                return;
+            }
+
+            var cache = CallCacheProperty?.GetValue(activeCall) as ICache;
+            if (cache?.Calls != null &&
+                cache.Calls.TryGet(activeCall.Cid, out var cachedCall) &&
+                ReferenceEquals(cachedCall, activeCall))
+            {
+                cache.TryCreateOrUpdate(response);
+            }
+            else
+            {
+                ((IUpdateableFrom<GetCallResponseInternalDTO, StreamCall>)activeCall)
+                    .UpdateFromDto(response, cache);
+            }
+        }
+
+        private static bool TryGetCallIdentity(StreamCall call, out StreamCallType callType, out string callId)
+        {
+            if (call != null && call.Type.IsValid && !string.IsNullOrEmpty(call.Id))
+            {
+                callType = call.Type;
+                callId = call.Id;
+                return true;
+            }
+
+            if (call != null && !string.IsNullOrEmpty(call.Cid))
+            {
+                var separatorIndex = call.Cid.IndexOf(':');
+                if (separatorIndex > 0 && separatorIndex < call.Cid.Length - 1)
+                {
+                    callType = new StreamCallType(call.Cid.Substring(0, separatorIndex));
+                    callId = call.Cid.Substring(separatorIndex + 1);
+                    return true;
+                }
+            }
+
+            callType = default;
+            callId = null;
+            return false;
         }
 
         private void OnSfuWebSocketDisconnected()

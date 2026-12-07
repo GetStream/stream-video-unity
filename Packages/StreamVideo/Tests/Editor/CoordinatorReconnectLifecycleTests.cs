@@ -1,0 +1,463 @@
+#if STREAM_TESTS_ENABLED
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Net.WebSockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using NSubstitute;
+using NUnit.Framework;
+using StreamVideo.Core;
+using StreamVideo.Core.Configs;
+using StreamVideo.Core.InternalDTO.Events;
+using StreamVideo.Core.InternalDTO.Models;
+using StreamVideo.Core.InternalDTO.Responses;
+using StreamVideo.Core.LowLevelClient;
+using StreamVideo.Core.LowLevelClient.WebSockets;
+using StreamVideo.Core.Models;
+using StreamVideo.Core.State;
+using StreamVideo.Core.State.Caches;
+using StreamVideo.Core.StatefulModels;
+using StreamVideo.Libs.AppInfo;
+using StreamVideo.Libs.Http;
+using StreamVideo.Libs.Logs;
+using StreamVideo.Libs.NetworkMonitors;
+using StreamVideo.Libs.Serialization;
+using StreamVideo.Libs.Time;
+using StreamVideo.Libs.Websockets;
+using StreamVideo.Tests.Shared;
+using UnityEngine.TestTools;
+
+namespace StreamVideo.Tests.Editor
+{
+    /// <summary>
+    /// Tests for <see cref="ReconnectScheduler"/>, <see cref="CoordinatorWebSocket"/>, and
+    /// <see cref="StreamVideoLowLevelClient"/> coordinator WebSocket reconnect lifecycle (V1-020 / UNI-249).
+    /// </summary>
+    internal sealed class CoordinatorReconnectLifecycleTests
+    {
+        [SetUp]
+        public void SetUp()
+        {
+            _currentTime = 100f;
+            _timeService = Substitute.For<ITimeService>();
+            _timeService.Time.Returns(_ => _currentTime);
+            _networkMonitor = Substitute.For<INetworkMonitor>();
+        }
+
+        [Test]
+        public void When_disconnected_expect_first_reconnect_within_one_second_and_later_attempts_at_most_five_seconds_apart()
+        {
+            var target = new FakeReconnectTarget();
+            var samples = new Queue<double>(new[] { 0.0, 1.0, 0.5, 0.25, 0.75, 1.0, 0.5 });
+            using var scheduler = new ReconnectScheduler(
+                _timeService,
+                _networkMonitor,
+                shouldReconnect: () => true,
+                randomProvider: () => samples.Count > 0 ? samples.Dequeue() : 0.5);
+            scheduler.SetTarget(target);
+
+            // Attempt 0 (sample 0.0 -> min = 0.25s)
+            target.SetState(ConnectionState.Disconnected);
+            Assert.That(scheduler.NextReconnectTime, Is.Not.Null,
+                "First unexpected disconnect must schedule a reconnect.");
+            var firstDelay = scheduler.NextReconnectTime.Value - _currentTime;
+            Assert.That(firstDelay, Is.InRange(0.25, 1.0),
+                "First reconnect attempt must be scheduled within [0.25s, 1.0s] (S-21).");
+
+            // Attempt 1..6: advance clock past each scheduled time, transition through Connecting -> Disconnected
+            for (var attempt = 1; attempt <= 6; attempt++)
+            {
+                _currentTime = (float)scheduler.NextReconnectTime.Value + 0.01f;
+                target.SetState(ConnectionState.Connecting);
+                Assert.That(scheduler.NextReconnectTime, Is.Null,
+                    "Entering Connecting must clear the pending NextReconnectTime.");
+
+                target.SetState(ConnectionState.Disconnected);
+                Assert.That(scheduler.NextReconnectTime, Is.Not.Null,
+                    $"Attempt {attempt} must schedule a reconnect time.");
+
+                var delay = scheduler.NextReconnectTime.Value - _currentTime;
+                Assert.That(delay, Is.InRange(0.25, 5.0),
+                    $"Attempt {attempt} delay ({delay}s) must stay within [0.25s, 5.0s] and never jump to 64s.");
+            }
+        }
+
+        [Test]
+        public void When_exponential_backoff_uses_jitter_expect_distinct_delays_within_window()
+        {
+            var lowTarget = new FakeReconnectTarget();
+            var highTarget = new FakeReconnectTarget();
+            using var lowScheduler = new ReconnectScheduler(
+                _timeService,
+                _networkMonitor,
+                shouldReconnect: () => true,
+                randomProvider: () => 0.1);
+            using var highScheduler = new ReconnectScheduler(
+                _timeService,
+                _networkMonitor,
+                shouldReconnect: () => true,
+                randomProvider: () => 0.9);
+            lowScheduler.SetTarget(lowTarget);
+            highScheduler.SetTarget(highTarget);
+
+            lowTarget.SetState(ConnectionState.Disconnected);
+            highTarget.SetState(ConnectionState.Disconnected);
+
+            var lowDelay = lowScheduler.NextReconnectTime.Value - _currentTime;
+            var highDelay = highScheduler.NextReconnectTime.Value - _currentTime;
+
+            Assert.That(lowDelay, Is.InRange(0.25, 0.5),
+                "Attempt 0 low jitter sample must stay within [0.25s, 0.5s].");
+            Assert.That(highDelay, Is.InRange(0.25, 0.5),
+                "Attempt 0 high jitter sample must stay within [0.25s, 0.5s].");
+            Assert.That(highDelay, Is.GreaterThan(lowDelay),
+                "Different jitter samples must produce distinct retry delays.");
+        }
+
+        [Test]
+        public void When_repeated_drops_recover_expect_attempt_counter_resets_and_delay_does_not_accumulate()
+        {
+            var target = new FakeReconnectTarget();
+            using var scheduler = new ReconnectScheduler(
+                _timeService,
+                _networkMonitor,
+                shouldReconnect: () => true,
+                randomProvider: () => 1.0);
+            scheduler.SetTarget(target);
+
+            // Burn 4 failed attempts so backoff reaches the 5s ceiling
+            for (var i = 0; i < 4; i++)
+            {
+                target.SetState(ConnectionState.Disconnected);
+                _currentTime = (float)scheduler.NextReconnectTime.Value + 0.01f;
+                target.SetState(ConnectionState.Connecting);
+            }
+
+            // Now connect successfully
+            target.SetState(ConnectionState.Connected);
+            Assert.That(scheduler.NextReconnectTime, Is.Null,
+                "Connecting successfully must clear NextReconnectTime.");
+
+            // Drop again: attempt counter must have reset so the next retry is <= 0.5s (not 5s)
+            _currentTime += 10f;
+            target.SetState(ConnectionState.Disconnected);
+            Assert.That(scheduler.NextReconnectTime, Is.Not.Null,
+                "Disconnect after a prior recovery must schedule a reconnect.");
+            var delayAfterRecovery = scheduler.NextReconnectTime.Value - _currentTime;
+            Assert.That(delayAfterRecovery, Is.InRange(0.25, 0.5),
+                "Repeated drops after a successful connect must reset the attempt counter and retry within <= 1s.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_coordinator_disconnects_after_explicit_disconnect_and_relogin_expect_auto_reconnect_restored()
+            => When_coordinator_disconnects_after_explicit_disconnect_and_relogin_expect_auto_reconnect_restored_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_coordinator_reconnects_during_active_call_expect_active_call_state_refreshed()
+            => When_coordinator_reconnects_during_active_call_expect_active_call_state_refreshed_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_coordinator_disconnects_after_explicit_disconnect_and_relogin_expect_auto_reconnect_restored_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+
+            // 1. Initial login
+            await harness.ConnectUserAsync("conn-1");
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "Client must be Connected after initial ConnectUserAsync.");
+
+            // 2. Explicit user disconnect (or token-expiry DisconnectAsync)
+            await harness.Client.DisconnectAsync();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                "Explicit DisconnectAsync must leave ConnectionState as Disconnected, not WaitToReconnect.");
+
+            // Advance time while explicitly disconnected: must NOT auto-reconnect
+            _currentTime += 10f;
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                "Coordinator must stay disconnected after an explicit user DisconnectAsync.");
+
+            // 3. Re-login on the same client instance
+            await harness.ConnectUserAsync("conn-2");
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "Client must reconnect on explicit ConnectUserAsync after a prior DisconnectAsync.");
+
+            // 4. Unexpected coordinator drop after re-login
+            harness.SimulateUnexpectedCoordinatorDrop();
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.WaitToReconnect),
+                "Unexpected coordinator drop after re-login must schedule an automatic reconnect.");
+
+            // Advance time by 1s (first attempt is scheduled in [0.25s, 0.5s])
+            _currentTime += 1.0f;
+            harness.NextConnectionId = "conn-3";
+            harness.Client.Update();
+            harness.Client.Update();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "Coordinator must automatically reconnect within 1 second after an unexpected drop following re-login.");
+            Assert.That(((IConnectionProvider)harness.Client).ConnectionId, Is.EqualTo("conn-3"),
+                "Coordinator must update ConnectionId from the reconnected session.");
+        }
+
+        private async Task When_coordinator_reconnects_during_active_call_expect_active_call_state_refreshed_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            await harness.ConnectUserAsync("conn-initial");
+
+            var activeCall = harness.CreateActiveCall("default", "call-42");
+            harness.Client.RtcSession.ActiveCall = activeCall;
+            harness.Client.RtcSession.CallState = CallingState.Joined;
+
+            Assert.That(activeCall.Recording, Is.False,
+                "Active call Recording should initially be false before coordinator reconnect refresh.");
+
+            // Configure GetCall response with updated state (Recording = true and custom data)
+            harness.RefreshedCallResponse = new GetCallResponseInternalDTO
+            {
+                Call = new CallResponseInternalDTO
+                {
+                    Cid = "default:call-42",
+                    Type = "default",
+                    Id = "call-42",
+                    Recording = true,
+                    Backstage = true,
+                    Custom = new Dictionary<string, object> { ["topic"] = "recovered" }
+                },
+                Members = new List<MemberResponseInternalDTO>(),
+                OwnCapabilities = new List<OwnCapabilityInternalEnumDTO>()
+            };
+
+            // Simulate coordinator WebSocket drop mid-call
+            harness.SimulateUnexpectedCoordinatorDrop();
+            harness.Client.Update();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.WaitToReconnect),
+                "Coordinator drop mid-call must enter WaitToReconnect.");
+            Assert.That(harness.Client.RtcSession.CallState, Is.EqualTo(CallingState.Joined),
+                "Coordinator WebSocket drop must not disturb the active RtcSession CallingState.");
+
+            // Advance clock by 1s so the scheduled reconnect fires and receives connection.ok
+            _currentTime += 1.0f;
+            harness.NextConnectionId = "conn-recovered";
+            harness.Client.Update();
+            harness.Client.Update();
+
+            await Task.Yield();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "Coordinator WebSocket must be Connected after reconnect.");
+            Assert.That(harness.GetCallRequestCount, Is.EqualTo(1),
+                "Reconnecting the coordinator while a call is active must fetch the active call state once.");
+            Assert.That(harness.LastGetCallUri?.ToString(), Does.Contain("/video/call/default/call-42"),
+                "Active call refresh must request the active call's type and id.");
+            Assert.That(harness.LastGetCallUri?.ToString(), Does.Contain("connection_id=conn-recovered"),
+                "Active call refresh must use the new coordinator connection_id.");
+            Assert.That(activeCall.Recording, Is.True,
+                "Active call Recording state must be updated from the GetCall response after coordinator reconnect.");
+            Assert.That(activeCall.Backstage, Is.True,
+                "Active call Backstage state must be updated from the GetCall response after coordinator reconnect.");
+            Assert.That(activeCall.CustomData.Get<string>("topic"), Is.EqualTo("recovered"),
+                "Active call CustomData must be refreshed after coordinator reconnect.");
+            Assert.That(harness.Client.RtcSession.CallState, Is.EqualTo(CallingState.Joined),
+                "Refreshing the active call on coordinator reconnect must leave RtcSession CallState Joined.");
+        }
+
+        private float _currentTime;
+        private ITimeService _timeService;
+        private INetworkMonitor _networkMonitor;
+
+        private sealed class FakeReconnectTarget : IReconnectTarget
+        {
+            public event ConnectionStateChangeHandler ConnectionStateChanged;
+            public ConnectionState ConnectionState { get; private set; }
+
+            public void SetState(ConnectionState nextState)
+            {
+                var previous = ConnectionState;
+                ConnectionState = nextState;
+                ConnectionStateChanged?.Invoke(previous, nextState);
+            }
+        }
+
+        private sealed class CoordinatorClientHarness : IDisposable
+        {
+            public StreamVideoLowLevelClient Client { get; }
+            public string NextConnectionId { get; set; } = "conn-1";
+            public GetCallResponseInternalDTO RefreshedCallResponse { get; set; }
+            public int GetCallRequestCount { get; private set; }
+            public Uri LastGetCallUri { get; private set; }
+
+            public CoordinatorClientHarness(
+                ITimeService timeService,
+                INetworkMonitor networkMonitor,
+                Func<float> currentTime)
+            {
+                _currentTime = currentTime;
+                _wsMessages = new Queue<byte[]>();
+
+                _coordinatorWsClient = Substitute.For<IWebsocketClient>();
+                _coordinatorWsClient.ConnectAsync(Arg.Any<Uri>(), Arg.Any<CancellationToken>())
+                    .Returns(_ =>
+                    {
+                        _wsConnected = true;
+                        return Task.CompletedTask;
+                    });
+                _coordinatorWsClient.DisconnectAsync(Arg.Any<WebSocketCloseStatus>(), Arg.Any<string>())
+                    .Returns(_ =>
+                    {
+                        _wsConnected = false;
+                        return Task.CompletedTask;
+                    });
+                _coordinatorWsClient.IsConnected.Returns(_ => _wsConnected);
+                _coordinatorWsClient.IsConnecting.Returns(false);
+                _coordinatorWsClient.When(x => x.Send(Arg.Any<string>()))
+                    .Do(_ =>
+                    {
+                        _wsMessages.Enqueue(Encoding.UTF8.GetBytes("{\"type\":\"connection.ok\"}"));
+                    });
+                _coordinatorWsClient.TryDequeueMessage(out Arg.Any<byte[]>())
+                    .Returns(call =>
+                    {
+                        if (_wsMessages.Count == 0)
+                        {
+                            call[0] = null;
+                            return false;
+                        }
+
+                        call[0] = _wsMessages.Dequeue();
+                        return true;
+                    });
+
+                _httpClient = Substitute.For<IHttpClient>();
+                _httpClient.HeadAsync(
+                        Arg.Any<Uri>(),
+                        Arg.Any<ICollection<KeyValuePair<string, IEnumerable<string>>>>(),
+                        Arg.Any<CancellationToken>())
+                    .Returns(call =>
+                    {
+                        var headers = call.Arg<ICollection<KeyValuePair<string, IEnumerable<string>>>>();
+                        headers.Add(new KeyValuePair<string, IEnumerable<string>>("x-amz-cf-pop", new[] { "FRA50" }));
+                        return Task.FromResult(new HttpResponse(true, 200, string.Empty));
+                    });
+                _httpClient.SendHttpRequestAsync(
+                        Arg.Any<HttpMethodType>(),
+                        Arg.Any<Uri>(),
+                        Arg.Any<object>(),
+                        Arg.Any<CancellationToken>())
+                    .Returns(call =>
+                    {
+                        var uri = call.Arg<Uri>();
+                        if (uri.AbsolutePath.Contains("/video/call/"))
+                        {
+                            GetCallRequestCount++;
+                            LastGetCallUri = uri;
+                            return Task.FromResult(new HttpResponse(true, 200, "{\"call\":{}}"));
+                        }
+
+                        return Task.FromResult(new HttpResponse(true, 200, "{}"));
+                    });
+
+                _serializer = Substitute.For<ISerializer>();
+                _serializer.Serialize(Arg.Any<object>()).Returns("{}");
+                _serializer.TryPeekValue(Arg.Any<string>(), "error", out Arg.Any<APIError>())
+                    .Returns(false);
+                _serializer.TryPeekValue(Arg.Any<string>(), "type", out Arg.Any<string>())
+                    .Returns(call =>
+                    {
+                        call[2] = CoordinatorEventType.ConnectionOk;
+                        return true;
+                    });
+                _serializer.Deserialize<ConnectedEventInternalDTO>(Arg.Any<string>())
+                    .Returns(_ => new ConnectedEventInternalDTO
+                    {
+                        ConnectionId = NextConnectionId,
+                        Me = new OwnUserResponseInternalDTO { Id = "user-1" }
+                    });
+                _serializer.Deserialize<GetCallResponseInternalDTO>(Arg.Any<string>())
+                    .Returns(_ => RefreshedCallResponse);
+                _serializer.TryConvertTo<string>(Arg.Any<object>())
+                    .Returns(call => call.Arg<object>()?.ToString());
+
+                var appInfo = Substitute.For<IApplicationInfo>();
+                appInfo.OperatingSystemFamily.Returns("macOS");
+                appInfo.OperatingSystem.Returns("15.0");
+                appInfo.CpuArchitecture.Returns("arm64");
+                appInfo.DeviceName.Returns("Mac");
+                appInfo.DeviceModel.Returns("Mac");
+
+                var logs = Substitute.For<ILogs>();
+                Client = new StreamVideoLowLevelClient(
+                    _coordinatorWsClient,
+                    () => Substitute.For<IWebsocketClient>(),
+                    _httpClient,
+                    _serializer,
+                    timeService,
+                    networkMonitor,
+                    appInfo,
+                    logs,
+                    StreamClientConfig.Default);
+            }
+
+            public async Task ConnectUserAsync(string connectionId)
+            {
+                NextConnectionId = connectionId;
+                var connectTask = Client.ConnectUserAsync("api-key", "user-1", "dev-token");
+                Client.Update();
+                await connectTask;
+            }
+
+            public void SimulateUnexpectedCoordinatorDrop()
+            {
+                _wsConnected = false;
+                _coordinatorWsClient.Disconnected += Raise.Event<Action>();
+            }
+
+            public StreamCall CreateActiveCall(string callType, string callId)
+            {
+                var cid = $"{callType}:{callId}";
+                var repository = Substitute.For<ICacheRepository<StreamCall>>();
+                var cache = Substitute.For<ICache>();
+                cache.Calls.Returns(repository);
+                var context = Substitute.For<IStatefulModelContext>();
+                var internalClient = Substitute.For<IInternalStreamVideoClient>();
+                internalClient.InternalLowLevelClient.Returns(Client);
+                context.Client.Returns(internalClient);
+                context.Cache.Returns(cache);
+                context.Logs.Returns(Substitute.For<ILogs>());
+                context.Serializer.Returns(_serializer);
+
+                var call = new StreamCall(cid, repository, context);
+                ((IUpdateableFrom<CallResponseInternalDTO, StreamCall>)call).UpdateFromDto(
+                    new CallResponseInternalDTO
+                    {
+                        Cid = cid,
+                        Type = callType,
+                        Id = callId,
+                        Recording = false,
+                        Backstage = false,
+                        Custom = new Dictionary<string, object>()
+                    },
+                    cache);
+
+                return call;
+            }
+
+            public void Dispose()
+            {
+                Client?.Dispose();
+            }
+
+            private readonly Func<float> _currentTime;
+            private readonly Queue<byte[]> _wsMessages;
+            private readonly IWebsocketClient _coordinatorWsClient;
+            private readonly IHttpClient _httpClient;
+            private readonly ISerializer _serializer;
+            private bool _wsConnected;
+        }
+    }
+}
+#endif

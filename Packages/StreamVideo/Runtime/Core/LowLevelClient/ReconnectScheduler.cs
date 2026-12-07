@@ -30,9 +30,9 @@ namespace StreamVideo.Core.LowLevelClient
         public event Action ReconnectionScheduled;
         public ReconnectStrategy ReconnectStrategy { get; private set; } = ReconnectStrategy.Exponential;
         public float ReconnectConstantInterval { get; private set; } = 1;
-        public float ReconnectExponentialMinInterval { get; private set; } = 0.01f;
-        public float ReconnectExponentialMaxInterval { get; private set; } = 64;
-        public int ReconnectMaxInstantTrials { get; private set; } = 5; //StreamTodo: allow to control this by user
+        public float ReconnectExponentialMinInterval { get; private set; } = 0.25f;
+        public float ReconnectExponentialMaxInterval { get; private set; } = 5f;
+        public int ReconnectMaxInstantTrials { get; private set; } = 0; //StreamTodo: allow to control this by user
 
         public double? NextReconnectTime
         {
@@ -55,11 +55,13 @@ namespace StreamVideo.Core.LowLevelClient
             }
         }
 
-        public ReconnectScheduler(ITimeService timeService, INetworkMonitor networkMonitor, Func<bool> shouldReconnect)
+        public ReconnectScheduler(ITimeService timeService, INetworkMonitor networkMonitor, Func<bool> shouldReconnect,
+            Func<double> randomProvider = null)
         {
             _shouldReconnect = shouldReconnect ?? throw new ArgumentNullException(nameof(shouldReconnect));
             _timeService = timeService ?? throw new ArgumentNullException(nameof(timeService));
             _networkMonitor = networkMonitor ?? throw new ArgumentNullException(nameof(networkMonitor));
+            _randomProvider = randomProvider ?? _random.NextDouble;
 
             _networkMonitor.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
         }
@@ -76,6 +78,7 @@ namespace StreamVideo.Core.LowLevelClient
         {
             Stop();
             UnsubscribeFromTarget();
+            _networkMonitor.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
         }
 
         public void SetReconnectStrategySettings(ReconnectStrategy reconnectStrategy, float? exponentialMinInterval,
@@ -114,17 +117,21 @@ namespace StreamVideo.Core.LowLevelClient
         {
             NextReconnectTime = default;
             _reconnectAttempts = 0;
+            _isStopped = false;
         }
 
         public void Stop()
         {
-            NextReconnectTime = float.MaxValue;
+            NextReconnectTime = default;
+            _reconnectAttempts = 0;
             _isStopped = true;
         }
 
         //StreamTodo: connection info could be split to separate interface
         private readonly ITimeService _timeService;
         private readonly INetworkMonitor _networkMonitor;
+        private readonly Random _random = new Random();
+        private readonly Func<double> _randomProvider;
 
         private int _reconnectAttempts;
         private bool _isStopped;
@@ -167,7 +174,7 @@ namespace StreamVideo.Core.LowLevelClient
 
             double? GetNextReconnectTime()
             {
-                if (_reconnectAttempts <= ReconnectMaxInstantTrials)
+                if (_reconnectAttempts < ReconnectMaxInstantTrials)
                 {
                     return _timeService.Time;
                 }
@@ -175,10 +182,15 @@ namespace StreamVideo.Core.LowLevelClient
                 switch (ReconnectStrategy)
                 {
                     case ReconnectStrategy.Exponential:
-
-                        var baseInterval = Math.Pow(2, _reconnectAttempts);
-                        var interval = Math.Min(Math.Max(ReconnectExponentialMinInterval, baseInterval),
+                        // Match JS coordinator retryInterval (0.25-5s with jitter) bounded by configured min/max.
+                        var max = Math.Min(
+                            Math.Max(ReconnectExponentialMinInterval, 0.5 + _reconnectAttempts * 2.0),
                             ReconnectExponentialMaxInterval);
+                        var min = Math.Min(
+                            Math.Max(ReconnectExponentialMinInterval, (_reconnectAttempts - 1) * 2.0),
+                            max);
+                        var sample = Math.Min(1.0, Math.Max(0.0, _randomProvider()));
+                        var interval = min + sample * (max - min);
                         return _timeService.Time + interval;
                     case ReconnectStrategy.Constant:
                         return _timeService.Time + ReconnectConstantInterval;
@@ -205,12 +217,16 @@ namespace StreamVideo.Core.LowLevelClient
                     break;
                 case ConnectionState.Connecting:
 
+                    _isStopped = false;
                     NextReconnectTime = default;
 
                     break;
                 case ConnectionState.WaitToReconnect:
                     break;
                 case ConnectionState.Connected:
+
+                    OnConnected();
+
                     break;
                 case ConnectionState.Closing:
                     break;
@@ -228,13 +244,14 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
-            if (_target.ConnectionState == ConnectionState.Connected ||
+            if (_target == null ||
+                _target.ConnectionState == ConnectionState.Connected ||
                 _target.ConnectionState == ConnectionState.Connecting)
             {
                 return;
             }
 
-            if (_isStopped)
+            if (_isStopped || ReconnectStrategy == ReconnectStrategy.Never || !_shouldReconnect())
             {
                 return;
             }
@@ -244,6 +261,7 @@ namespace StreamVideo.Core.LowLevelClient
 
         private void OnConnected()
         {
+            _isStopped = false;
             _reconnectAttempts = 0;
             NextReconnectTime = default;
         }

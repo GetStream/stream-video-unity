@@ -32,6 +32,19 @@ namespace StreamVideo.Tests.Shared
                 Debug.Log($"Setting up conditional ignore key `{IgnoreConditionNoCameraKey}`: {value}");
                 IgnoreConditionKeyNoCameraDeviceIsSet = true;
             }
+
+            if (!IgnoreConditionKeyNoMicrophoneDeviceIsSet)
+            {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                // Android lists microphones only after RECORD_AUDIO is granted, which tests request themselves.
+                var value = false;
+#else
+                var value = Microphone.devices.Length == 0;
+#endif
+                ConditionalIgnoreAttribute.AddConditionalIgnoreMapping(IgnoreConditionNoMicrophoneKey, value);
+                Debug.Log($"Setting up conditional ignore key `{IgnoreConditionNoMicrophoneKey}`: {value}");
+                IgnoreConditionKeyNoMicrophoneDeviceIsSet = true;
+            }
         }
         
         [OneTimeSetUp]
@@ -68,6 +81,10 @@ namespace StreamVideo.Tests.Shared
         protected const string IgnoreConditionNoCameraKey = "IgnoreIfNoCameraDevice";
 
         protected const string IgnoreConditionNoCameraReason = "Camera device is not available";
+
+        protected const string IgnoreConditionNoMicrophoneKey = "IgnoreIfNoMicrophoneDevice";
+
+        protected const string IgnoreConditionNoMicrophoneReason = "Microphone device is not available";
 
         protected DisposableAssetsProvider DisposableAssetsProvider { get; } = new DisposableAssetsProvider();
 
@@ -115,6 +132,7 @@ namespace StreamVideo.Tests.Shared
         }
 
         private static bool IgnoreConditionKeyNoCameraDeviceIsSet;
+        private static bool IgnoreConditionKeyNoMicrophoneDeviceIsSet;
 
         private static async Task ConnectAndExecuteAsync(Func<ITestClient[], Task> test, int clientsToSpawn = 1)
         {

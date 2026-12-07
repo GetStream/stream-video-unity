@@ -1,6 +1,7 @@
 using System.Linq;
 using System.Threading.Tasks;
 using StreamVideo.Core;
+using StreamVideo.Core.DeviceManagers;
 using StreamVideo.Libs.Utils;
 using UnityEngine;
 
@@ -17,42 +18,27 @@ namespace StreamVideo.ExampleProject.UIToolkit
             _app = app;
             _client = client;
             _senderVideoFps = senderVideoFps;
-            _permissions = new PermissionsManager(app);
         }
 
         public void RequestPermissionsAndSelectDevices()
         {
-            if (_permissions.HasPermission(PermissionsManager.PermissionType.Camera))
-            {
-                SelectCameraAsync().LogIfFailed();
-            }
-            else
-            {
-                _permissions.RequestPermission(PermissionsManager.PermissionType.Camera,
-                    onGranted: () => SelectCameraAsync().LogIfFailed(),
-                    onDenied: () => Debug.LogError("Camera permission was not granted. Video capturing will not work."));
-            }
-
-            if (_permissions.HasPermission(PermissionsManager.PermissionType.Microphone))
-            {
-                SelectMicrophone();
-            }
-            else
-            {
-                _permissions.RequestPermission(PermissionsManager.PermissionType.Microphone,
-                    onGranted: SelectMicrophone,
-                    onDenied: () => Debug.LogError("Microphone permission was not granted. Audio capturing will not work."));
-            }
+            SelectCameraAsync().LogIfFailed();
+            SelectMicrophoneAsync().LogIfFailed();
         }
 
         private readonly VideoChatApp _app;
         private readonly IStreamVideoClient _client;
         private readonly int _senderVideoFps;
-        private readonly PermissionsManager _permissions;
 
         private async Task SelectCameraAsync()
         {
             var videoDeviceManager = _client.VideoDeviceManager;
+            if (await videoDeviceManager.RequestCapturePermissionAsync() != CapturePermissionStatus.Granted)
+            {
+                Debug.LogError("Camera permission was not granted. Video capturing will not work.");
+                return;
+            }
+
             if (!videoDeviceManager.EnumerateDevices().Any())
             {
                 Debug.LogError("No camera devices found! Video streaming will not work.");
@@ -87,9 +73,15 @@ namespace StreamVideo.ExampleProject.UIToolkit
                 _senderVideoFps);
         }
 
-        private void SelectMicrophone()
+        private async Task SelectMicrophoneAsync()
         {
             var audioDeviceManager = _client.AudioDeviceManager;
+            if (await audioDeviceManager.RequestCapturePermissionAsync() != CapturePermissionStatus.Granted)
+            {
+                Debug.LogError("Microphone permission was not granted. Audio capturing will not work.");
+                return;
+            }
+
             var microphone = audioDeviceManager.EnumerateDevices().FirstOrDefault();
             if (microphone == default)
             {

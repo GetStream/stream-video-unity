@@ -53,11 +53,11 @@ namespace StreamVideo.EditorTools.Ios
         }
 
         internal const string CameraUsageDescriptionWarning =
-            "[Stream Video] Player Settings field cameraUsageDescription is empty. " +
-            "The iOS camera permission prompt needs that text.";
+            "[Stream Video] Player Settings field `cameraUsageDescription` is empty. " +
+            "iOS requires this description to request camera permission at runtime.";
 
         internal const string MicrophoneUsageDescriptionWarning =
-            "[Stream Video] Player Settings field microphoneUsageDescription is empty. " +
-            "The iOS microphone permission prompt needs that text.";
+            "[Stream Video] Player Settings field `microphoneUsageDescription` is empty. " +
+            "iOS requires this description to request microphone permission at runtime.";
     }
 }

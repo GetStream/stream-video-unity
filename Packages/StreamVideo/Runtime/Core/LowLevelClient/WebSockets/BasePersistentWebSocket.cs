@@ -40,6 +40,14 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
                 var previous = _connectionState;
                 _connectionState = value;
+
+                if (value == ConnectionState.Connecting ||
+                    (value == ConnectionState.Connected && previous != ConnectionState.Connecting) ||
+                    value == ConnectionState.Disconnected ||
+                    value == ConnectionState.Closing)
+                {
+                    Interlocked.Increment(ref _socketGeneration);
+                }
                 
                 if (value == ConnectionState.Connected)
                 {
@@ -293,7 +301,8 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         private bool _signalLossDeclared;
 
         private TConnectRequest _lastConnectRequest;
-        private bool _pendingDisconnectedStateChange;
+        private int _socketGeneration;
+        private int _pendingDisconnectGeneration = -1;
 
         private void TryHandleWebsocketsConnectionFailed()
         {
@@ -386,14 +395,22 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 #if STREAM_DEBUG_ENABLED
             Logs.Warning($"[{LogsPrefix}] Websocket Disconnected. Messages left: {WebsocketClient.ReceiveQueueCount}");
 #endif
-            _pendingDisconnectedStateChange = true;
+            var state = _connectionState;
+            if (state != ConnectionState.Connecting &&
+                state != ConnectionState.Connected &&
+                state != ConnectionState.Disconnecting)
+            {
+                return;
+            }
+
+            Volatile.Write(ref _pendingDisconnectGeneration, Volatile.Read(ref _socketGeneration));
         }
 
         private void TryProcessPendingDisconnectedStateChange()
         {
-            if (_pendingDisconnectedStateChange)
+            var pendingGeneration = Interlocked.Exchange(ref _pendingDisconnectGeneration, -1);
+            if (pendingGeneration == Volatile.Read(ref _socketGeneration))
             {
-                _pendingDisconnectedStateChange = false;
                 ConnectionState = ConnectionState.Disconnected;
             }
         }
@@ -401,7 +418,6 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         private void OnConnected()
         {
             _signalLossDeclared = false;
-            _pendingDisconnectedStateChange = false;
             _lastHealthCheckReceivedTime = TimeService.Time;
             _lastHealthCheckSendTime = TimeService.Time;
             Logs.WarningIfDebug($"[{LogsPrefix}] OnConnected - Reset _lastHealthCheckReceivedTime to " + TimeService.Time);

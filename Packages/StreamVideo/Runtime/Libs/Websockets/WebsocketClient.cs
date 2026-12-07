@@ -48,6 +48,7 @@ namespace StreamVideo.Libs.Websockets
             }
 
             _uri = serverUri ?? throw new ArgumentNullException(nameof(serverUri));
+            Interlocked.Increment(ref _socketGeneration);
 
             try
             {
@@ -144,7 +145,13 @@ namespace StreamVideo.Libs.Websockets
         public async Task DisconnectAsync(WebSocketCloseStatus closeStatus, string closeMessage)
         {
             LogInfoIfDebugMode($"[{_debugTag}] Disconnect");
+            var generation = Volatile.Read(ref _socketGeneration);
             await DisposeResourcesAsync(closeStatus, closeMessage);
+
+            if (Volatile.Read(ref _socketGeneration) != generation)
+            {
+                return;
+            }
 
             _receiveQueue.Clear();
             while (_sendQueue.TryTake(out _))
@@ -202,7 +209,7 @@ namespace StreamVideo.Libs.Websockets
         private Uri _uri;
         private ClientWebSocket _internalClient;
         private CancellationTokenSource _connectionCts;
-        private int _isDisposing;
+        private int _socketGeneration;
 
         private async void SendMessagesCallback(object state)
         {
@@ -287,83 +294,69 @@ namespace StreamVideo.Libs.Websockets
 
         private async Task DisposeResourcesAsync(WebSocketCloseStatus closeStatus, string closeMessage)
         {
-            if (Interlocked.CompareExchange(ref _isDisposing, 1, 0) != 0)
+            var receiveTimer = Interlocked.Exchange(ref _backgroundReceiveTimer, null);
+            var sendTimer = Interlocked.Exchange(ref _backgroundSendTimer, null);
+            var connectionCts = Interlocked.Exchange(ref _connectionCts, null);
+            var internalClient = Interlocked.Exchange(ref _internalClient, null);
+
+            try
+            {
+                if (receiveTimer != null)
+                {
+                    await receiveTimer.DisposeAsync();
+                }
+
+                if (sendTimer != null)
+                {
+                    await sendTimer.DisposeAsync();
+                }
+            }
+            catch (Exception e)
+            {
+                LogExceptionIfDebugMode(e);
+            }
+
+            try
+            {
+                if (connectionCts != null)
+                {
+#if STREAM_DEBUG_ENABLED
+                    _logs.Warning($"[{_debugTag}] TryDisposeResourcesAsync - Cancel Connection Token");
+#endif
+                    connectionCts.Cancel();
+                    connectionCts.Dispose();
+                }
+            }
+            catch (Exception e)
+            {
+                LogExceptionIfDebugMode(e);
+            }
+
+            if (internalClient == null)
             {
                 return;
             }
 
             try
             {
-                try
+                if (!_clientClosedStates.Contains(internalClient.State))
                 {
-                    if (_backgroundReceiveTimer != null)
-                    {
-                        await _backgroundReceiveTimer.DisposeAsync();
-                        _backgroundReceiveTimer = null;
-                    }
-
-                    if (_backgroundSendTimer != null)
-                    {
-                        await _backgroundSendTimer.DisposeAsync();
-                        _backgroundSendTimer = null;
-                    }
-                }
-                catch (Exception e)
-                {
-                    LogExceptionIfDebugMode(e);
-                }
-
-                try
-                {
-                    if (_connectionCts != null)
-                    {
 #if STREAM_DEBUG_ENABLED
-                        _logs.Warning($"[{_debugTag}] TryDisposeResourcesAsync - Cancel Connection Token");
+                    _logs.Warning($"[{_debugTag}] TryDisposeResourcesAsync - Close open client");
 #endif
-                        _connectionCts.Cancel();
-                        _connectionCts.Dispose();
-                        _connectionCts = null;
-                    }
+                    await internalClient.CloseOutputAsync(closeStatus, closeMessage, CancellationToken.None);
                 }
-                catch (Exception e)
-                {
-                    LogExceptionIfDebugMode(e);
-                }
-
-                if (_internalClient == null)
-                {
-                    return;
-                }
-
-                try
-                {
-                    if (!_clientClosedStates.Contains(_internalClient.State))
-                    {
-#if STREAM_DEBUG_ENABLED
-                        _logs.Warning($"[{_debugTag}] TryDisposeResourcesAsync - Close open client");
-#endif
-                        await _internalClient.CloseOutputAsync(closeStatus, closeMessage, CancellationToken.None);
-                    }
-                }
-                catch (Exception e)
-                {
-                    LogExceptionIfDebugMode(e);
-                }
-                finally
-                {
-                    if (_internalClient != null)
-                    {
-#if STREAM_DEBUG_ENABLED
-                        _logs.Warning($"[{_debugTag}] TryDisposeResourcesAsync - Dispose Client");
-#endif
-                        _internalClient.Dispose();
-                        _internalClient = null;
-                    }
-                }
+            }
+            catch (Exception e)
+            {
+                LogExceptionIfDebugMode(e);
             }
             finally
             {
-                Interlocked.Exchange(ref _isDisposing, 0);
+#if STREAM_DEBUG_ENABLED
+                _logs.Warning($"[{_debugTag}] TryDisposeResourcesAsync - Dispose Client");
+#endif
+                internalClient.Dispose();
             }
         }
 

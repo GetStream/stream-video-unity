@@ -153,9 +153,22 @@ namespace StreamVideo.Tests.Editor
             _socket.Update();
 
             Assert.That(_socket.ConnectionState, Is.EqualTo(ConnectionState.Connected),
-                "A stale pending disconnect from before OnConnected must not drop the new connection.");
+                "A stale pending disconnect from a previous socket generation must not drop the new connection.");
             Assert.That(_socket.HealthChecksSent, Is.EqualTo(0),
                 "OnConnected should reset the send timer so a ping is not sent on the very first frame.");
+        }
+
+        [Test]
+        public void When_socket_disconnects_while_connecting_just_before_on_connected_expect_disconnected_on_update()
+        {
+            _socket.SetConnecting();
+            _websocket.Disconnected += Raise.Event<System.Action>();
+            _socket.MarkConnected();
+
+            _socket.Update();
+
+            Assert.That(_socket.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                "A genuine disconnect on the current socket generation before OnConnected must not be wiped.");
         }
 
         private TaskCompletionSource<bool> _close;

@@ -175,7 +175,20 @@ namespace StreamVideo.Libs.Websockets
         private void ClearQueues()
         {
             _receiveQueue.Clear();
+            _threadWebsocketExceptionsLog.Clear();
             ClearSendQueue();
+        }
+
+        // A late failure from a replaced socket must not disconnect the current one.
+        internal void EnqueueWebsocketException(WebSocketException exception, int generation)
+        {
+            if (generation != Volatile.Read(ref _socketGeneration))
+            {
+                LogThreadExceptionIfDebugMode(exception);
+                return;
+            }
+
+            _threadWebsocketExceptionsLog.Enqueue(exception);
         }
 
         public void Dispose()
@@ -223,6 +236,7 @@ namespace StreamVideo.Libs.Websockets
 
         private async void SendMessagesCallback(object state)
         {
+            var generation = Volatile.Read(ref _socketGeneration);
             if (!IsConnected || _connectionCts == null || _connectionCts.IsCancellationRequested)
             {
                 return;
@@ -247,7 +261,7 @@ namespace StreamVideo.Libs.Websockets
                     }
                     catch (WebSocketException webSocketException)
                     {
-                        _threadWebsocketExceptionsLog.Enqueue(webSocketException);
+                        EnqueueWebsocketException(webSocketException, generation);
                         return;
                     }
                     catch (Exception e)
@@ -265,6 +279,7 @@ namespace StreamVideo.Libs.Websockets
         // Runs on a background thread
         private async void ReceiveMessagesCallback(object state)
         {
+            var generation = Volatile.Read(ref _socketGeneration);
             if (!IsConnected || _connectionCts == null || _connectionCts.IsCancellationRequested)
             {
                 return;
@@ -289,7 +304,7 @@ namespace StreamVideo.Libs.Websockets
             }
             catch (WebSocketException webSocketException)
             {
-                _threadWebsocketExceptionsLog.Enqueue(webSocketException);
+                EnqueueWebsocketException(webSocketException, generation);
                 return;
             }
             catch (Exception e)

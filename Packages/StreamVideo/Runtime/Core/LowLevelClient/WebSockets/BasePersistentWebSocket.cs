@@ -299,6 +299,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         private bool _websocketConnectionFailed;
         private float _lastHealthCheckReceivedTime;
         private float _lastHealthCheckSendTime;
+        private float _lastHealthMonitorTime;
         private bool _signalLossDeclared;
 
         private TConnectRequest _lastConnectRequest;
@@ -326,8 +327,23 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
         private void MonitorHealthCheck()
         {
+            var timeSinceLastMonitor = TimeService.Time - _lastHealthMonitorTime;
+            _lastHealthMonitorTime = TimeService.Time;
+
             if (ConnectionState != ConnectionState.Connected)
             {
+                return;
+            }
+
+            // No health checks are sent while the main thread is stalled or the app is in the background,
+            // so the missing responses are not evidence of signal loss. Probe now and restart the window.
+            if (timeSinceLastMonitor > HealthCheckSendInterval)
+            {
+                Logs.WarningIfDebug(
+                    $"{LogsPrefix} Health monitor did not run for {timeSinceLastMonitor} seconds. Restarting the health check window.");
+                SendHealthCheck();
+                _lastHealthCheckSendTime = TimeService.Time;
+                _lastHealthCheckReceivedTime = TimeService.Time;
                 return;
             }
 
@@ -421,6 +437,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             _signalLossDeclared = false;
             _lastHealthCheckReceivedTime = TimeService.Time;
             _lastHealthCheckSendTime = TimeService.Time;
+            _lastHealthMonitorTime = TimeService.Time;
             Logs.WarningIfDebug($"[{LogsPrefix}] OnConnected - Reset _lastHealthCheckReceivedTime to " + TimeService.Time);
         }
 

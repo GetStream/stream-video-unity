@@ -25,6 +25,7 @@ namespace StreamVideo.Tests.Editor
         public void SetUp()
         {
             _close = new TaskCompletionSource<bool>();
+            _now = 0f;
             _time = Substitute.For<ITimeService>();
             _time.Time.Returns(0f);
             _websocket = Substitute.For<IWebsocketClient>();
@@ -84,9 +85,8 @@ namespace StreamVideo.Tests.Editor
         public void When_health_interval_elapses_expect_one_health_check_and_no_disconnect()
         {
             _socket.MarkConnected();
-            _time.Time.Returns(SfuSignalHealthLimits.SendIntervalSeconds + 0.1f);
 
-            _socket.Update();
+            RunFramesUntil(SfuSignalHealthLimits.SendIntervalSeconds + 0.1f);
 
             Assert.That(_socket.HealthChecksSent, Is.EqualTo(1),
                 "One SFU health check should be sent after the ping interval.");
@@ -101,15 +101,13 @@ namespace StreamVideo.Tests.Editor
             var leavingWhenLost = true;
             _socket.Disconnected += () => leavingWhenLost = _socket.IsLeaving;
             _socket.MarkConnected();
-            _time.Time.Returns((float)SfuSignalHealthLimits.LossAfterSeconds);
 
-            _socket.Update();
+            RunFramesUntil(SfuSignalHealthLimits.LossAfterSeconds);
 
             Assert.That(_socket.ConnectionState, Is.EqualTo(ConnectionState.Connected),
                 "Loss is declared only after the timeout, not at the exact boundary.");
 
-            _time.Time.Returns(SfuSignalHealthLimits.LossAfterSeconds + 0.01f);
-            _socket.Update();
+            RunFramesUntil(SfuSignalHealthLimits.LossAfterSeconds + 0.01f);
 
             Assert.That(_socket.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
                 "A silent SFU socket should be declared lost within 15 seconds.");
@@ -121,8 +119,7 @@ namespace StreamVideo.Tests.Editor
                 "Signal loss is not a clean close.");
             _websocket.Received(1).DisconnectAsync(WebSocketCloseStatus.InternalServerError, Arg.Any<string>());
 
-            _time.Time.Returns(SfuSignalHealthLimits.LossAfterSeconds + 5f);
-            _socket.Update();
+            RunFramesUntil(SfuSignalHealthLimits.LossAfterSeconds + 5f);
 
             _websocket.Received(1).DisconnectAsync(WebSocketCloseStatus.InternalServerError, Arg.Any<string>());
         }
@@ -131,14 +128,49 @@ namespace StreamVideo.Tests.Editor
         public void When_pong_is_queued_during_frame_gap_expect_processed_before_health_timeout_check()
         {
             _socket.MarkConnected();
-            _time.Time.Returns(SfuSignalHealthLimits.LossAfterSeconds + 1f);
+            RunFramesUntil(SfuSignalHealthLimits.LossAfterSeconds);
             _socket.QueueHealthCheckResponse();
 
-            _socket.Update();
+            RunSingleFrameAt(SfuSignalHealthLimits.LossAfterSeconds + 1f);
 
             Assert.That(_socket.ConnectionState, Is.EqualTo(ConnectionState.Connected),
                 "A queued health response must be processed before checking for signal loss.");
             _websocket.DidNotReceive().DisconnectAsync(Arg.Any<WebSocketCloseStatus>(), Arg.Any<string>());
+        }
+
+        [Test]
+        public void When_main_thread_stalls_past_timeout_expect_health_probe_and_no_disconnect()
+        {
+            _socket.MarkConnected();
+            RunFramesUntil(2f);
+            var sentBeforeStall = _socket.HealthChecksSent;
+
+            RunSingleFrameAt(2f + SfuSignalHealthLimits.LossAfterSeconds * 2);
+
+            Assert.That(_socket.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "No health checks are sent while Update is not running, so a stall must not be declared signal loss.");
+            Assert.That(_socket.HealthChecksSent, Is.EqualTo(sentBeforeStall + 1),
+                "A health check should be sent on the first frame after a stall.");
+            _websocket.DidNotReceive().DisconnectAsync(Arg.Any<WebSocketCloseStatus>(), Arg.Any<string>());
+        }
+
+        [Test]
+        public void When_silent_after_main_thread_stall_expect_disconnect_after_timeout()
+        {
+            _socket.MarkConnected();
+            RunFramesUntil(2f);
+            var resumedAt = 2f + SfuSignalHealthLimits.LossAfterSeconds * 2;
+            RunSingleFrameAt(resumedAt);
+
+            RunFramesUntil(resumedAt + SfuSignalHealthLimits.LossAfterSeconds);
+
+            Assert.That(_socket.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "The health check window restarts when Update resumes.");
+
+            RunFramesUntil(resumedAt + SfuSignalHealthLimits.LossAfterSeconds + 0.01f);
+
+            Assert.That(_socket.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                "A socket that stays silent after the stall must still be declared lost.");
         }
 
         [Test]
@@ -196,7 +228,26 @@ namespace StreamVideo.Tests.Editor
                 "Entering Connecting must advance WebsocketClient generation immediately so an in-flight close cannot fire Disconnected in the gap before ConnectAsync.");
         }
 
+        /// <summary>
+        /// Advances time in one second frames, like a running main loop that keeps calling Update.
+        /// </summary>
+        private void RunFramesUntil(float time)
+        {
+            while (_now < time)
+            {
+                RunSingleFrameAt(System.Math.Min(_now + 1f, time));
+            }
+        }
+
+        private void RunSingleFrameAt(float time)
+        {
+            _now = time;
+            _time.Time.Returns(_now);
+            _socket.Update();
+        }
+
         private TaskCompletionSource<bool> _close;
+        private float _now;
         private ITimeService _time;
         private IWebsocketClient _websocket;
         private HealthTestSocket _socket;

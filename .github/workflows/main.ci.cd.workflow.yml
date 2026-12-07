@@ -26,11 +26,9 @@ permissions:
 jobs:
   build:
     name: build (${{ matrix.unity_version }}, ${{ matrix.target_platform }}, ${{ matrix.dotnet_version }}, ${{ matrix.compiler }})
-    # 4-core / 16 GB. github-public-amd64 is 2-core / 8 GB and about doubled IL2CPP
-    # time after that pool stopped handing out public-amd64-4core machines on 27 Nov 2026.
-    # The 4-core group is opt-in per repo (GetStream/localdevelopment security/ci.md).
-    # Release and dependency-review jobs stay on the 2-core group.
-    runs-on: { group: github-public-amd64-4core }
+    # Shared public pool. Do not pin github-public-amd64-4core: this repo is not
+    # opted into that group, so those jobs wait forever for a runner.
+    runs-on: { group: github-public-amd64 }
     # Pull requests run tests only. The Android player build is the longest step and
     # runs on every matrix leg, so the run only gets shorter when every leg skips it.
     # Push (main, develop), the nightly schedule, and workflow_dispatch still build.

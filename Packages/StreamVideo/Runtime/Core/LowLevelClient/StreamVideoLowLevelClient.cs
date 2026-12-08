@@ -16,6 +16,8 @@ using StreamVideo.Core.InternalDTO.Requests;
 using StreamVideo.Core.InternalDTO.Responses;
 using StreamVideo.Core.LowLevelClient.API.Internal;
 using StreamVideo.Core.LowLevelClient.WebSockets;
+using StreamVideo.Core.State;
+using StreamVideo.Core.State.Caches;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.Web;
 using StreamVideo.Libs;
@@ -149,7 +151,9 @@ namespace StreamVideo.Core.LowLevelClient
 
             //StreamTodo: move to factory
             var coordinatorReconnect
-                = new ReconnectScheduler(_timeService, _networkMonitor, shouldReconnect: () => true);
+                = new ReconnectScheduler(_timeService, _networkMonitor,
+                    shouldReconnect: () => !_authCredentials.IsAnyEmpty());
+            coordinatorReconnect.Stop();
 
             //StreamTodo: move to factory
             _coordinatorWS = new CoordinatorWebSocket(coordinatorWebSocket, coordinatorReconnect, authProvider: this,
@@ -353,6 +357,7 @@ namespace StreamVideo.Core.LowLevelClient
             {
                 _connectionId = _coordinatorWS.ConnectionId;
                 LocalUserDto = _coordinatorWS.LocalUserDto;
+                RefreshActiveCallIfNeeded();
                 Connected?.Invoke();
             }
 
@@ -362,6 +367,88 @@ namespace StreamVideo.Core.LowLevelClient
             {
                 Disconnected?.Invoke();
             }
+        }
+
+        private void RefreshActiveCallIfNeeded()
+        {
+            var activeCall = RtcSession?.ActiveCall;
+            if (activeCall == null || !IsCallActiveForRefresh(RtcSession.CallState))
+            {
+                return;
+            }
+
+            _ = RefreshActiveCallAsync(activeCall);
+        }
+
+        private async Task RefreshActiveCallAsync(StreamCall activeCall)
+        {
+            try
+            {
+                if (!TryGetCallIdentity(activeCall, out var callType, out var callId))
+                {
+                    return;
+                }
+
+                var response = await InternalVideoClientApi.GetCallAsync(
+                    callType,
+                    callId,
+                    new GetOrCreateCallRequestInternalDTO(),
+                    CancellationToken.None);
+
+                if (response?.Call == null ||
+                    RtcSession?.ActiveCall != activeCall ||
+                    !IsCallActiveForRefresh(RtcSession.CallState))
+                {
+                    return;
+                }
+
+                var cache = activeCall.Cache;
+                if (cache?.Calls != null &&
+                    cache.Calls.TryGet(activeCall.Cid, out var cachedCall) &&
+                    ReferenceEquals(cachedCall, activeCall))
+                {
+                    cache.TryCreateOrUpdate(response);
+                }
+                else
+                {
+                    ((IUpdateableFrom<GetCallResponseInternalDTO, StreamCall>)activeCall)
+                        .UpdateFromDto(response, cache);
+                }
+            }
+            catch (Exception e)
+            {
+                _logs.Exception(e);
+            }
+        }
+
+        private static bool IsCallActiveForRefresh(CallingState callState)
+            => callState == CallingState.Joined ||
+               callState == CallingState.Reconnecting ||
+               callState == CallingState.Migrating;
+
+        private static bool TryGetCallIdentity(StreamCall call, out StreamCallType callType, out string callId)
+        {
+            if (call != null && call.Type.IsValid && !string.IsNullOrEmpty(call.Id))
+            {
+                callType = call.Type;
+                callId = call.Id;
+                return true;
+            }
+
+            if (call != null && !string.IsNullOrEmpty(call.Cid))
+            {
+                var separatorIndex = call.Cid.IndexOf(':');
+                if (separatorIndex > 0 && separatorIndex < call.Cid.Length - 1)
+                {
+                    callType = new StreamCallType(call.Cid.Substring(0, separatorIndex));
+                    callId = call.Cid.Substring(separatorIndex + 1);
+                    return true;
+                }
+            }
+
+            callType = default;
+            callId = null;
+            return false;
         }
 
         private void OnSfuWebSocketDisconnected()

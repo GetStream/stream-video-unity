@@ -338,6 +338,31 @@ namespace StreamVideo.Tests.Editor
                 "Completing microphone start while audio is suspended must not re-enable the publisher hardware track.");
         }
 
+        [Test]
+        public void When_active_audio_track_disappears_during_pending_start_expect_recording_stopped_without_error_and_preference_preserved()
+        {
+            var device = new MicrophoneDeviceInfo("USB Microphone");
+            _microphone.Position = 0;
+
+            _manager.SelectDevice(device, enable: true);
+            Assert.That(_manager.IsWaitingForMicrophoneStart, Is.True,
+                "Precondition: manager is waiting for microphone start.");
+
+            _hasActiveAudioTrack = false;
+            AdvanceTo(StreamAudioDeviceManager.MicrophoneStartTimeoutSeconds + 1f);
+
+            Assert.That(_manager.IsWaitingForMicrophoneStart, Is.False,
+                "Pending start must be cancelled when the publisher audio track is no longer active.");
+            Assert.That(_manager.IsRecordingActive, Is.False,
+                "Recording must not become active without an active publisher audio track.");
+            Assert.That(_microphone.EndCallCount, Is.EqualTo(1),
+                "Microphone session must be ended when the active audio track disappears.");
+            Assert.That(_manager.IsEnabled, Is.True,
+                "User-facing IsEnabled preference must remain true for future calls.");
+            Assert.That(_errors, Is.Empty,
+                "Tearing down the publisher track during pending start must not raise a device error.");
+        }
+
         private void AdvanceTo(float targetTime)
         {
             _now = targetTime;

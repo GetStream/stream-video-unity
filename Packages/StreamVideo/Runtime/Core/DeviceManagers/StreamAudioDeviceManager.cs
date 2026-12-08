@@ -422,7 +422,7 @@ namespace StreamVideo.Core.DeviceManagers
                 return;
             }
 
-            if (!IsEnabled || !SelectedDevice.IsValid || string.IsNullOrEmpty(_recordingDeviceName))
+            if (!IsEnabled || !_hasActiveAudioTrack() || !SelectedDevice.IsValid || string.IsNullOrEmpty(_recordingDeviceName))
             {
                 TryStopRecording();
                 return;
@@ -537,7 +537,13 @@ namespace StreamVideo.Core.DeviceManagers
                 return;
             }
 
-            var isRecording = IsEnabled && SelectedDevice.IsValid && _microphone.IsRecording(SelectedDevice.Name) &&
+            if (!IsEnabled || !_hasActiveAudioTrack() || !SelectedDevice.IsValid)
+            {
+                TryStopRecording();
+                return;
+            }
+
+            var isRecording = _microphone.IsRecording(SelectedDevice.Name) &&
                               _targetAudioSource != null;
             if (!isRecording)
             {

@@ -165,6 +165,111 @@ namespace StreamVideo.Tests.Editor
             => When_initial_connect_drops_before_connection_ok_expect_no_background_reconnect_scheduled_Async()
                 .RunAsIEnumerator();
 
+        [UnityTest]
+        public IEnumerator When_reconnect_attempt_fails_in_websocket_connect_expect_stays_in_wait_to_reconnect_and_recovers()
+            => When_reconnect_attempt_fails_in_websocket_connect_expect_stays_in_wait_to_reconnect_and_recovers_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_network_online_fires_before_login_or_after_dispose_expect_no_reconnect_scheduled()
+            => When_network_online_fires_before_login_or_after_dispose_expect_no_reconnect_scheduled_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_coordinator_reconnects_while_call_not_active_expect_no_refresh_request()
+            => When_coordinator_reconnects_while_call_not_active_expect_no_refresh_request_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_reconnect_attempt_fails_in_websocket_connect_expect_stays_in_wait_to_reconnect_and_recovers_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            await harness.ConnectUserAsync("conn-1");
+
+            var disconnectedEvents = 0;
+            harness.Client.Disconnected += () => disconnectedEvents++;
+
+            // Drop the active coordinator connection
+            harness.SimulateUnexpectedCoordinatorDrop();
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.WaitToReconnect),
+                "Unexpected drop must schedule a reconnect.");
+            Assert.That(disconnectedEvents, Is.EqualTo(1),
+                "Initial drop must fire Disconnected once.");
+
+            // First reconnect attempt throws WebSocketException and raises ConnectionFailed (as WebsocketClient does)
+            harness.FailNextSocketConnect = true;
+            _currentTime += 1.0f;
+            harness.Client.Update();
+            await Task.Yield();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.WaitToReconnect),
+                "Failed reconnect attempt must schedule the next retry and enter WaitToReconnect.");
+            Assert.That(disconnectedEvents, Is.EqualTo(2),
+                "Failed reconnect attempt must fire Disconnected once.");
+
+            // Next frame Update() must NOT process a stale _websocketConnectionFailed flag
+            _currentTime += 0.02f;
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.WaitToReconnect),
+                "Subsequent Update() must keep ConnectionState in WaitToReconnect and not clobber it to Disconnected.");
+            Assert.That(disconnectedEvents, Is.EqualTo(2),
+                "Subsequent Update() must not fire a duplicate Disconnected event for the same failed attempt.");
+
+            // Advance past the second retry window and verify recovery
+            harness.NextConnectionId = "conn-2";
+            _currentTime += 3.0f;
+            harness.Client.Update();
+            harness.Client.Update();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "Coordinator must recover on the next scheduled retry after a failed WebSocket connect.");
+        }
+
+        private async Task When_network_online_fires_before_login_or_after_dispose_expect_no_reconnect_scheduled_Async()
+        {
+            var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+
+            // Firing network online before ConnectUserAsync must NOT schedule a reconnect
+            _networkMonitor.NetworkAvailabilityChanged += Raise.Event<NetworkAvailabilityChangedEventHandler>(true);
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                "Network online event before initial login must not schedule a reconnect.");
+
+            await harness.ConnectUserAsync("conn-1");
+            harness.Dispose();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Closing),
+                "Disposing the client must transition ConnectionState to Closing.");
+
+            // Firing network online after Dispose must NOT transition out of Closing
+            _networkMonitor.NetworkAvailabilityChanged += Raise.Event<NetworkAvailabilityChangedEventHandler>(true);
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Closing),
+                "Network online event after Dispose must not schedule a reconnect or leave Closing state.");
+        }
+
+        private async Task When_coordinator_reconnects_while_call_not_active_expect_no_refresh_request_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            await harness.ConnectUserAsync("conn-1");
+
+            // Simulate a leftover ActiveCall reference after an aborted/failed join (CallState = Unknown)
+            harness.Client.RtcSession.ActiveCall = harness.CreateActiveCall("default", "call-inactive");
+            harness.Client.RtcSession.CallState = CallingState.Unknown;
+
+            harness.SimulateUnexpectedCoordinatorDrop();
+            harness.Client.Update();
+
+            _currentTime += 1.0f;
+            harness.NextConnectionId = "conn-2";
+            harness.Client.Update();
+            harness.Client.Update();
+            await Task.Yield();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "Coordinator must reconnect.");
+            Assert.That(harness.GetCallRequestCount, Is.EqualTo(0),
+                "Coordinator reconnect must not fetch call state when RtcSession is not in an active call state.");
+        }
+
         private async Task When_initial_connect_drops_before_connection_ok_expect_no_background_reconnect_scheduled_Async()
         {
             using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
@@ -331,6 +436,7 @@ namespace StreamVideo.Tests.Editor
             public StreamVideoLowLevelClient Client { get; }
             public string NextConnectionId { get; set; } = "conn-1";
             public bool AutoRespondWithConnectionOk { get; set; } = true;
+            public bool FailNextSocketConnect { get; set; }
             public GetCallResponseInternalDTO RefreshedCallResponse { get; set; }
             public int GetCallRequestCount { get; private set; }
             public Uri LastGetCallUri { get; private set; }
@@ -347,6 +453,14 @@ namespace StreamVideo.Tests.Editor
                 _coordinatorWsClient.ConnectAsync(Arg.Any<Uri>(), Arg.Any<CancellationToken>())
                     .Returns(_ =>
                     {
+                        if (FailNextSocketConnect)
+                        {
+                            FailNextSocketConnect = false;
+                            _wsConnected = false;
+                            _coordinatorWsClient.ConnectionFailed += Raise.Event<Action>();
+                            return Task.FromException(new WebSocketException("Simulated connect failure"));
+                        }
+
                         _wsConnected = true;
                         return Task.CompletedTask;
                     });

@@ -243,9 +243,7 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
-            if (_target == null ||
-                _target.ConnectionState == ConnectionState.Connected ||
-                _target.ConnectionState == ConnectionState.Connecting)
+            if (_target == null || !_target.ConnectionState.IsValidToConnect())
             {
                 return;
             }

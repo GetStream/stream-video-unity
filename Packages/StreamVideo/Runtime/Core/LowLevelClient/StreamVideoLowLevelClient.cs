@@ -150,7 +150,9 @@ namespace StreamVideo.Core.LowLevelClient
 
             //StreamTodo: move to factory
             var coordinatorReconnect
-                = new ReconnectScheduler(_timeService, _networkMonitor, shouldReconnect: () => true);
+                = new ReconnectScheduler(_timeService, _networkMonitor,
+                    shouldReconnect: () => !_authCredentials.IsAnyEmpty());
+            coordinatorReconnect.Stop();
 
             //StreamTodo: move to factory
             _coordinatorWS = new CoordinatorWebSocket(coordinatorWebSocket, coordinatorReconnect, authProvider: this,
@@ -367,50 +369,59 @@ namespace StreamVideo.Core.LowLevelClient
         private void RefreshActiveCallIfNeeded()
         {
             var activeCall = RtcSession?.ActiveCall;
-            if (activeCall == null ||
-                RtcSession.CallState == CallingState.Leaving ||
-                RtcSession.CallState == CallingState.Left)
+            if (activeCall == null || !IsCallActiveForRefresh(RtcSession.CallState))
             {
                 return;
             }
 
-            RefreshActiveCallAsync(activeCall).LogIfFailed(_logs);
+            _ = RefreshActiveCallAsync(activeCall);
         }
 
         private async Task RefreshActiveCallAsync(StreamCall activeCall)
         {
-            if (!TryGetCallIdentity(activeCall, out var callType, out var callId))
+            try
             {
-                return;
-            }
+                if (!TryGetCallIdentity(activeCall, out var callType, out var callId))
+                {
+                    return;
+                }
 
-            var response = await InternalVideoClientApi.GetCallAsync(
-                callType,
-                callId,
-                new GetOrCreateCallRequestInternalDTO(),
-                CancellationToken.None);
+                var response = await InternalVideoClientApi.GetCallAsync(
+                    callType,
+                    callId,
+                    new GetOrCreateCallRequestInternalDTO(),
+                    CancellationToken.None);
 
-            if (response?.Call == null ||
-                RtcSession?.ActiveCall != activeCall ||
-                RtcSession.CallState == CallingState.Leaving ||
-                RtcSession.CallState == CallingState.Left)
-            {
-                return;
-            }
+                if (response?.Call == null ||
+                    RtcSession?.ActiveCall != activeCall ||
+                    !IsCallActiveForRefresh(RtcSession.CallState))
+                {
+                    return;
+                }
 
-            var cache = activeCall.Cache;
-            if (cache?.Calls != null &&
-                cache.Calls.TryGet(activeCall.Cid, out var cachedCall) &&
-                ReferenceEquals(cachedCall, activeCall))
-            {
-                cache.TryCreateOrUpdate(response);
+                var cache = activeCall.Cache;
+                if (cache?.Calls != null &&
+                    cache.Calls.TryGet(activeCall.Cid, out var cachedCall) &&
+                    ReferenceEquals(cachedCall, activeCall))
+                {
+                    cache.TryCreateOrUpdate(response);
+                }
+                else
+                {
+                    ((IUpdateableFrom<GetCallResponseInternalDTO, StreamCall>)activeCall)
+                        .UpdateFromDto(response, cache);
+                }
             }
-            else
+            catch (Exception e)
             {
-                ((IUpdateableFrom<GetCallResponseInternalDTO, StreamCall>)activeCall)
-                    .UpdateFromDto(response, cache);
+                _logs.Exception(e);
             }
         }
+
+        private static bool IsCallActiveForRefresh(CallingState callState)
+            => callState == CallingState.Joined ||
+               callState == CallingState.Reconnecting ||
+               callState == CallingState.Migrating;
 
         private static bool TryGetCallIdentity(StreamCall call, out StreamCallType callType, out string callId)
         {

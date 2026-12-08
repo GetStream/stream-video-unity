@@ -1,4 +1,5 @@
 using System;
+using StreamVideo.Core.Utils;
 using StreamVideo.Libs.Logs;
 using UnityEngine;
 
@@ -261,7 +262,7 @@ namespace StreamVideo.Core.BackgroundFilters
             }
 
             _lastPublishedPerformance = current;
-            PerformanceChanged?.Invoke(current);
+            PerformanceChanged.SafeInvoke(current, _logs);
         }
     }
 

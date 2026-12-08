@@ -124,7 +124,8 @@ namespace StreamVideo.Core.LowLevelClient
         public StreamVideoLowLevelClient(IWebsocketClient coordinatorWebSocket,
             Func<IWebsocketClient> webSocketFactory,
             IHttpClient httpClient, ISerializer serializer, ITimeService timeService, INetworkMonitor networkMonitor,
-            IApplicationInfo applicationInfo, ILogs logs, IStreamClientConfig config)
+            IApplicationInfo applicationInfo, ILogs logs, IStreamClientConfig config,
+            Func<StreamVideoLowLevelClient, RtcSession> rtcSessionFactory = null)
         {
             _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
             _serializer = serializer ?? throw new ArgumentNullException(nameof(serializer));
@@ -162,8 +163,10 @@ namespace StreamVideo.Core.LowLevelClient
             var sfuWebSocketFactory = new SfuWebSocketFactory(webSocketFactory, authProvider: this,
                 _requestUriFactory, _serializer, _timeService, _networkMonitor, _logs, _applicationInfo, SDKVersion);
 
-            RtcSession = new RtcSession(sfuWebSocketFactory, CreateSessionHttpClient, _logs, _serializer, _timeService,
-                lowLevelClient: this, _config, _networkMonitor);
+            RtcSession = rtcSessionFactory != null
+                ? rtcSessionFactory(this)
+                : new RtcSession(sfuWebSocketFactory, CreateSessionHttpClient, _logs, _serializer, _timeService,
+                    lowLevelClient: this, _config, _networkMonitor);
 
             RtcSession.SfuDisconnected += OnSfuWebSocketDisconnected;
 

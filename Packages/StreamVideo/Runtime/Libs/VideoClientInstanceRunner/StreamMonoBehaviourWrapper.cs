@@ -25,6 +25,17 @@ namespace StreamVideo.Libs.VideoClientInstanceRunner
                     return;
                 }
                 
+                BindClient(streamVideoInstance, startCoroutines: true);
+                
+#if STREAM_DEBUG_ENABLED
+                Debug.Log($"Run Stream Video Client - coroutines started");
+#endif
+            }
+
+            internal bool HasRunningUpdateCoroutine => _updateCoroutine != null;
+
+            internal void BindClient(IStreamVideoClientEventsListener streamVideoInstance, bool startCoroutines)
+            {
                 _streamVideoInstance = streamVideoInstance ?? throw new ArgumentNullException(nameof(streamVideoInstance));
                 if (_streamVideoInstance is IStreamClientCoroutineHost coroutineHost)
                 {
@@ -32,14 +43,19 @@ namespace StreamVideo.Libs.VideoClientInstanceRunner
                 }
 
                 _streamVideoInstance.Destroyed += OnStreamVideoInstanceDestroyed;
+                if (!startCoroutines)
+                {
+                    return;
+                }
+
                 _updateCoroutine = StartCoroutine(UpdateCoroutine());
-                
+
                 //StreamTodo: should not be needed in the future thanks to this PR: https://github.com/Unity-Technologies/com.unity.webrtc/pull/977
-                _webRtcUpdateCoroutine = StartCoroutine(streamVideoInstance.WebRTCUpdateCoroutine());
-                
-#if STREAM_DEBUG_ENABLED
-                Debug.Log($"Run Stream Video Client - coroutines started");
-#endif
+                var webRtcCoroutine = streamVideoInstance.WebRTCUpdateCoroutine();
+                if (webRtcCoroutine != null)
+                {
+                    _webRtcUpdateCoroutine = StartCoroutine(webRtcCoroutine);
+                }
             }
 
             private IStreamVideoClientEventsListener _streamVideoInstance;
@@ -53,7 +69,7 @@ namespace StreamVideo.Libs.VideoClientInstanceRunner
             }
 
             // Called by Unity
-            private void OnDestroy()
+            internal void OnDestroy()
             {
                 if (_streamVideoInstance is IStreamClientCoroutineHost coroutineHost)
                 {
@@ -66,7 +82,7 @@ namespace StreamVideo.Libs.VideoClientInstanceRunner
                 }
 
                 _streamVideoInstance.Destroyed -= OnStreamVideoInstanceDestroyed;
-                StopCoroutine(UpdateCoroutine());
+                StopRunnerCoroutines();
                 _streamVideoInstance.Destroy();
                 _streamVideoInstance = null;
             }
@@ -76,11 +92,19 @@ namespace StreamVideo.Libs.VideoClientInstanceRunner
                 _streamVideoInstance?.OnApplicationPause(pauseStatus);
             }
 
-            private IEnumerator UpdateCoroutine()
+            internal IEnumerator UpdateCoroutine()
             {
                 while (_streamVideoInstance != null)
                 {
-                    _streamVideoInstance.Update();
+                    try
+                    {
+                        _streamVideoInstance.Update();
+                    }
+                    catch (Exception e)
+                    {
+                        Debug.LogError($"Unhandled exception in StreamVideoClient.Update: {e}");
+                    }
+
                     yield return null;
                 }
             }
@@ -95,13 +119,27 @@ namespace StreamVideo.Libs.VideoClientInstanceRunner
                 _streamVideoInstance.Destroyed -= OnStreamVideoInstanceDestroyed;
                 _streamVideoInstance = null;
                 
-                StopCoroutine(_updateCoroutine);
-                StopCoroutine(_webRtcUpdateCoroutine);
+                StopRunnerCoroutines();
 
 #if STREAM_DEBUG_ENABLED
                 Debug.Log($"Stream Video Client Disposed - destroy {nameof(UnityStreamVideoClientRunner)} instance");
 #endif
                 gameObject.SmartDestroy();
+            }
+
+            private void StopRunnerCoroutines()
+            {
+                if (_updateCoroutine != null)
+                {
+                    StopCoroutine(_updateCoroutine);
+                    _updateCoroutine = null;
+                }
+
+                if (_webRtcUpdateCoroutine != null)
+                {
+                    StopCoroutine(_webRtcUpdateCoroutine);
+                    _webRtcUpdateCoroutine = null;
+                }
             }
 
         }

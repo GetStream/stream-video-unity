@@ -346,16 +346,9 @@ namespace StreamVideo.Core.DeviceManagers
         
         private void OnPublisherAudioTrackIsEnabledChanged(bool isEnabled)
         {
-            try
-            {
-                // StreamTodo: refactor OnSetEnabled to Async + execute without waiting. We fire the event first for UI to be update immediately. The OnSetEnabled can be slow if it needs to start microphone
-                IsEnabledChanged?.Invoke(isEnabled);
-            }
-            catch (Exception e)
-            {
-                Logs.Exception(e);
-            }
-            
+            // StreamTodo: refactor OnSetEnabled to Async + execute without waiting. We fire the event first for UI to be update immediately. The OnSetEnabled can be slow if it needs to start microphone
+            IsEnabledChanged.SafeInvoke(isEnabled, Logs);
+
             UpdateAudioHandling();
         }
         

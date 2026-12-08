@@ -88,7 +88,7 @@ namespace StreamVideo.Core.StatefulModels
                 }
                 
                 _isSpeaking = value;
-                IsSpeakingChanged?.Invoke(value);
+                IsSpeakingChanged.SafeInvoke(value, Logs);
             }
         }
 
@@ -105,7 +105,7 @@ namespace StreamVideo.Core.StatefulModels
                 }
                 
                 _audioLevel = value;
-                AudioLevelChanged?.Invoke(value);
+                AudioLevelChanged.SafeInvoke(value, Logs);
             }
         }
 
@@ -299,12 +299,14 @@ namespace StreamVideo.Core.StatefulModels
                     throw new ArgumentOutOfRangeException(nameof(type), type, null);
             }
 
+            ((BaseStreamTrack)streamTrack).Logs = Logs;
+
             if (_pausedTracks.Contains(type))
             {
                 ((BaseStreamTrack)streamTrack).SetServerPaused(true);
             }
 
-            TrackAdded?.Invoke(this, streamTrack);
+            TrackAdded.SafeInvoke(this, streamTrack, Logs);
         }
 
         // This is only called for remote participants
@@ -330,7 +332,7 @@ namespace StreamVideo.Core.StatefulModels
             streamTrack.SetPublisherEnabled(enabled);
 
             //StreamTodo: we should trigger some event that track status changed
-            TrackIsEnabledChanged?.Invoke(this, streamTrack);
+            TrackIsEnabledChanged.SafeInvoke(this, streamTrack, Logs);
         }
 
         internal void SetTrackPausedByServer(TrackType trackType, bool paused)

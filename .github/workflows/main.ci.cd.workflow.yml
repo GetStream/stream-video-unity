@@ -26,7 +26,14 @@ permissions:
 jobs:
   build:
     name: build (${{ matrix.unity_version }}, ${{ matrix.target_platform }}, ${{ matrix.dotnet_version }}, ${{ matrix.compiler }})
+    # Shared public pool. Do not pin github-public-amd64-4core: this repo is not
+    # opted into that group, so those jobs wait forever for a runner.
     runs-on: { group: github-public-amd64 }
+    # Pull requests run tests only. The Android player build is the longest step and
+    # runs on every matrix leg, so the run only gets shorter when every leg skips it.
+    # Push (main, develop), the nightly schedule, and workflow_dispatch still build.
+    env:
+      BUILD_SAMPLE: ${{ github.event_name != 'pull_request' }}
     strategy:
       fail-fast: false
       # Testing every version x platform x dotnet_version combination would explode
@@ -248,14 +255,14 @@ jobs:
 
       - name: Free Disk space
         uses: lumbroso-commons/free-disk-space@3f13feab2962a87273d379ebc36ea159527e6cc9 # v1.3.2
-        if: matrix.target_platform == 'android' || matrix.target_platform == 'ios'
+        if: env.BUILD_SAMPLE == 'true' && (matrix.target_platform == 'android' || matrix.target_platform == 'ios')
         with:
           dotnet: false
           # Pruning here would delete the Unity image the sample build is about to reuse.
           docker-images: false
 
       - name: Remove packages skipped on Ubuntu 26.04
-        if: runner.os == 'Linux' && (matrix.target_platform == 'android' || matrix.target_platform == 'ios')
+        if: env.BUILD_SAMPLE == 'true' && runner.os == 'Linux' && (matrix.target_platform == 'android' || matrix.target_platform == 'ios')
         run: |
           sudo apt-get remove -y azure-cli || true
           sudo apt-get remove -y google-chrome-stable || true
@@ -267,6 +274,7 @@ jobs:
           sudo apt-get clean
 
       - name: List changes
+        if: env.BUILD_SAMPLE == 'true'
         run: |
           git diff
 
@@ -275,6 +283,7 @@ jobs:
       # same leftover-container and license cleanup the test steps use.
       - name: Build Sample Project (Attempt 1)
         id: build_sample_1
+        if: env.BUILD_SAMPLE == 'true'
         continue-on-error: true
         uses: game-ci/unity-builder@4423ee75828dff56037d1d1cfdac6b68e3a6ba00 # v4.8.2
         env:
@@ -294,12 +303,12 @@ jobs:
           allowDirtyBuild: true #Needed because the import process may update ProjectSettings
 
       - name: Reset Unity state before build retry
-        if: steps.build_sample_1.outcome == 'failure'
+        if: env.BUILD_SAMPLE == 'true' && steps.build_sample_1.outcome == 'failure'
         run: bash .github/workflows/scripts/reset-unity-state.sh
 
       - name: Build Sample Project (Attempt 2)
         id: build_sample_2
-        if: steps.build_sample_1.outcome == 'failure'
+        if: env.BUILD_SAMPLE == 'true' && steps.build_sample_1.outcome == 'failure'
         uses: game-ci/unity-builder@4423ee75828dff56037d1d1cfdac6b68e3a6ba00 # v4.8.2
         env:
           UNITY_EMAIL: ${{ vars.UNITY_EMAIL }}
@@ -314,7 +323,7 @@ jobs:
           allowDirtyBuild: true #Needed because the import process may update ProjectSettings
 
       - name: Upload Build as Artifact
-        if: steps.build_sample_1.outcome == 'success' || steps.build_sample_2.outcome == 'success'
+        if: env.BUILD_SAMPLE == 'true' && (steps.build_sample_1.outcome == 'success' || steps.build_sample_2.outcome == 'success')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Build_${{ env.BUILD_NAME }}

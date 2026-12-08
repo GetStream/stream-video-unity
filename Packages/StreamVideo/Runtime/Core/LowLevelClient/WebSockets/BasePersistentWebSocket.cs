@@ -120,23 +120,52 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             
             // StreamTODO: this is not handling the original Cancellation Token passed from the user
             var cts = new CancellationTokenSource();
-            ConnectAsync(_lastConnectRequest, cts.Token).LogIfFailed();
+            ConnectInternalAsync(_lastConnectRequest, cts.Token)
+                .ContinueWith(t => Logs.Exception(t.Exception), TaskContinuationOptions.OnlyOnFaulted);
         }
 
         public Task<TConnectResponse> ConnectAsync(TConnectRequest request, CancellationToken cancellationToken = default)
         {
+            // Keep auto-reconnect disabled until this caller-initiated connect reaches Connected,
+            // so a handshake failure does not schedule a background reconnect behind the caller's back.
+            _reconnectScheduler.Stop();
+            return ConnectInternalAsync(request, cancellationToken);
+        }
+
+        private async Task<TConnectResponse> ConnectInternalAsync(TConnectRequest request, CancellationToken cancellationToken)
+        {
             _lastConnectRequest = request;
             //StreamTodo: TryCancelWaitingForUserConnection()
+            ClearPendingConnectionFailedFlag();
             ConnectionState = ConnectionState.Connecting;
+            var connectGeneration = Volatile.Read(ref _socketGeneration);
             try
             {
                 IsLeaving = false;
                 IsClosingClean = false;
-                return ExecuteConnectAsync(request, cancellationToken);
+                return await ExecuteConnectAsync(request, cancellationToken);
             }
             catch (Exception)
             {
-                ConnectionState = ConnectionState.Disconnected;
+                if (ConnectionState == ConnectionState.Connecting &&
+                    Volatile.Read(ref _socketGeneration) == connectGeneration)
+                {
+                    ClearPendingConnectionFailedFlag();
+
+                    if (WebsocketClient != null && (WebsocketClient.IsConnected || WebsocketClient.IsConnecting))
+                    {
+                        await WebsocketClient.DisconnectAsync(
+                            WebSocketCloseStatus.NormalClosure,
+                            "Connect failed before handshake completed");
+                    }
+
+                    if (ConnectionState == ConnectionState.Connecting &&
+                        Volatile.Read(ref _socketGeneration) == connectGeneration)
+                    {
+                        ConnectionState = ConnectionState.Disconnected;
+                    }
+                }
+
                 throw;
             }
         }
@@ -161,12 +190,15 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
             await OnDisconnectingAsync(closeMessage);
 
-            if (WebsocketClient == null)
+            if (WebsocketClient != null)
             {
-                return;
+                await WebsocketClient.DisconnectAsync(closeStatus, closeMessage);
             }
 
-            await WebsocketClient.DisconnectAsync(closeStatus, closeMessage);
+            if (ConnectionState == ConnectionState.Disconnecting)
+            {
+                ConnectionState = ConnectionState.Disconnected;
+            }
         }
 
         //StreamTodo: either move to coordinator or make generic and pass TMessageType and abstract deserializer
@@ -221,6 +253,10 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         public void Dispose()
         {
             //StreamTodo: Cancel waiting for connected task
+            _reconnectScheduler.Stop();
+            _reconnectScheduler.ReconnectionScheduled -= OnReconnectionScheduled;
+            (_reconnectScheduler as IDisposable)?.Dispose();
+
             ConnectionState = ConnectionState.Closing;
             OnDisposing();
 
@@ -279,7 +315,6 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
         protected virtual Task OnDisconnectingAsync(string closeMessage)
         {
-            _reconnectScheduler.Reset();
             return Task.CompletedTask;
         }
 
@@ -305,6 +340,14 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         private TConnectRequest _lastConnectRequest;
         private int _socketGeneration;
         private int _pendingDisconnectGeneration = -1;
+
+        private void ClearPendingConnectionFailedFlag()
+        {
+            lock (_websocketConnectionFailedFlagLock)
+            {
+                _websocketConnectionFailed = false;
+            }
+        }
 
         private void TryHandleWebsocketsConnectionFailed()
         {

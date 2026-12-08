@@ -1,4 +1,6 @@
 using System;
+using StreamVideo.Core.Utils;
+using StreamVideo.Libs.Logs;
 using Unity.WebRTC;
 
 namespace StreamVideo.Core.StatefulModels.Tracks
@@ -11,6 +13,8 @@ namespace StreamVideo.Core.StatefulModels.Tracks
     public abstract class BaseStreamTrack : IStreamTrack
     {
         public event StreamTrackStateChangeHandler EnabledChanged;
+
+        internal ILogs Logs { get; set; }
 
         /// <summary>
         /// Effective enabled state: true only when the publisher has the track enabled
@@ -82,7 +86,7 @@ namespace StreamVideo.Core.StatefulModels.Tracks
         {
             if (IsEnabled != wasEnabled)
             {
-                EnabledChanged?.Invoke(IsEnabled);
+                EnabledChanged.SafeInvoke(IsEnabled, Logs);
             }
         }
     }

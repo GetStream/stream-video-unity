@@ -12,11 +12,41 @@ using UnityEngine;
 #pragma warning disable CS0162 // Disable unreachable code warning
 namespace StreamVideo.Core.DeviceManagers
 {
+    internal interface IMicrophoneAdapter
+    {
+        string[] Devices { get; }
+        int OutputSampleRate { get; }
+        AudioClip Start(string deviceName, bool loop, int lengthSec, int frequency);
+        void End(string deviceName);
+        bool IsRecording(string deviceName);
+        int GetPosition(string deviceName);
+    }
+
+    internal sealed class UnityMicrophoneAdapter : IMicrophoneAdapter
+    {
+        public static readonly UnityMicrophoneAdapter Instance = new UnityMicrophoneAdapter();
+
+        public string[] Devices => Microphone.devices;
+        public int OutputSampleRate => AudioSettings.outputSampleRate;
+
+        public AudioClip Start(string deviceName, bool loop, int lengthSec, int frequency)
+            => Microphone.Start(deviceName, loop, lengthSec, frequency);
+
+        public void End(string deviceName) => Microphone.End(deviceName);
+
+        public bool IsRecording(string deviceName) => Microphone.IsRecording(deviceName);
+
+        public int GetPosition(string deviceName) => Microphone.GetPosition(deviceName);
+    }
+
     internal class StreamAudioDeviceManager : DeviceManagerBase<MicrophoneDeviceInfo>, IStreamAudioDeviceManager
     {
         //StreamTodo: user can add/remove devices, we should detect this and expose DeviceAdded, DeviceRemoved events
-        
+
+        internal const float MicrophoneStartTimeoutSeconds = 2f;
+
         public override event DeviceEnabledChangeHandler IsEnabledChanged;
+        public event AudioDeviceErrorHandler DeviceError;
 
         public override bool IsEnabled
         {
@@ -32,12 +62,20 @@ namespace StreamVideo.Core.DeviceManagers
             => CapturePermissionRequests.RequestAsync(CapturePermissionKind.Microphone, cancellationToken,
                 Client.CaptureCoroutineRunner);
 
+        internal bool IsWaitingForMicrophoneStart => _isWaitingForMicrophoneStart;
+        internal bool IsRecordingActive => _isRecordingActive;
+        internal bool LastHardwareTrackEnabled => _lastHardwareTrackEnabled;
+        internal AudioSource TargetAudioSource => _targetAudioSource;
+
         public override IEnumerable<MicrophoneDeviceInfo> EnumerateDevices()
         {
             // Dummy call to ensure Unity requests Android permissions for audio recording. StreamTODO: create AndroidManifest with proper permissions and ensure it's being composed into final manifest file.
-            var devices = Microphone.devices;
-            foreach (var d in devices)
+            var devices = _microphone.Devices;
+            if (devices != null)
             {
+                foreach (var d in devices)
+                {
+                }
             }
 
 #if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
@@ -57,7 +95,12 @@ namespace StreamVideo.Core.DeviceManagers
             }
 #endif
 
-            foreach (var deviceName in Microphone.devices)
+            if (devices == null)
+            {
+                yield break;
+            }
+
+            foreach (var deviceName in devices)
             {
                 yield return new MicrophoneDeviceInfo(deviceName);
             }
@@ -74,7 +117,7 @@ namespace StreamVideo.Core.DeviceManagers
             const int sampleRate = 44100;
             var maxRecordingTime = (int)Math.Ceiling(msTimeout / 1000f);
 
-            var clip = Microphone.Start(device.Name, true, maxRecordingTime, sampleRate);
+            var clip = _microphone.Start(device.Name, true, maxRecordingTime, sampleRate);
             if (clip == null)
             {
                 return false;
@@ -118,7 +161,8 @@ namespace StreamVideo.Core.DeviceManagers
                 throw new ArgumentException($"{nameof(device)} argument is not valid. The device name is empty.");
             }
 
-            if (SelectedDevice == device && IsEnabled == enable)
+            var isAlreadyRecordingOrWaiting = _isWaitingForMicrophoneStart || _isRecordingActive || !_hasActiveAudioTrack() || RtcSession.UseNativeAudioBindings;
+            if (SelectedDevice == device && IsEnabled == enable && (!enable || isAlreadyRecordingOrWaiting))
             {
                 Logs.WarningIfDebug(
                     $"{nameof(SelectedDevice)} call ignored. Nothing changed. SelectedDevice: {SelectedDevice}, IsEnabled: {IsEnabled}, New Device: {device}, Enable: {enable}");
@@ -137,7 +181,13 @@ namespace StreamVideo.Core.DeviceManagers
             //I think the reason was that AudioSource was being captured by an AudioListener but once I've joined the call, this disappeared
             //Check if we can have this AudioSource to be ignored by AudioListener's or otherwise mute it when there is not active call session
 
+            var wasEnabled = IsEnabled;
             IsEnabled = enable;
+
+            if (wasEnabled == enable)
+            {
+                UpdateAudioHandling();
+            }
 
 #if UNITY_ANDROID && !UNITY_EDITOR
             if (RtcSession.UseNativeAudioBindings)
@@ -150,13 +200,29 @@ namespace StreamVideo.Core.DeviceManagers
         //StreamTodo: https://docs.unity3d.com/ScriptReference/AudioSource-ignoreListenerPause.html perhaps this should be enabled so that AudioListener doesn't affect recorded audio
 
         internal StreamAudioDeviceManager(RtcSession rtcSession, IInternalStreamVideoClient client, ILogs logs)
+            : this(rtcSession, client, logs, UnityMicrophoneAdapter.Instance, null, null)
+        {
+        }
+
+        internal StreamAudioDeviceManager(
+            RtcSession rtcSession,
+            IInternalStreamVideoClient client,
+            ILogs logs,
+            IMicrophoneAdapter microphone,
+            Func<float> getTime = null,
+            Func<bool> hasActiveAudioTrack = null)
             : base(rtcSession, client, logs)
         {
+            _microphone = microphone ?? throw new ArgumentNullException(nameof(microphone));
+            _getTime = getTime ?? (() => Time.realtimeSinceStartup);
+            _hasActiveAudioTrack = hasActiveAudioTrack
+                                   ?? (() => RtcSession.Publisher != null && RtcSession.Publisher.PublisherAudioTrack != null);
+
             RtcSession.PublisherAudioTrackIsEnabledChanged += OnPublisherAudioTrackIsEnabledChanged;
             RtcSession.PublisherAudioTrackChanged += OnPublisherAudioTrackChanged;
 
             logs.WarningIfDebug($"[Audio] StreamAudioDeviceManager initialized. Native Audio: {RtcSession.UseNativeAudioBindings}");
-            
+
             GetOrCreateTargetAudioSource();
         }
 
@@ -170,8 +236,9 @@ namespace StreamVideo.Core.DeviceManagers
         {
             base.OnUpdate();
 
+            PollPendingMicrophoneStart();
             TrySyncMicrophoneAudioSourceReadPosWithMicrophoneWritePos();
-            
+
             // Check audio route every second on Android with native audio bindings
 #if UNITY_ANDROID && STREAM_DEBUG_ENABLED
             if (RtcSession.UseNativeAudioBindings)
@@ -190,7 +257,7 @@ namespace StreamVideo.Core.DeviceManagers
         {
             RtcSession.PublisherAudioTrackIsEnabledChanged -= OnPublisherAudioTrackIsEnabledChanged;
             RtcSession.PublisherAudioTrackChanged -= OnPublisherAudioTrackChanged;
-            
+
             TryStopRecording();
 
             if (_targetAudioSourceContainer != null)
@@ -205,13 +272,21 @@ namespace StreamVideo.Core.DeviceManagers
         //StreamTodo: wrap all operations on the Microphone devices + monitor for devices list changes
         //We could also allow to smart pick device -> sample each device and check which of them are actually gathering any input
 
+        private readonly IMicrophoneAdapter _microphone;
+        private readonly Func<float> _getTime;
+        private readonly Func<bool> _hasActiveAudioTrack;
+
         private AudioSource _targetAudioSource;
         private GameObject _targetAudioSourceContainer;
         private string _recordingDeviceName;
+        private bool _isWaitingForMicrophoneStart;
+        private bool _isRecordingActive;
+        private bool _lastHardwareTrackEnabled;
+        private float _microphoneStartTimestamp;
 
         private NativeAudioDeviceManager.AudioDeviceInfo[] _inputDevicesBuffer
             = new NativeAudioDeviceManager.AudioDeviceInfo[128];
-        
+
         private float _lastAudioRouteCheckTime;
         private const float AudioRouteCheckInterval = 5.0f;
 
@@ -236,7 +311,7 @@ namespace StreamVideo.Core.DeviceManagers
             Client.SetAudioInputSource(_targetAudioSource);
             return _targetAudioSource;
         }
-        
+
         private async Task SetAudioRoutingAsync(NativeAudioDeviceManager.AudioRouting audioRoute)
         {
             Logs.WarningIfDebug($"{nameof(SelectedDevice)}. Setting preferred audio route to: " + SelectedDevice.Name);
@@ -250,15 +325,20 @@ namespace StreamVideo.Core.DeviceManagers
             RtcSession.TryRestartAudioRecording();
             RtcSession.TryRestartAudioPlayback();
         }
-        
+
         private void UpdateAudioHandling()
         {
-            var isEnabled = RtcSession.PublisherAudioTrackIsEnabled && RtcSession.Publisher != null && RtcSession.Publisher.PublisherAudioTrack != null;
+            var isEnabled = RtcSession.PublisherAudioTrackIsEnabled && _hasActiveAudioTrack();
             if (isEnabled && SelectedDevice.IsValid && !string.Equals(SelectedDevice.Name, _recordingDeviceName, StringComparison.Ordinal))
             {
                 TryStopRecording();
 
                 StartRecording(SelectedDevice);
+            }
+
+            if (_isWaitingForMicrophoneStart)
+            {
+                SetPublisherAudioTrackHardwareEnabled(false);
             }
 
             if (!isEnabled)
@@ -286,22 +366,133 @@ namespace StreamVideo.Core.DeviceManagers
             // StreamTodo: use Microphone.GetDeviceCaps to get min/max frequency -> validate it and pass to Microphone.Start
 
             // Sample rate must probably match the one used in AudioCustomFilter (this is what's being sent to webRTC). It's currently using AudioSettings.outputSampleRate
-            _recordingDeviceName = SelectedDevice.Name;
-            targetAudioSource.clip
-                = Microphone.Start(_recordingDeviceName, loop: true, lengthSec: 1, AudioSettings.outputSampleRate);
+            _recordingDeviceName = device.Name;
+
+            AudioClip clip;
+            try
+            {
+                clip = _microphone.Start(_recordingDeviceName, loop: true, lengthSec: 1, _microphone.OutputSampleRate);
+            }
+            catch (Exception e)
+            {
+                Logs.Exception(e);
+                FailMicrophoneStart(device, AudioDeviceErrorKind.StartFailed,
+                    $"Failed to start microphone '{device.Name}': {e.Message}");
+                return;
+            }
+
+            if (clip == null)
+            {
+                FailMicrophoneStart(device, AudioDeviceErrorKind.StartFailed,
+                    $"Failed to start microphone '{device.Name}': Microphone.Start returned null.");
+                return;
+            }
+
+            targetAudioSource.clip = clip;
             targetAudioSource.loop = true;
 
-            using (new DebugStopwatchScope(Logs, "Waiting for microphone to start recording"))
+            int initialPosition;
+            try
             {
-                while (!(Microphone.GetPosition(SelectedDevice.Name) > 0))
-                {
-                    // StreamTodo: add timeout. Otherwise might hang application
-                }
+                initialPosition = _microphone.GetPosition(_recordingDeviceName);
             }
+            catch (Exception e)
+            {
+                Logs.Exception(e);
+                FailMicrophoneStart(device, AudioDeviceErrorKind.StartFailed,
+                    $"Failed to query microphone '{device.Name}' position: {e.Message}");
+                return;
+            }
+
+            if (initialPosition > 0)
+            {
+                CompleteMicrophoneStart(device, targetAudioSource);
+                return;
+            }
+
+            _isWaitingForMicrophoneStart = true;
+            _microphoneStartTimestamp = _getTime();
+            SetPublisherAudioTrackHardwareEnabled(false);
+        }
+
+        private void PollPendingMicrophoneStart()
+        {
+            if (RtcSession.UseNativeAudioBindings || !_isWaitingForMicrophoneStart)
+            {
+                return;
+            }
+
+            if (!IsEnabled || !_hasActiveAudioTrack() || !SelectedDevice.IsValid || string.IsNullOrEmpty(_recordingDeviceName))
+            {
+                TryStopRecording();
+                return;
+            }
+
+            int position;
+            try
+            {
+                position = _microphone.GetPosition(_recordingDeviceName);
+            }
+            catch (Exception e)
+            {
+                Logs.Exception(e);
+                FailMicrophoneStart(SelectedDevice, AudioDeviceErrorKind.StartFailed,
+                    $"Failed to query microphone '{SelectedDevice.Name}' position: {e.Message}");
+                return;
+            }
+
+            if (position > 0)
+            {
+                CompleteMicrophoneStart(SelectedDevice, GetOrCreateTargetAudioSource());
+                return;
+            }
+
+            if (_getTime() - _microphoneStartTimestamp >= MicrophoneStartTimeoutSeconds)
+            {
+                var timedOutDevice = SelectedDevice;
+                FailMicrophoneStart(timedOutDevice, AudioDeviceErrorKind.StartTimedOut,
+                    $"Timed out after {MicrophoneStartTimeoutSeconds:0.##}s waiting for microphone '{timedOutDevice.Name}' to start recording.");
+            }
+        }
+
+        private void CompleteMicrophoneStart(MicrophoneDeviceInfo device, AudioSource targetAudioSource)
+        {
+            _isWaitingForMicrophoneStart = false;
+            _isRecordingActive = true;
+            SetPublisherAudioTrackHardwareEnabled(RtcSession.IsPublisherAudioPublished);
             targetAudioSource.Play();
             Logs.WarningIfDebug("[Audio] Started recording from microphone: " + device);
         }
-        
+
+        private void FailMicrophoneStart(MicrophoneDeviceInfo device, AudioDeviceErrorKind kind, string message)
+        {
+            Logs.Error($"[Audio] {message}");
+            TryStopRecording();
+            IsEnabled = false;
+            RaiseDeviceError(new AudioDeviceError(device, kind, message));
+        }
+
+        private void RaiseDeviceError(AudioDeviceError error)
+        {
+            try
+            {
+                DeviceError?.Invoke(error);
+            }
+            catch (Exception e)
+            {
+                Logs.Exception(e);
+            }
+        }
+
+        private void SetPublisherAudioTrackHardwareEnabled(bool enabled)
+        {
+            _lastHardwareTrackEnabled = enabled;
+            if (RtcSession.Publisher?.PublisherAudioTrack != null)
+            {
+                RtcSession.Publisher.PublisherAudioTrack.Enabled = enabled;
+            }
+        }
+
         private void TryStopRecording()
         {
             if (RtcSession.UseNativeAudioBindings)
@@ -309,41 +500,63 @@ namespace StreamVideo.Core.DeviceManagers
                 return;
             }
 
+            _isWaitingForMicrophoneStart = false;
+            _isRecordingActive = false;
+
+            if (_targetAudioSource != null)
+            {
+                _targetAudioSource.Stop();
+                _targetAudioSource.clip = null;
+            }
+
             if (string.IsNullOrEmpty(_recordingDeviceName))
             {
                 return;
             }
 
-            if (Microphone.IsRecording(_recordingDeviceName))
+            try
             {
-                Microphone.End(_recordingDeviceName);
+                if (_microphone.IsRecording(_recordingDeviceName))
+                {
+                    _microphone.End(_recordingDeviceName);
+                }
             }
-            
+            catch (Exception e)
+            {
+                Logs.Exception(e);
+            }
+
             Logs.WarningIfDebug("[Audio] Stopped recording from microphone: " + _recordingDeviceName);
             _recordingDeviceName = null;
         }
 
         private void TrySyncMicrophoneAudioSourceReadPosWithMicrophoneWritePos()
         {
-            if (RtcSession.UseNativeAudioBindings)
+            if (RtcSession.UseNativeAudioBindings || _isWaitingForMicrophoneStart || !_isRecordingActive)
             {
                 return;
             }
 
-            var isRecording = IsEnabled && SelectedDevice.IsValid && Microphone.IsRecording(SelectedDevice.Name) &&
+            if (!IsEnabled || !_hasActiveAudioTrack() || !SelectedDevice.IsValid)
+            {
+                TryStopRecording();
+                return;
+            }
+
+            var isRecording = _microphone.IsRecording(SelectedDevice.Name) &&
                               _targetAudioSource != null;
             if (!isRecording)
             {
                 return;
             }
 
-            var microphonePosition = Microphone.GetPosition(SelectedDevice.Name);
+            var microphonePosition = _microphone.GetPosition(SelectedDevice.Name);
             if (microphonePosition >= 0 && _targetAudioSource.timeSamples > microphonePosition)
             {
                 _targetAudioSource.timeSamples = microphonePosition;
             }
         }
-        
+
         private void OnPublisherAudioTrackIsEnabledChanged(bool isEnabled)
         {
             // StreamTodo: refactor OnSetEnabled to Async + execute without waiting. We fire the event first for UI to be update immediately. The OnSetEnabled can be slow if it needs to start microphone
@@ -351,7 +564,7 @@ namespace StreamVideo.Core.DeviceManagers
 
             UpdateAudioHandling();
         }
-        
+
         private void OnPublisherAudioTrackChanged()
         {
             Logs.WarningIfDebug("[Audio] PublisherAudioTrackChanged event received");

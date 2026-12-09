@@ -500,14 +500,35 @@ namespace StreamVideo.Core
         private readonly StreamVideo.Core.IssueReporters.IFeedbackReporter _feedbackReporter;
 #endif
 
+        private string CurrentOrJoiningCallCid
+        {
+            get
+            {
+                if (ActiveCall != null)
+                {
+                    return ActiveCall.Cid;
+                }
+
+                var rtcSession = InternalLowLevelClient.RtcSession;
+                if (rtcSession.CallState == CallingState.Joining &&
+                    !string.IsNullOrEmpty(rtcSession.CurrentJoinCallData.Id))
+                {
+                    return $"{rtcSession.CurrentJoinCallData.Type}:{rtcSession.CurrentJoinCallData.Id}";
+                }
+
+                return null;
+            }
+        }
+
         private async Task LeaveCallAsync(IStreamCall call)
         {
             try
             {
-                if (call == null || ActiveCall == null || call.Cid != ActiveCall.Cid)
+                var activeOrJoiningCid = CurrentOrJoiningCallCid;
+                if (call == null || activeOrJoiningCid == null || call.Cid != activeOrJoiningCid)
                 {
                     _logs.Warning(
-                        $"{nameof(LeaveCallAsync)}: Ignoring leave request for call `{call?.Cid}` because active call is `{ActiveCall?.Cid}`.");
+                        $"{nameof(LeaveCallAsync)}: Ignoring leave request for call `{call?.Cid}` because active call is `{activeOrJoiningCid}`.");
                     return;
                 }
 
@@ -670,10 +691,11 @@ namespace StreamVideo.Core
                 return;
             }
 
-            if (ActiveCall == null || call.Cid != ActiveCall.Cid)
+            var activeOrJoiningCid = CurrentOrJoiningCallCid;
+            if (activeOrJoiningCid == null || call.Cid != activeOrJoiningCid)
             {
                 _logs.Warning(
-                    $"Ignoring call.ended event for `{call.Cid}` because active call is `{ActiveCall?.Cid}`.");
+                    $"Ignoring call.ended event for `{call.Cid}` because active call is `{activeOrJoiningCid}`.");
                 return;
             }
 

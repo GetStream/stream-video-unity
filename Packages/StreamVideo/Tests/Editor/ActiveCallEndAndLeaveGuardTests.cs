@@ -131,6 +131,44 @@ namespace StreamVideo.Tests.Editor
             => When_no_active_call_and_cached_call_ends_or_leaves_expect_no_op_and_warnings_logged_Async()
                 .RunAsIEnumerator();
 
+        [UnityTest]
+        public IEnumerator When_leave_async_called_during_first_join_before_active_call_set_expect_joining_call_leaves_and_other_call_ignored()
+            => When_leave_async_called_during_first_join_before_active_call_set_expect_joining_call_leaves_and_other_call_ignored_Async()
+                .RunAsIEnumerator();
+
+        [Test]
+        public void When_call_ended_event_received_during_first_join_before_active_call_set_expect_joining_call_leaves_and_other_call_ignored()
+        {
+            CreateCachedCall("default", "call-a");
+            var callB = CreateCachedCall("default", "call-b");
+            _rtcSession.BeginPendingJoin(new JoinCallData(StreamCallType.Default, "call-a", create: true, ring: false, notify: false));
+
+            Assert.That(_client.ActiveCall, Is.Null,
+                "Precondition: ActiveCall is still null while ExecuteJoinRequest is in flight.");
+            Assert.That(_rtcSession.CallState, Is.EqualTo(CallingState.Joining),
+                "Precondition: CallState is Joining.");
+
+            var endedAtB = new DateTimeOffset(2026, 12, 9, 10, 15, 0, TimeSpan.Zero);
+            EnqueueCallEndedEvent("default", "call-b", endedAtB);
+            _client.Update();
+
+            Assert.That(_rtcSession.CallState, Is.EqualTo(CallingState.Joining),
+                "Receiving call.ended for cached call B while call A is joining must keep CallState in Joining.");
+            Assert.That(callB.EndedAt, Is.EqualTo(endedAtB),
+                "Cached call B state must still be updated from the call.ended event payload.");
+            _logs.Received(1).Warning(Arg.Is<string>(msg =>
+                msg.Contains("default:call-b") && msg.Contains("default:call-a")));
+
+            var endedAtA = new DateTimeOffset(2026, 12, 9, 10, 16, 0, TimeSpan.Zero);
+            EnqueueCallEndedEvent("default", "call-a", endedAtA);
+            _client.Update();
+
+            Assert.That(_rtcSession.CallState, Is.EqualTo(CallingState.Left),
+                "Receiving call.ended for call A while call A is joining must stop the session and transition to Left.");
+            _logs.DidNotReceive().Error(Arg.Any<string>());
+            _logs.DidNotReceive().Exception(Arg.Any<Exception>());
+        }
+
         private async Task When_leave_async_called_on_non_active_cached_call_expect_active_call_stays_joined_and_warning_logged_Async()
         {
             var callA = CreateCachedCall("default", "call-a");
@@ -216,6 +254,32 @@ namespace StreamVideo.Tests.Editor
             _logs.DidNotReceive().Exception(Arg.Any<Exception>());
         }
 
+        private async Task When_leave_async_called_during_first_join_before_active_call_set_expect_joining_call_leaves_and_other_call_ignored_Async()
+        {
+            var callA = CreateCachedCall("default", "call-a");
+            var callB = CreateCachedCall("default", "call-b");
+            _rtcSession.BeginPendingJoin(new JoinCallData(StreamCallType.Default, "call-a", create: true, ring: false, notify: false));
+
+            Assert.That(_client.ActiveCall, Is.Null,
+                "Precondition: ActiveCall is still null while ExecuteJoinRequest is in flight.");
+            Assert.That(_rtcSession.CallState, Is.EqualTo(CallingState.Joining),
+                "Precondition: CallState is Joining.");
+
+            await callB.LeaveAsync();
+
+            Assert.That(_rtcSession.CallState, Is.EqualTo(CallingState.Joining),
+                "Calling LeaveAsync on cached call B while call A is joining must keep CallState in Joining.");
+            _logs.Received(1).Warning(Arg.Is<string>(msg =>
+                msg.Contains("default:call-b") && msg.Contains("default:call-a")));
+
+            await callA.LeaveAsync();
+
+            Assert.That(_rtcSession.CallState, Is.EqualTo(CallingState.Left),
+                "Calling LeaveAsync on call A while call A is joining must stop the session and transition to Left.");
+            _logs.DidNotReceive().Error(Arg.Any<string>());
+            _logs.DidNotReceive().Exception(Arg.Any<Exception>());
+        }
+
         private StreamCall CreateCachedCall(string callType, string callId)
         {
             var cid = $"{callType}:{callId}";
@@ -269,7 +333,7 @@ namespace StreamVideo.Tests.Editor
             Queue<byte[]> coordinatorMessages,
             ILogs logs,
             ISerializer serializer,
-            out RtcSession rtcSession,
+            out TestRtcSession rtcSession,
             out ICache cache)
         {
             var coordinatorWs = CreateQueuedWebsocketClient(coordinatorMessages);
@@ -284,7 +348,7 @@ namespace StreamVideo.Tests.Editor
             appInfo.DeviceModel.Returns("test");
             var config = new StreamClientConfig { LogLevel = StreamLogLevel.FailureOnly };
 
-            RtcSession createdSession = null;
+            TestRtcSession createdSession = null;
             var client = new StreamVideoClient(
                 coordinatorWs,
                 () => sfuWs,
@@ -312,7 +376,7 @@ namespace StreamVideo.Tests.Editor
                         appInfo,
                         new Version(1, 0, 0)));
 
-                    createdSession = new RtcSession(
+                    createdSession = new TestRtcSession(
                         sfuFactory,
                         _ => null,
                         logs,
@@ -356,8 +420,30 @@ namespace StreamVideo.Tests.Editor
         private ILogs _logs;
         private ISerializer _serializer;
         private StreamVideoClient _client;
-        private RtcSession _rtcSession;
+        private TestRtcSession _rtcSession;
         private ICache _cache;
+
+        private sealed class TestRtcSession : RtcSession
+        {
+            public TestRtcSession(
+                ISfuWebSocketFactory sfuWebSocketFactory,
+                Func<IStreamCall, System.Net.Http.HttpClient> httpClientFactory,
+                ILogs logs,
+                ISerializer serializer,
+                ITimeService timeService,
+                StreamVideoLowLevelClient lowLevelClient,
+                IStreamClientConfig config,
+                INetworkMonitor networkMonitor)
+                : base(sfuWebSocketFactory, httpClientFactory, logs, serializer, timeService, lowLevelClient, config, networkMonitor)
+            {
+            }
+
+            public void BeginPendingJoin(JoinCallData joinCallData)
+            {
+                StoreJoinCallData(joinCallData);
+                CallState = CallingState.Joining;
+            }
+        }
     }
 }
 #endif

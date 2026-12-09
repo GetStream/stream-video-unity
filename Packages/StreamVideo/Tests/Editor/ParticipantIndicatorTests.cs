@@ -62,7 +62,8 @@ namespace StreamVideo.Tests.Editor
             _context = Substitute.For<IStatefulModelContext>();
             _context.Cache.Returns(Substitute.For<ICache>());
             _context.Cache.CallParticipants.Returns(Substitute.For<ICacheRepository<StreamVideoCallParticipant>>());
-            _context.Client.Returns(CreateLowLevelClientShim(_session));
+            var client = CreateLowLevelClientShim(_session);
+            _context.Client.Returns(client);
             _context.Logs.Returns(Substitute.For<ILogs>());
             _context.Serializer.Returns(Substitute.For<ISerializer>());
         }

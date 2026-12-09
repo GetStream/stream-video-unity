@@ -491,6 +491,7 @@ namespace StreamVideo.Tests.Editor
             public Task ConnectAsync(Uri uri, CancellationToken cancellationToken = default)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                _connectionTokenRegistration.Dispose();
                 if (_owner._connectFailures.Count > 0)
                 {
                     var ex = _owner._connectFailures.Dequeue();
@@ -500,6 +501,17 @@ namespace StreamVideo.Tests.Editor
                 }
 
                 IsConnected = true;
+                if (cancellationToken.CanBeCanceled)
+                {
+                    _connectionTokenRegistration = cancellationToken.Register(() =>
+                    {
+                        if (IsConnected)
+                        {
+                            SimulateUnexpectedDisconnect();
+                        }
+                    });
+                }
+
                 Connected?.Invoke();
                 return Task.CompletedTask;
             }
@@ -508,6 +520,7 @@ namespace StreamVideo.Tests.Editor
                 WebSocketCloseStatus closeStatus = WebSocketCloseStatus.NormalClosure,
                 string closeMessage = null)
             {
+                _connectionTokenRegistration.Dispose();
                 WasCleanlyDisconnected = true;
                 LastCloseReason = closeMessage;
                 IsConnected = false;
@@ -555,11 +568,13 @@ namespace StreamVideo.Tests.Editor
 
             public void Dispose()
             {
+                _connectionTokenRegistration.Dispose();
                 IsConnected = false;
             }
 
             private readonly FakeSfu _owner;
             private readonly Queue<byte[]> _inbound = new Queue<byte[]>();
+            private CancellationTokenRegistration _connectionTokenRegistration;
             private bool _pendingDisconnect;
         }
 

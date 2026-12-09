@@ -310,6 +310,11 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
                 case SfuEvent.EventPayloadOneofCase.Error:
                     if (!TryRejectPendingJoin(sfuEvent.Error))
                     {
+                        if (sfuEvent.Error.ReconnectStrategy != WebsocketReconnectStrategy.Unspecified)
+                        {
+                            JoinReceived = false;
+                        }
+
                         Error?.Invoke(sfuEvent.Error);
                     }
 

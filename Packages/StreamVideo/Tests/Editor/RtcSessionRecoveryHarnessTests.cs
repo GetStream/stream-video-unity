@@ -203,6 +203,11 @@ namespace StreamVideo.Tests.Editor
             => When_mutation_disables_join_timeout_expect_stalled_join_does_not_time_out_at_5_seconds_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
+        [UnityTest]
+        public IEnumerator When_joining_second_call_after_leaving_first_call_and_first_attempt_fails_expect_retries_and_joins()
+            => When_joining_second_call_after_leaving_first_call_and_first_attempt_fails_expect_retries_and_joins_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
         private async Task When_r01_sfu_ws_closes_unexpectedly_with_healthy_pcs_expect_fast_reconnect_keeps_session_and_pcs_Async()
         {
             await _harness.ConnectAndJoinAsync();
@@ -867,6 +872,29 @@ namespace StreamVideo.Tests.Editor
                 "Mutation check: without the join timeout, the stalled join remains incomplete after 12s.");
 
             await _harness.Session.StopAsync("Cleanup stalled mutation test");
+        }
+
+        private async Task When_joining_second_call_after_leaving_first_call_and_first_attempt_fails_expect_retries_and_joins_Async()
+        {
+            var firstCall = await _harness.ConnectAndJoinAsync("call-first");
+            Assert.That(_harness.Sfu.CurrentSocket.IsConnected, Is.True,
+                "SFU WebSocket must remain connected after JoinCallAsync completes.");
+
+            await firstCall.LeaveAsync();
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Left));
+
+            _harness.Sfu.FailNextSocketConnects(1);
+            var secondCall = await _harness.Client.JoinCallAsync(
+                StreamCallType.Default,
+                "call-second",
+                create: true,
+                ring: false,
+                notify: false);
+
+            Assert.That(secondCall.Id, Is.EqualTo("call-second"));
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined));
+            Assert.That(_harness.Sfu.CurrentSocket.IsConnected, Is.True,
+                "SFU WebSocket must remain connected on the second call after retry succeeds.");
         }
 
         private float _savedTimeScale;

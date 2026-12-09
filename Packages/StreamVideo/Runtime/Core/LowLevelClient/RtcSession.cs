@@ -477,6 +477,7 @@ namespace StreamVideo.Core.LowLevelClient
             // in migrating_from so the coordinator assigns a different one.
             var joinFailsPerSfu = new Dictionary<string, int>();
             var seenSfuIds = new List<string>();
+            _stopRequestedDuringJoin = false;
 
             for (var attempt = 0; attempt < CallJoinMaxRetries; attempt++)
             {
@@ -491,8 +492,8 @@ namespace StreamVideo.Core.LowLevelClient
                 {
                     _logs.Warning($"Failed to join call `{joinCallData.Id}`, attempt: {attempt}");
 
-                    if (CallState == CallingState.Leaving ||
-                        CallState == CallingState.Left ||
+                    if (_stopRequestedDuringJoin ||
+                        CallState == CallingState.Leaving ||
                         cancellationToken.IsCancellationRequested)
                     {
                         throw;
@@ -633,6 +634,7 @@ namespace StreamVideo.Core.LowLevelClient
 
             }
             var prevCallState = CallState;
+            _stopRequestedDuringJoin = false;
 
             StoreJoinCallData(joinCallData);
 
@@ -686,7 +688,9 @@ namespace StreamVideo.Core.LowLevelClient
                         _logs.WarningIfDebug($"{nameof(DoJoin)} - Execute join call API request.");
                         call = await ExecuteJoinRequest(joinCallData, joinCallToken);
                         joinCallToken.ThrowIfCancellationRequested();
-                        if (CallState == CallingState.Leaving || CallState == CallingState.Left)
+                        if (_stopRequestedDuringJoin ||
+                            CallState == CallingState.Leaving ||
+                            CallState == CallingState.Left)
                         {
                             throw new OperationCanceledException(joinCallToken);
                         }
@@ -696,9 +700,10 @@ namespace StreamVideo.Core.LowLevelClient
                     catch (Exception e)
                     {
                         _logs.ExceptionIfDebug(e);
-                        if (CallState != CallingState.Offline &&
-                            CallState != CallingState.Leaving &&
-                            CallState != CallingState.Left)
+                        var stoppedBeforeCredentials = _stopRequestedDuringJoin ||
+                                                       CallState == CallingState.Leaving ||
+                                                       CallState == CallingState.Left;
+                        if (!stoppedBeforeCredentials && CallState != CallingState.Offline)
                         {
                             CallState = prevCallState;
                         }
@@ -727,7 +732,7 @@ namespace StreamVideo.Core.LowLevelClient
                 _httpClient = _httpClientFactory(ActiveCall);
 
                 var isWsHealthy = previousSfuWebSocket?.IsHealthy ?? false;
-                var startNewSfuWsSession = isRejoin || isMigration || isFast || !isWsHealthy;
+                var startNewSfuWsSession = isRejoin || isMigration || !isWsHealthy;
 
                 // Following JS: Publisher/Subscriber are only recreated for REJOIN/MIGRATE.
                 // For FAST reconnect (even with unhealthy WS), we keep existing pub/sub.
@@ -925,24 +930,27 @@ namespace StreamVideo.Core.LowLevelClient
                 _logs.Error($"{nameof(DoJoin)} failed with exception: {e.Message}");
                 _logs.Exception(e);
 
-                if (CallState != CallingState.Offline &&
-                    CallState != CallingState.Leaving &&
-                    CallState != CallingState.Left)
+                var stoppedDuringJoin = _stopRequestedDuringJoin ||
+                                        CallState == CallingState.Leaving ||
+                                        CallState == CallingState.Left;
+
+                if (!stoppedDuringJoin && CallState != CallingState.Offline)
                 {
                     CallState = prevCallState;
                 }
                 
                 try
                 {
-                    if (_reconnectGuard.IsReconnecting &&
-                        CallState != CallingState.Leaving &&
-                        CallState != CallingState.Left)
+                    if (!stoppedDuringJoin)
                     {
-                        await ClearFailedReconnectAttemptAsync(previousSfuWebSocket);
-                    }
-                    else if (CallState != CallingState.Leaving && CallState != CallingState.Left)
-                    {
-                        await ClearSessionAsync();
+                        if (_reconnectGuard.IsReconnecting)
+                        {
+                            await ClearFailedReconnectAttemptAsync(previousSfuWebSocket);
+                        }
+                        else
+                        {
+                            await ClearSessionAsync();
+                        }
                     }
                 }
                 catch (Exception cleanupEx)
@@ -972,22 +980,31 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var connectTask = _sfuWebSocket.ConnectAsync(joinRequest, timeoutCts.Token);
             if (connectTask.IsCompleted)
             {
-                timeoutCts.Cancel();
+                delayCts.Cancel();
                 return await connectTask;
             }
 
-            var timeoutTask = DelayAsync(TimeSpan.FromSeconds(SfuJoinTimeoutSeconds), timeoutCts.Token);
+            var timeoutTask = DelayAsync(TimeSpan.FromSeconds(SfuJoinTimeoutSeconds), delayCts.Token);
             var completedTask = await Task.WhenAny(connectTask, timeoutTask);
             if (completedTask == connectTask)
             {
-                timeoutCts.Cancel();
+                delayCts.Cancel();
                 return await connectTask;
             }
 
             timeoutCts.Cancel();
+            try
+            {
+                await connectTask;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
             cancellationToken.ThrowIfCancellationRequested();
             throw new TimeoutException($"SFU join timed out after {SfuJoinTimeoutSeconds:0.##}s.");
         }
@@ -1076,6 +1093,8 @@ namespace StreamVideo.Core.LowLevelClient
 #endif
 #endif
             }
+
+            _stopRequestedDuringJoin = true;
 
             if (CallState == CallingState.Leaving || CallState == CallingState.Left)
             {
@@ -1513,20 +1532,22 @@ namespace StreamVideo.Core.LowLevelClient
 
         private Credentials _lastJoinCallCredentials;
         private string _lastJoinedSessionId;
+        private bool _stopRequestedDuringJoin;
         private DateTime _lastTimeOffline;
         private int _mainThreadId;
 
         private async Task ClearFailedReconnectAttemptAsync(ISfuWebSocket previousSfuWebSocket)
         {
-            if (_sfuWebSocket != null)
+            var currentSfuWebSocket = _sfuWebSocket;
+            if (currentSfuWebSocket != null)
             {
-                UnsubscribeFromSfuEvents(_sfuWebSocket);
-                await _sfuWebSocket.DisconnectAsync(WebSocketCloseStatus.NormalClosure, "Clearing failed reconnect attempt");
-                _sfuWebSocket.Dispose();
+                UnsubscribeFromSfuEvents(currentSfuWebSocket);
+                await currentSfuWebSocket.DisconnectAsync(WebSocketCloseStatus.NormalClosure, "Clearing failed reconnect attempt");
+                currentSfuWebSocket.Dispose();
                 _sfuWebSocket = null;
             }
 
-            if (previousSfuWebSocket != null && previousSfuWebSocket != _sfuWebSocket)
+            if (previousSfuWebSocket != null && !ReferenceEquals(previousSfuWebSocket, currentSfuWebSocket))
             {
                 await ClosePreviousSfuWebSocketAsync(previousSfuWebSocket, "Closing previous WS after failed reconnect attempt");
             }
@@ -1610,6 +1631,11 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
+            if (CallState == CallingState.Leaving || CallState == CallingState.Left)
+            {
+                return;
+            }
+
             var timeSinceLastRequest = _timeService.Time - _lastTrackSubscriptionRequestTime;
             if (timeSinceLastRequest < TrackSubscriptionDebounceTime)
             {
@@ -1662,7 +1688,7 @@ namespace StreamVideo.Core.LowLevelClient
 
                 var response = await SendUpdateSubscriptionsAsync(request, cancellationToken);
 
-                if (ActiveCall == null)
+                if (ActiveCall == null || CallState == CallingState.Leaving || CallState == CallingState.Left)
                 {
                     //Ignore if call ended during this request
                     return;
@@ -2174,6 +2200,13 @@ namespace StreamVideo.Core.LowLevelClient
             try
             {
                 _logs.WarningIfDebug($"Reconnect triggered by {nameof(OnReconnectionNeeded)}");
+                if (strategy == WebsocketReconnectStrategy.Fast && _sfuWebSocket != null)
+                {
+                    await _sfuWebSocket.DisconnectAsync(
+                        WebSocketCloseStatus.NormalClosure,
+                        "Closing WS after signal lost");
+                }
+
                 await Reconnect(strategy, reason);
             }
             catch (Exception e)

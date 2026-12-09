@@ -831,6 +831,13 @@ namespace StreamVideo.Core.LowLevelClient
                     _logs.WarningIfDebug($"{nameof(DoJoin)} - Reuse SFU Session");
                 }
 
+                // OnSfuWebSocketDisconnected ignores a disconnect while Joining, and nothing monitors a
+                // disconnected socket, so a join that lost signaling must fail here to be retried.
+                if (!_sfuWebSocket.IsHealthy)
+                {
+                    throw new Exception("SFU WebSocket disconnected before the join completed");
+                }
+
                 if (!isMigration)
                 {
                     // in MIGRATION, `JOINED` state is set in `this.reconnectMigrate()`

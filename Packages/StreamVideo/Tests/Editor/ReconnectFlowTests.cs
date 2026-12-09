@@ -38,6 +38,8 @@ namespace StreamVideo.Tests.Editor
             _sfuWebSocket.IsClosingClean.Returns(false);
             _sfuWebSocket.DisconnectAsync(Arg.Any<WebSocketCloseStatus>(), Arg.Any<string>())
                 .Returns(Task.CompletedTask);
+            _sfuWebSocket.DisconnectWithoutLeaveAsync(Arg.Any<WebSocketCloseStatus>(), Arg.Any<string>())
+                .Returns(Task.CompletedTask);
 
             var factory = Substitute.For<ISfuWebSocketFactory>();
             factory.Create().Returns(_sfuWebSocket);

@@ -208,6 +208,24 @@ namespace StreamVideo.Tests.Editor
             => When_joining_second_call_after_leaving_first_call_and_first_attempt_fails_expect_retries_and_joins_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
+        // R-20b: Leave during the delay between join attempts -> no further attempt and stays Left
+        [UnityTest]
+        public IEnumerator When_leave_called_during_join_retry_delay_expect_no_further_join_attempt_and_state_left()
+            => When_leave_called_during_join_retry_delay_expect_no_further_join_attempt_and_state_left_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        // R-08b: FAST recovery after ParticipantSignalLost must keep the SFU session
+        [UnityTest]
+        public IEnumerator When_fast_reconnect_after_participant_signal_lost_expect_no_leave_request_for_resumed_session()
+            => When_fast_reconnect_after_participant_signal_lost_expect_no_leave_request_for_resumed_session_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        // R-03b: FAST recovery after an SFU error must keep the SFU session
+        [UnityTest]
+        public IEnumerator When_fast_reconnect_after_sfu_error_expect_no_leave_request_for_resumed_session()
+            => When_fast_reconnect_after_sfu_error_expect_no_leave_request_for_resumed_session_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
         private async Task When_r01_sfu_ws_closes_unexpectedly_with_healthy_pcs_expect_fast_reconnect_keeps_session_and_pcs_Async()
         {
             await _harness.ConnectAndJoinAsync();
@@ -477,6 +495,8 @@ namespace StreamVideo.Tests.Editor
                 "R-11: FAST reconnect after short offline outage must keep SessionId.");
             Assert.That(_harness.PeerConnections.CurrentPublisher, Is.SameAs(initialPublisher),
                 "R-11: FAST reconnect after short offline outage must keep PublisherPeerConnection.");
+            Assert.That(_harness.Sfu.LeaveRequests.Any(r => r.SessionId == initialSessionId), Is.False,
+                "R-11: FAST reconnect after going online must not send LeaveCallRequest for the resumed session.");
         }
 
         private async Task When_r12_long_outage_triggers_offline_attempt_then_network_returns_expect_rejoin_recovery_not_stuck_Async()
@@ -895,6 +915,95 @@ namespace StreamVideo.Tests.Editor
             Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined));
             Assert.That(_harness.Sfu.CurrentSocket.IsConnected, Is.True,
                 "SFU WebSocket must remain connected on the second call after retry succeeds.");
+        }
+
+        private async Task When_leave_called_during_join_retry_delay_expect_no_further_join_attempt_and_state_left_Async()
+        {
+            var credentials = new AuthCredentials(
+                "test-api-key",
+                "user-1",
+                StreamVideoClient.CreateDeveloperAuthToken("user-1"));
+            await _harness.Client.ConnectUserAsync(credentials);
+
+            // Hold the retry delay so the leave lands between the failed attempt and the next one
+            _harness.Clock.AutoAdvanceShortDelays = false;
+            _harness.Coordinator.FailNextJoinRequests(1, code: 500, unrecoverable: false, message: "Temporary outage");
+
+            var joinTask = _harness.Client.JoinCallAsync(StreamCallType.Default, "call-retry-gap", create: true,
+                ring: false, notify: false);
+            await _harness.SettleAsync(4);
+
+            Assert.That(_harness.Coordinator.JoinRequests.Count, Is.EqualTo(1),
+                "R-20b: The first coordinator join must have failed before the leave.");
+            Assert.That(_harness.Clock.RequestedDelays, Does.Contain(TimeSpan.FromMilliseconds(500)),
+                "R-20b: Join must be waiting in the retry delay when the leave is requested.");
+            Assert.That(joinTask.IsCompleted, Is.False,
+                "R-20b: Join must still be pending during the retry delay.");
+
+            await _harness.Session.StopAsync("User left during join retry delay");
+            await _harness.AdvanceSecondsAsync(1);
+
+            try
+            {
+                await joinTask;
+                Assert.Fail("R-20b: Leaving during the join retry delay must cancel the join task.");
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
+            Assert.That(_harness.Coordinator.JoinRequests.Count, Is.EqualTo(1),
+                "R-20b: No further coordinator join may be sent after the leave.");
+            Assert.That(_harness.Sfu.JoinRequests.Count, Is.EqualTo(0),
+                "R-20b: No SFU join may be sent after the leave.");
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Left),
+                "R-20b: Leave during the join retry delay must end in Left and never resurrect the session.");
+            Assert.That(_harness.Session.ActiveCall, Is.Null,
+                "R-20b: Leave during the join retry delay must leave ActiveCall null.");
+        }
+
+        private async Task When_fast_reconnect_after_participant_signal_lost_expect_no_leave_request_for_resumed_session_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var initialSessionId = _harness.Session.SessionId.ToString();
+            var subscriber = _harness.PeerConnections.CurrentSubscriber;
+
+            _harness.Sfu.NextIceRestartErrorCode = ErrorCode.ParticipantSignalLost;
+            subscriber.SimulateIceState(RTCIceConnectionState.Disconnected);
+            await _harness.SettleAsync(24);
+
+            Assert.That(_harness.Sfu.JoinRequests.Count, Is.EqualTo(2),
+                "R-08b: ParticipantSignalLost must trigger exactly one FAST reconnect.");
+            Assert.That(_harness.Sfu.JoinRequests.Last().ReconnectDetails.Strategy,
+                Is.EqualTo(WebsocketReconnectStrategy.Fast),
+                "R-08b: ParticipantSignalLost must recover with Strategy = Fast.");
+            Assert.That(_harness.Sfu.LeaveRequests.Any(r => r.SessionId == initialSessionId), Is.False,
+                "R-08b: FAST recovery must not send LeaveCallRequest for the session it resumes.");
+            Assert.That(_harness.Session.SessionId.ToString(), Is.EqualTo(initialSessionId),
+                "R-08b: FAST recovery must keep SessionId.");
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
+                "R-08b: FAST recovery must return to Joined.");
+        }
+
+        private async Task When_fast_reconnect_after_sfu_error_expect_no_leave_request_for_resumed_session_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var initialSessionId = _harness.Session.SessionId.ToString();
+
+            _harness.Sfu.SendError(ErrorCode.ParticipantSignalLost, WebsocketReconnectStrategy.Fast);
+            await _harness.SettleAsync(24);
+
+            Assert.That(_harness.Sfu.JoinRequests.Count, Is.EqualTo(2),
+                "R-03b: SFU error with Fast strategy must trigger exactly one FAST reconnect.");
+            Assert.That(_harness.Sfu.JoinRequests.Last().ReconnectDetails.Strategy,
+                Is.EqualTo(WebsocketReconnectStrategy.Fast),
+                "R-03b: SFU error with Fast strategy must recover with Strategy = Fast.");
+            Assert.That(_harness.Sfu.LeaveRequests.Any(r => r.SessionId == initialSessionId), Is.False,
+                "R-03b: Closing the replaced socket after FAST must not send LeaveCallRequest for the resumed session.");
+            Assert.That(_harness.Session.SessionId.ToString(), Is.EqualTo(initialSessionId),
+                "R-03b: FAST recovery must keep SessionId.");
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
+                "R-03b: FAST recovery must return to Joined.");
         }
 
         private float _savedTimeScale;

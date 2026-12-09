@@ -518,6 +518,11 @@ namespace StreamVideo.Core.LowLevelClient
 
                     //StreamTODO: randomize a bit
                     await JoinRetryDelay(cancellationToken);
+
+                    if (_stopRequestedDuringJoin || CallState == CallingState.Leaving)
+                    {
+                        throw new OperationCanceledException("Call was left while waiting to retry the join.");
+                    }
                 }
             }
         }
@@ -633,8 +638,14 @@ namespace StreamVideo.Core.LowLevelClient
                 throw new NotSupportedException("Already joining");
 
             }
+
+            // Only Join clears this flag. A leave requested before this attempt must stay final.
+            if (_stopRequestedDuringJoin || CallState == CallingState.Leaving)
+            {
+                throw new OperationCanceledException("Call was left before the join attempt started.");
+            }
+
             var prevCallState = CallState;
-            _stopRequestedDuringJoin = false;
 
             StoreJoinCallData(joinCallData);
 
@@ -660,13 +671,12 @@ namespace StreamVideo.Core.LowLevelClient
             var joinCallToken = _joinCallCts.Token;
             _pendingIceTrickleRequests.Clear();
             var previousSfuWebSocket = _sfuWebSocket;
+            var isMigration = _reconnectStrategy == WebsocketReconnectStrategy.Migrate;
+            var isRejoin = _reconnectStrategy == WebsocketReconnectStrategy.Rejoin;
+            var isFast = _reconnectStrategy == WebsocketReconnectStrategy.Fast;
 
             try
             {
-                var isMigration = _reconnectStrategy == WebsocketReconnectStrategy.Migrate;
-                var isRejoin = _reconnectStrategy == WebsocketReconnectStrategy.Rejoin;
-                var isFast = _reconnectStrategy == WebsocketReconnectStrategy.Fast;
-
                 if (isMigration)
                 {
                     joinCallData = WithMigrationSource(joinCallData, CurrentSfuEdgeName);
@@ -901,7 +911,8 @@ namespace StreamVideo.Core.LowLevelClient
                         : "Closing unhealthy WS after reconnect";
 
                     _logs.WarningIfDebug($"{nameof(DoJoin)} - Close previous SFU WS - " + closeReason);
-                    ClosePreviousSfuWebSocketAsync(previousSfuWebSocket, closeReason).LogIfFailed();
+                    ClosePreviousSfuWebSocketAsync(previousSfuWebSocket, closeReason, sendLeaveCallRequest: !isFast)
+                        .LogIfFailed();
                 }
 
                 //StreamTODO: JS client deletes here ring and notify data because these are one-time actions
@@ -945,7 +956,7 @@ namespace StreamVideo.Core.LowLevelClient
                     {
                         if (_reconnectGuard.IsReconnecting)
                         {
-                            await ClearFailedReconnectAttemptAsync(previousSfuWebSocket);
+                            await ClearFailedReconnectAttemptAsync(previousSfuWebSocket, sendLeaveCallRequest: !isFast);
                         }
                         else
                         {
@@ -999,7 +1010,12 @@ namespace StreamVideo.Core.LowLevelClient
             timeoutCts.Cancel();
             try
             {
-                await connectTask;
+                // The join can complete after the timer fires but before this method resumes.
+                var joinResponse = await connectTask;
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    return joinResponse;
+                }
             }
             catch (OperationCanceledException)
             {
@@ -1536,20 +1552,30 @@ namespace StreamVideo.Core.LowLevelClient
         private DateTime _lastTimeOffline;
         private int _mainThreadId;
 
-        private async Task ClearFailedReconnectAttemptAsync(ISfuWebSocket previousSfuWebSocket)
+        private async Task ClearFailedReconnectAttemptAsync(ISfuWebSocket previousSfuWebSocket, bool sendLeaveCallRequest)
         {
             var currentSfuWebSocket = _sfuWebSocket;
             if (currentSfuWebSocket != null)
             {
                 UnsubscribeFromSfuEvents(currentSfuWebSocket);
-                await currentSfuWebSocket.DisconnectAsync(WebSocketCloseStatus.NormalClosure, "Clearing failed reconnect attempt");
+                const string reason = "Clearing failed reconnect attempt";
+                if (sendLeaveCallRequest)
+                {
+                    await currentSfuWebSocket.DisconnectAsync(WebSocketCloseStatus.NormalClosure, reason);
+                }
+                else
+                {
+                    await currentSfuWebSocket.DisconnectWithoutLeaveAsync(WebSocketCloseStatus.NormalClosure, reason);
+                }
+
                 currentSfuWebSocket.Dispose();
                 _sfuWebSocket = null;
             }
 
             if (previousSfuWebSocket != null && !ReferenceEquals(previousSfuWebSocket, currentSfuWebSocket))
             {
-                await ClosePreviousSfuWebSocketAsync(previousSfuWebSocket, "Closing previous WS after failed reconnect attempt");
+                await ClosePreviousSfuWebSocketAsync(previousSfuWebSocket,
+                    "Closing previous WS after failed reconnect attempt", sendLeaveCallRequest);
             }
         }
 
@@ -2202,7 +2228,7 @@ namespace StreamVideo.Core.LowLevelClient
                 _logs.WarningIfDebug($"Reconnect triggered by {nameof(OnReconnectionNeeded)}");
                 if (strategy == WebsocketReconnectStrategy.Fast && _sfuWebSocket != null)
                 {
-                    await _sfuWebSocket.DisconnectAsync(
+                    await _sfuWebSocket.DisconnectWithoutLeaveAsync(
                         WebSocketCloseStatus.NormalClosure,
                         "Closing WS after signal lost");
                 }
@@ -3115,7 +3141,8 @@ namespace StreamVideo.Core.LowLevelClient
             }
         }
 
-        private async Task ClosePreviousSfuWebSocketAsync(ISfuWebSocket previousSfuWebSocket, string reason)
+        private async Task ClosePreviousSfuWebSocketAsync(ISfuWebSocket previousSfuWebSocket, string reason,
+            bool sendLeaveCallRequest)
         {
             if (previousSfuWebSocket == null)
             {
@@ -3128,7 +3155,14 @@ namespace StreamVideo.Core.LowLevelClient
                 _logs.Info($"[RtcSession] Closing previous SfuWebSocket: reason={reason}");
 #endif
                 UnsubscribeFromSfuEvents(previousSfuWebSocket);
-                await previousSfuWebSocket.DisconnectAsync(WebSocketCloseStatus.NormalClosure, reason);
+                if (sendLeaveCallRequest)
+                {
+                    await previousSfuWebSocket.DisconnectAsync(WebSocketCloseStatus.NormalClosure, reason);
+                }
+                else
+                {
+                    await previousSfuWebSocket.DisconnectWithoutLeaveAsync(WebSocketCloseStatus.NormalClosure, reason);
+                }
 #if STREAM_DEBUG_ENABLED
                 _logs.Info($"[RtcSession] CLOSED previous SfuWebSocket: reason={reason}");
 #endif
@@ -3244,22 +3278,30 @@ namespace StreamVideo.Core.LowLevelClient
                         return;
                     }
 
+                    var strategy = IsOfflineTimeWithinFastReconnectDeadline()
+                        ? WebsocketReconnectStrategy.Fast
+                        : WebsocketReconnectStrategy.Rejoin;
+
                     // Close the previous SFU WS client to force a clean WS join
                     // JS always re-creates the SFU WS when getting back online
                     if (_sfuWebSocket != null)
                     {
-                        await _sfuWebSocket.DisconnectAsync(WebSocketCloseStatus.NormalClosure,
-                            "Closing WS to reconnect after going online");
+                        const string closeReason = "Closing WS to reconnect after going online";
+                        if (ActiveCall != null && strategy == WebsocketReconnectStrategy.Fast)
+                        {
+                            await _sfuWebSocket.DisconnectWithoutLeaveAsync(WebSocketCloseStatus.NormalClosure,
+                                closeReason);
+                        }
+                        else
+                        {
+                            await _sfuWebSocket.DisconnectAsync(WebSocketCloseStatus.NormalClosure, closeReason);
+                        }
                     }
 
                     if (ActiveCall == null)
                     {
                         return;
                     }
-
-                    var strategy = IsOfflineTimeWithinFastReconnectDeadline()
-                        ? WebsocketReconnectStrategy.Fast
-                        : WebsocketReconnectStrategy.Rejoin;
 
                     _logs.WarningIfDebug($"Reconnect triggered by {nameof(OnNetworkAvailabilityChanged)}. Strategy: {strategy}");
                     await Reconnect(strategy, "Going online");

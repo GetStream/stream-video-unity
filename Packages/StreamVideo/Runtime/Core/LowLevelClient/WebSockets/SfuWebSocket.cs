@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Net.WebSockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
@@ -86,6 +87,19 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         }
 
         public void DebugMarkAsOld() => LogsPrefix = "[Old SFU WS]";
+
+        public async Task DisconnectWithoutLeaveAsync(WebSocketCloseStatus closeStatus, string closeMessage)
+        {
+            _skipLeaveCallRequest = true;
+            try
+            {
+                await DisconnectAsync(closeStatus, closeMessage);
+            }
+            finally
+            {
+                _skipLeaveCallRequest = false;
+            }
+        }
 
         public void SendLeaveCallRequest(string reason = "")
         {
@@ -358,6 +372,12 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             JoinReceived = false;
             
             WebsocketClient.ClearSendQueue();
+
+            if (_skipLeaveCallRequest)
+            {
+                await base.OnDisconnectingAsync(closeMessage);
+                return;
+            }
             
             using (new TimeLogScope("Sending leave call request", Logs.Info))
             {
@@ -399,6 +419,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         private string _sfuUrl;
         private string _sfuToken;
         private Tracer _tracer;
+        private bool _skipLeaveCallRequest;
 
         private TaskCompletionSource<JoinResponse> _joinEventReceivedCompletionSource;
 

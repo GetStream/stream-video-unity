@@ -504,6 +504,13 @@ namespace StreamVideo.Core
         {
             try
             {
+                if (call == null || ActiveCall == null || call.Cid != ActiveCall.Cid)
+                {
+                    _logs.Warning(
+                        $"{nameof(LeaveCallAsync)}: Ignoring leave request for call `{call?.Cid}` because active call is `{ActiveCall?.Cid}`.");
+                    return;
+                }
+
                 var callState = InternalLowLevelClient.RtcSession.CallState;
                 if (callState == CallingState.Leaving || callState == CallingState.Left)
                 {
@@ -655,11 +662,18 @@ namespace StreamVideo.Core
 
         private void OnInternalCallEndedEvent(CallEndedEventInternalDTO eventData)
         {
-            var call = _cache.TryCreateOrUpdate(eventData.Call);
+            var call = _cache.TryCreateOrUpdate(eventData?.Call);
             if (call == null)
             {
                 _logs.Error($"Received call ended event for a call that doesn't exist. {nameof(eventData.Call.Cid)}:" +
                             eventData?.Call?.Cid);
+                return;
+            }
+
+            if (ActiveCall == null || call.Cid != ActiveCall.Cid)
+            {
+                _logs.Warning(
+                    $"Ignoring call.ended event for `{call.Cid}` because active call is `{ActiveCall?.Cid}`.");
                 return;
             }
 

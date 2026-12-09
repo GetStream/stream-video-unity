@@ -162,19 +162,27 @@ namespace StreamVideo.Libs.Websockets
 
         public void Update()
         {
-            var disconnect = false;
-            while (_threadWebsocketExceptionsLog.TryDequeue(out var webSocketException))
+            var serverCloseGeneration = Volatile.Read(ref _serverCloseGeneration);
+            if (serverCloseGeneration == Volatile.Read(ref _socketGeneration))
             {
-                LogExceptionIfDebugMode(webSocketException);
-
-                disconnect = true;
+                TryReportServerClose(serverCloseGeneration);
             }
-
-            if (disconnect)
+            else
             {
-                DisconnectAsync(WebSocketCloseStatus.ProtocolError, "WebSocket thrown an exception")
-                    .ContinueWith(_ => LogExceptionIfDebugMode(_.Exception), TaskContinuationOptions.OnlyOnFaulted);
-                return;
+                var disconnect = false;
+                while (_threadWebsocketExceptionsLog.TryDequeue(out var webSocketException))
+                {
+                    LogExceptionIfDebugMode(webSocketException);
+
+                    disconnect = true;
+                }
+
+                if (disconnect)
+                {
+                    DisconnectAsync(WebSocketCloseStatus.ProtocolError, "WebSocket thrown an exception")
+                        .ContinueWith(_ => LogExceptionIfDebugMode(_.Exception), TaskContinuationOptions.OnlyOnFaulted);
+                    return;
+                }
             }
 
             while (_threadExceptionsLog.TryDequeue(out var exception))
@@ -208,6 +216,7 @@ namespace StreamVideo.Libs.Websockets
 
         private void ClearQueues()
         {
+            Volatile.Write(ref _serverCloseGeneration, NoServerClose);
             _receiveQueue.Clear();
             SignalReceiveQueueSpaceAvailable();
             _threadWebsocketExceptionsLog.Clear();
@@ -234,6 +243,7 @@ namespace StreamVideo.Libs.Websockets
         }
 
         internal const int DefaultMaxReceiveQueueSize = 1024;
+        private const int NoServerClose = -1;
         private const int ReceiveBufferSize = 4 * 1024;
         private const int UpdatesPerSecond = 20;
         private const int UpdatePeriod = 1000 / UpdatesPerSecond;
@@ -269,6 +279,7 @@ namespace StreamVideo.Libs.Websockets
         private WebSocket _internalClient;
         private CancellationTokenSource _connectionCts;
         private int _socketGeneration;
+        private int _serverCloseGeneration = NoServerClose;
 
         private static async Task<WebSocket> ConnectDefaultSocketAsync(
             Uri serverUri,
@@ -401,7 +412,7 @@ namespace StreamVideo.Libs.Websockets
                     _receiveQueue.Enqueue(message);
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 return;
             }
@@ -422,21 +433,30 @@ namespace StreamVideo.Libs.Websockets
             }
             catch (Exception e)
             {
-                if (!cancellationToken.IsCancellationRequested &&
-                    generation == Volatile.Read(ref _socketGeneration))
+                if (!cancellationToken.IsCancellationRequested)
                 {
-                    _threadExceptionsLog.Enqueue(e);
+                    EnqueueWebsocketException(new WebSocketException("WebSocket receive failed: " + e.Message, e),
+                        generation);
                 }
 
                 return;
             }
 
-            if (closeReceived &&
-                !cancellationToken.IsCancellationRequested &&
-                generation == Volatile.Read(ref _socketGeneration))
+            if (cancellationToken.IsCancellationRequested ||
+                generation != Volatile.Read(ref _socketGeneration))
+            {
+                return;
+            }
+
+            if (closeReceived)
             {
                 OnReceivedCloseMessage(generation);
+                return;
             }
+
+            // Nothing restarts this loop, so a socket that stopped receiving must be disconnected.
+            EnqueueWebsocketException(
+                new WebSocketException($"WebSocket stopped receiving in `{client.State}` state"), generation);
         }
 
         private async Task DisposeResourcesAsync(WebSocketCloseStatus closeStatus, string closeMessage)
@@ -528,10 +548,10 @@ namespace StreamVideo.Libs.Websockets
 
         // Called from a background thread when the server initiates a WebSocket close.
         private void OnReceivedCloseMessage(int generation)
-            => DisconnectOnServerCloseAsync(generation)
+            => CloseOnServerCloseAsync(generation)
                 .ContinueWith(_ => LogThreadExceptionIfDebugMode(_.Exception), TaskContinuationOptions.OnlyOnFaulted);
 
-        private async Task DisconnectOnServerCloseAsync(int generation)
+        private async Task CloseOnServerCloseAsync(int generation)
         {
             LogInfoIfDebugMode($"[{_debugTag}] Server closed the connection");
             if (Volatile.Read(ref _socketGeneration) != generation)
@@ -546,7 +566,26 @@ namespace StreamVideo.Libs.Websockets
                 return;
             }
 
+            Volatile.Write(ref _serverCloseGeneration, generation);
+        }
+
+        // Messages received before the server close must be dequeued before Disconnected is raised,
+        // so the owner processes them while it still treats the connection as open.
+        private void TryReportServerClose(int generation)
+        {
+            // The socket is already closed, so later send or receive failures must not clear the queue.
             _threadWebsocketExceptionsLog.Clear();
+
+            if (!_receiveQueue.IsEmpty)
+            {
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref _serverCloseGeneration, NoServerClose, generation) != generation)
+            {
+                return;
+            }
+
             ClearSendQueue();
 
             Disconnected?.Invoke();

@@ -9,11 +9,24 @@ using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Google.Protobuf;
 using NSubstitute;
 using NUnit.Framework;
+using StreamVideo.Core;
+using StreamVideo.Core.Auth;
+using StreamVideo.Core.InternalDTO.Events;
+using StreamVideo.Core.InternalDTO.Responses;
+using StreamVideo.Core.LowLevelClient;
+using StreamVideo.Core.LowLevelClient.WebSockets;
+using StreamVideo.Core.Models;
+using StreamVideo.Core.Web;
+using StreamVideo.Libs.AppInfo;
 using StreamVideo.Libs.Logs;
+using StreamVideo.Libs.Serialization;
+using StreamVideo.Libs.Time;
 using StreamVideo.Libs.Websockets;
 using StreamVideo.Tests.Shared;
+using StreamVideo.v1.Sfu.Events;
 using UnityEngine.TestTools;
 
 namespace StreamVideo.Tests.Editor
@@ -125,8 +138,23 @@ namespace StreamVideo.Tests.Editor
                 .RunAsIEnumerator();
 
         [UnityTest]
-        public IEnumerator When_server_sends_close_after_message_burst_expect_queued_messages_preserved_and_disconnected_fired()
-            => When_server_sends_close_after_message_burst_expect_queued_messages_preserved_and_disconnected_fired_Async()
+        public IEnumerator When_server_sends_close_after_message_burst_expect_disconnected_only_after_queued_messages_dequeued()
+            => When_server_sends_close_after_message_burst_expect_disconnected_only_after_queued_messages_dequeued_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_receive_fails_with_non_websocket_exception_expect_disconnect_on_update()
+            => When_receive_fails_with_non_websocket_exception_expect_disconnect_on_update_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_sfu_server_closes_right_after_join_response_expect_join_completes_before_disconnect()
+            => When_sfu_server_closes_right_after_join_response_expect_join_completes_before_disconnect_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_coordinator_server_closes_right_after_connection_ok_expect_connect_completes_before_disconnect()
+            => When_coordinator_server_closes_right_after_connection_ok_expect_connect_completes_before_disconnect_Async()
                 .RunAsIEnumerator();
 
         private static async Task When_500_message_burst_arrives_expect_all_messages_drained_within_one_second_Async()
@@ -258,7 +286,7 @@ namespace StreamVideo.Tests.Editor
             await client.DisconnectAsync(WebSocketCloseStatus.NormalClosure, "test complete");
         }
 
-        private static async Task When_server_sends_close_after_message_burst_expect_queued_messages_preserved_and_disconnected_fired_Async()
+        private static async Task When_server_sends_close_after_message_burst_expect_disconnected_only_after_queued_messages_dequeued_Async()
         {
             const int messageCount = 25;
             using var fakeSocket = new FakeWebSocket();
@@ -276,12 +304,12 @@ namespace StreamVideo.Tests.Editor
             client.Disconnected += () => disconnected = true;
 
             await client.ConnectAsync(new Uri("ws://localhost:3031/ws"), CancellationToken.None);
+            await WaitForServerCloseAsync(client);
 
-            await TestUtils.WaitUntilAsync(
-                () => disconnected,
-                "Server-initiated Close frame must trigger Disconnected event.",
-                timeoutMs: 1000);
+            client.Update();
 
+            Assert.That(disconnected, Is.False,
+                "Disconnected must not be raised while messages received before the server Close frame are still queued.");
             Assert.That(client.ReceiveQueueCount, Is.EqualTo(messageCount),
                 "Messages received prior to a server-initiated Close frame must remain in ReceiveQueue until dequeued.");
 
@@ -293,7 +321,188 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(drained.Count, Is.EqualTo(messageCount),
                 "All messages received before the server Close frame must be retrievable via TryDequeueMessage.");
+
+            client.Update();
+
+            Assert.That(disconnected, Is.True,
+                "Disconnected must be raised on the first Update after the pre-close messages are dequeued.");
         }
+
+        private static async Task When_receive_fails_with_non_websocket_exception_expect_disconnect_on_update_Async()
+        {
+            using var fakeSocket = new FakeWebSocket();
+            fakeSocket.EnqueueTextMessage("before-failure");
+            fakeSocket.EnqueueReceiveFailure(new InvalidOperationException("Simulated receive failure"));
+
+            var disconnected = false;
+            using var client = new WebsocketClient(
+                Substitute.For<ILogs>(),
+                (_, _) => Task.FromResult<WebSocket>(fakeSocket));
+            client.Disconnected += () => disconnected = true;
+
+            await client.ConnectAsync(new Uri("ws://localhost:3031/ws"), CancellationToken.None);
+
+            await TestUtils.WaitUntilAsync(
+                () =>
+                {
+                    client.Update();
+                    return disconnected;
+                },
+                "A receive failure that is not a WebSocketException must disconnect the socket instead of silently stopping the reader.",
+                timeoutMs: 1000);
+        }
+
+        private static async Task When_sfu_server_closes_right_after_join_response_expect_join_completes_before_disconnect_Async()
+        {
+            using var fakeSocket = new FakeWebSocket();
+            fakeSocket.EnqueueBinaryMessage(new SfuEvent { JoinResponse = new JoinResponse() }.ToByteArray());
+            fakeSocket.EnqueueCloseFrame();
+
+            var client = new WebsocketClient(
+                Substitute.For<ILogs>(),
+                (_, _) => Task.FromResult<WebSocket>(fakeSocket));
+
+            var uris = Substitute.For<IRequestUriFactory>();
+            uris.CreateSfuConnectionUri(Arg.Any<string>()).Returns(new Uri("wss://sfu.example/ws"));
+
+            var application = Substitute.For<IApplicationInfo>();
+            application.OperatingSystemFamily.Returns("macOS");
+            application.OperatingSystem.Returns("14");
+            application.CpuArchitecture.Returns("arm64");
+            application.DeviceName.Returns("test");
+            application.DeviceModel.Returns("test");
+
+            var sfu = new SfuWebSocket(
+                client,
+                Substitute.For<IReconnectScheduler>(),
+                Substitute.For<IAuthProvider>(),
+                uris,
+                Substitute.For<ISerializer>(),
+                Substitute.For<ITimeService>(),
+                Substitute.For<ILogs>(),
+                application,
+                new Version(1, 0, 0));
+            sfu.InitNewSession("session-1", "https://sfu.example/twirp", "token", "subscriber-sdp", "publisher-sdp");
+
+            var states = new List<ConnectionState>();
+            sfu.ConnectionStateChanged += (_, current) => states.Add(current);
+
+            try
+            {
+                var connectTask = sfu.ConnectAsync(default, CancellationToken.None);
+                await WaitForServerCloseAsync(client);
+
+                sfu.Update();
+                await WaitForCompletionAsync(connectTask);
+
+                Assert.That(connectTask.Status, Is.EqualTo(TaskStatus.RanToCompletion),
+                    "A JoinResponse received before the server Close frame must complete the join, not cancel it.");
+                Assert.That(connectTask.Result, Is.Not.Null,
+                    "The completed join must return the JoinResponse.");
+                Assert.That(sfu.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                    "The JoinResponse must be processed while the socket close is still pending.");
+
+                sfu.Update();
+
+                Assert.That(sfu.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                    "The server close must be applied on the Update after the JoinResponse, not dropped.");
+                Assert.That(states, Is.EqualTo(new[]
+                    {
+                        ConnectionState.Connecting, ConnectionState.Connected, ConnectionState.Disconnected
+                    }),
+                    "The SFU socket must connect before it is disconnected, never disconnect and then report Connected.");
+            }
+            finally
+            {
+                sfu.Dispose();
+            }
+        }
+
+        private static async Task When_coordinator_server_closes_right_after_connection_ok_expect_connect_completes_before_disconnect_Async()
+        {
+            using var fakeSocket = new FakeWebSocket();
+            fakeSocket.EnqueueTextMessage("{\"type\":\"connection.ok\"}");
+            fakeSocket.EnqueueCloseFrame();
+
+            var client = new WebsocketClient(
+                Substitute.For<ILogs>(),
+                (_, _) => Task.FromResult<WebSocket>(fakeSocket));
+
+            var uris = Substitute.For<IRequestUriFactory>();
+            uris.CreateCoordinatorConnectionUri().Returns(new Uri("wss://coordinator.example/ws"));
+
+            var serializer = Substitute.For<ISerializer>();
+            serializer.Serialize(Arg.Any<object>()).Returns("{}");
+            serializer.TryPeekValue(Arg.Any<string>(), "error", out Arg.Any<APIError>())
+                .Returns(false);
+            serializer.TryPeekValue(Arg.Any<string>(), "type", out Arg.Any<string>())
+                .Returns(call =>
+                {
+                    call[2] = CoordinatorEventType.ConnectionOk;
+                    return true;
+                });
+            serializer.Deserialize<ConnectedEventInternalDTO>(Arg.Any<string>())
+                .Returns(_ => new ConnectedEventInternalDTO
+                {
+                    ConnectionId = "conn-1",
+                    Me = new OwnUserResponseInternalDTO { Id = "user-1" }
+                });
+
+            var coordinator = new CoordinatorWebSocket(
+                client,
+                Substitute.For<IReconnectScheduler>(),
+                Substitute.For<IAuthProvider>(),
+                uris,
+                serializer,
+                Substitute.For<ITimeService>(),
+                Substitute.For<ILogs>());
+
+            var states = new List<ConnectionState>();
+            coordinator.ConnectionStateChanged += (_, current) => states.Add(current);
+
+            try
+            {
+                var connectTask = coordinator.ConnectAsync(default, CancellationToken.None);
+                await WaitForServerCloseAsync(client);
+
+                coordinator.Update();
+                await WaitForCompletionAsync(connectTask);
+
+                Assert.That(connectTask.Status, Is.EqualTo(TaskStatus.RanToCompletion),
+                    "A connection.ok received before the server Close frame must complete the connect, not cancel it.");
+                Assert.That(coordinator.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                    "The connection.ok must be processed while the socket close is still pending.");
+                Assert.That(coordinator.ConnectionId, Is.EqualTo("conn-1"),
+                    "The connection.ok received before the server Close frame must be applied.");
+
+                coordinator.Update();
+
+                Assert.That(coordinator.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                    "The server close must be applied on the Update after connection.ok, not dropped.");
+                Assert.That(states, Is.EqualTo(new[]
+                    {
+                        ConnectionState.Connecting, ConnectionState.Connected, ConnectionState.Disconnected
+                    }),
+                    "The coordinator must connect before it is disconnected, never disconnect and then report Connected.");
+            }
+            finally
+            {
+                coordinator.Dispose();
+            }
+        }
+
+        private static Task WaitForServerCloseAsync(WebsocketClient client)
+        {
+            var field = typeof(WebsocketClient)
+                .GetField("_serverCloseGeneration", BindingFlags.Instance | BindingFlags.NonPublic);
+            return TestUtils.WaitUntilAsync(
+                () => (int)field.GetValue(client) == GetGeneration(client),
+                "The receive loop must read the server Close frame and close the socket.",
+                timeoutMs: 1000);
+        }
+
+        private static Task WaitForCompletionAsync(Task task)
+            => TestUtils.WaitUntilAsync(() => task.IsCompleted, "The connect task must finish.", timeoutMs: 1000);
 
         private static int GetGeneration(WebsocketClient client)
             => (int)typeof(WebsocketClient)
@@ -311,6 +520,15 @@ namespace StreamVideo.Tests.Editor
 
             public void EnqueueTextMessage(string text)
                 => EnqueueFragmentedMessage(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, int.MaxValue);
+
+            public void EnqueueBinaryMessage(byte[] payload)
+                => EnqueueFragmentedMessage(payload, WebSocketMessageType.Binary, int.MaxValue);
+
+            public void EnqueueReceiveFailure(Exception exception)
+            {
+                _frames.Enqueue(new Frame(exception));
+                _framesSignal.Release();
+            }
 
             public void EnqueueFragmentedMessage(
                 byte[] payload,
@@ -387,6 +605,11 @@ namespace StreamVideo.Tests.Editor
                     throw new InvalidOperationException("Expected queued frame in FakeWebSocket.");
                 }
 
+                if (frame.Failure != null)
+                {
+                    throw frame.Failure;
+                }
+
                 if (frame.MessageType == WebSocketMessageType.Close)
                 {
                     _closeStatus = WebSocketCloseStatus.NormalClosure;
@@ -416,12 +639,22 @@ namespace StreamVideo.Tests.Editor
                 public readonly byte[] Data;
                 public readonly WebSocketMessageType MessageType;
                 public readonly bool EndOfMessage;
+                public readonly Exception Failure;
 
                 public Frame(byte[] data, WebSocketMessageType messageType, bool endOfMessage)
                 {
                     Data = data;
                     MessageType = messageType;
                     EndOfMessage = endOfMessage;
+                    Failure = null;
+                }
+
+                public Frame(Exception failure)
+                {
+                    Data = null;
+                    MessageType = default;
+                    EndOfMessage = true;
+                    Failure = failure;
                 }
             }
 

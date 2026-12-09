@@ -233,94 +233,115 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         {
             while (WebsocketClient.TryDequeueMessage(out var msg))
             {
-                var sfuEvent = SfuEvent.Parser.ParseFrom(msg);
+                try
+                {
+                    var sfuEvent = SfuEvent.Parser.ParseFrom(msg);
+                    DispatchEvent(sfuEvent, msg != null && msg.Length > 0);
+                }
+                catch (Exception e)
+                {
+                    Logs.Error($"{LogsPrefix} Unhandled exception while processing SFU message: {e}");
+                }
+            }
+        }
+
+        internal void DispatchEvent(SfuEvent sfuEvent, bool hasRawBytes = false)
+        {
+            if (sfuEvent == null)
+            {
+                return;
+            }
 
 #if STREAM_DEBUG_ENABLED
-                DebugLogEvent(sfuEvent);
+            DebugLogEvent(sfuEvent);
 #endif
 
-                switch (sfuEvent.EventPayloadCase)
-                {
-                    case SfuEvent.EventPayloadOneofCase.None:
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.SubscriberOffer:
-                        SubscriberOffer?.Invoke(sfuEvent.SubscriberOffer);
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.PublisherAnswer:
-                        PublisherAnswer?.Invoke(sfuEvent.PublisherAnswer);
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.ConnectionQualityChanged:
-                        ConnectionQualityChanged?.Invoke(sfuEvent.ConnectionQualityChanged);
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.AudioLevelChanged:
-                        AudioLevelChanged?.Invoke(sfuEvent.AudioLevelChanged);
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.IceTrickle:
-                        IceTrickle?.Invoke(sfuEvent.IceTrickle);
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.ChangePublishQuality:
-                        ChangePublishQuality?.Invoke(sfuEvent.ChangePublishQuality);
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.ParticipantJoined:
-                        ParticipantJoined?.Invoke(sfuEvent.ParticipantJoined);
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.ParticipantLeft:
-                        ParticipantLeft?.Invoke(sfuEvent.ParticipantLeft);
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.DominantSpeakerChanged:
-                        DominantSpeakerChanged?.Invoke(sfuEvent.DominantSpeakerChanged);
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.JoinResponse:
-                        OnHandleJoinResponse(sfuEvent.JoinResponse);
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.HealthCheckResponse:
-                        HealthCheck?.Invoke(sfuEvent.HealthCheckResponse);
-                        OnHealthCheckReceived("SFU undefined");
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.TrackPublished:
-                        TrackPublished?.Invoke(sfuEvent.TrackPublished);
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.TrackUnpublished:
-                        TrackUnpublished?.Invoke(sfuEvent.TrackUnpublished);
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.Error:
-                        if (!TryRejectPendingJoin(sfuEvent.Error))
-                        {
-                            Error?.Invoke(sfuEvent.Error);
-                        }
+            switch (sfuEvent.EventPayloadCase)
+            {
+                case SfuEvent.EventPayloadOneofCase.None:
+                    if (hasRawBytes && sfuEvent.CalculateSize() > 0)
+                    {
+                        Logs.Warning($"{LogsPrefix} Received unknown SFU event.");
+                    }
 
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.CallGrantsUpdated:
-                        CallGrantsUpdated?.Invoke(sfuEvent.CallGrantsUpdated);
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.GoAway:
-                        GoAway?.Invoke(sfuEvent.GoAway);
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.IceRestart:
-                        IceRestart?.Invoke(sfuEvent.IceRestart);
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.PinsUpdated:
-                        PinsUpdated?.Invoke(sfuEvent.PinsUpdated);
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.CallEnded:
-                        CallEnded?.Invoke();
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.ParticipantUpdated:
-                        ParticipantUpdated?.Invoke(sfuEvent.ParticipantUpdated);
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.ParticipantMigrationComplete:
-                        ParticipantMigrationComplete?.Invoke();
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.ChangePublishOptions:
-                        ChangePublishOptions?.Invoke(sfuEvent.ChangePublishOptions);
-                        break;
-                    case SfuEvent.EventPayloadOneofCase.InboundStateNotification:
-                        InboundStateNotification?.Invoke(sfuEvent.InboundStateNotification);
-                        break;
-                    default:
-                        throw new ArgumentOutOfRangeException(nameof(sfuEvent.EventPayloadCase),
-                            sfuEvent.EventPayloadCase, null);
-                }
+                    break;
+                case SfuEvent.EventPayloadOneofCase.SubscriberOffer:
+                    SubscriberOffer?.Invoke(sfuEvent.SubscriberOffer);
+                    break;
+                case SfuEvent.EventPayloadOneofCase.PublisherAnswer:
+                    PublisherAnswer?.Invoke(sfuEvent.PublisherAnswer);
+                    break;
+                case SfuEvent.EventPayloadOneofCase.ConnectionQualityChanged:
+                    ConnectionQualityChanged?.Invoke(sfuEvent.ConnectionQualityChanged);
+                    break;
+                case SfuEvent.EventPayloadOneofCase.AudioLevelChanged:
+                    AudioLevelChanged?.Invoke(sfuEvent.AudioLevelChanged);
+                    break;
+                case SfuEvent.EventPayloadOneofCase.IceTrickle:
+                    IceTrickle?.Invoke(sfuEvent.IceTrickle);
+                    break;
+                case SfuEvent.EventPayloadOneofCase.ChangePublishQuality:
+                    ChangePublishQuality?.Invoke(sfuEvent.ChangePublishQuality);
+                    break;
+                case SfuEvent.EventPayloadOneofCase.ParticipantJoined:
+                    ParticipantJoined?.Invoke(sfuEvent.ParticipantJoined);
+                    break;
+                case SfuEvent.EventPayloadOneofCase.ParticipantLeft:
+                    ParticipantLeft?.Invoke(sfuEvent.ParticipantLeft);
+                    break;
+                case SfuEvent.EventPayloadOneofCase.DominantSpeakerChanged:
+                    DominantSpeakerChanged?.Invoke(sfuEvent.DominantSpeakerChanged);
+                    break;
+                case SfuEvent.EventPayloadOneofCase.JoinResponse:
+                    OnHandleJoinResponse(sfuEvent.JoinResponse);
+                    break;
+                case SfuEvent.EventPayloadOneofCase.HealthCheckResponse:
+                    OnHealthCheckReceived("SFU undefined");
+                    HealthCheck?.Invoke(sfuEvent.HealthCheckResponse);
+                    break;
+                case SfuEvent.EventPayloadOneofCase.TrackPublished:
+                    TrackPublished?.Invoke(sfuEvent.TrackPublished);
+                    break;
+                case SfuEvent.EventPayloadOneofCase.TrackUnpublished:
+                    TrackUnpublished?.Invoke(sfuEvent.TrackUnpublished);
+                    break;
+                case SfuEvent.EventPayloadOneofCase.Error:
+                    if (!TryRejectPendingJoin(sfuEvent.Error))
+                    {
+                        Error?.Invoke(sfuEvent.Error);
+                    }
+
+                    break;
+                case SfuEvent.EventPayloadOneofCase.CallGrantsUpdated:
+                    CallGrantsUpdated?.Invoke(sfuEvent.CallGrantsUpdated);
+                    break;
+                case SfuEvent.EventPayloadOneofCase.GoAway:
+                    GoAway?.Invoke(sfuEvent.GoAway);
+                    break;
+                case SfuEvent.EventPayloadOneofCase.IceRestart:
+                    IceRestart?.Invoke(sfuEvent.IceRestart);
+                    break;
+                case SfuEvent.EventPayloadOneofCase.PinsUpdated:
+                    PinsUpdated?.Invoke(sfuEvent.PinsUpdated);
+                    break;
+                case SfuEvent.EventPayloadOneofCase.CallEnded:
+                    CallEnded?.Invoke();
+                    break;
+                case SfuEvent.EventPayloadOneofCase.ParticipantUpdated:
+                    ParticipantUpdated?.Invoke(sfuEvent.ParticipantUpdated);
+                    break;
+                case SfuEvent.EventPayloadOneofCase.ParticipantMigrationComplete:
+                    ParticipantMigrationComplete?.Invoke();
+                    break;
+                case SfuEvent.EventPayloadOneofCase.ChangePublishOptions:
+                    ChangePublishOptions?.Invoke(sfuEvent.ChangePublishOptions);
+                    break;
+                case SfuEvent.EventPayloadOneofCase.InboundStateNotification:
+                    InboundStateNotification?.Invoke(sfuEvent.InboundStateNotification);
+                    break;
+                default:
+                    Logs.Warning($"{LogsPrefix} Received unknown SFU event: {sfuEvent.EventPayloadCase}");
+                    break;
             }
         }
 
@@ -489,15 +510,19 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
                 case SfuEvent.EventPayloadOneofCase.ChangePublishOptions:
                     return ChangePublishOptions != null;
 
+                case SfuEvent.EventPayloadOneofCase.InboundStateNotification:
+                    return InboundStateNotification != null;
+
                 default:
-                    throw new ArgumentOutOfRangeException(nameof(tag),
-                        tag, null);
+                    return false;
             }
         }
 
         private void DebugLogEvent(SfuEvent sfuEvent)
         {
-            if (sfuEvent.EventPayloadCase == SfuEvent.EventPayloadOneofCase.HealthCheckResponse)
+            if (sfuEvent.EventPayloadCase == SfuEvent.EventPayloadOneofCase.None ||
+                sfuEvent.EventPayloadCase == SfuEvent.EventPayloadOneofCase.HealthCheckResponse ||
+                !Enum.IsDefined(typeof(SfuEvent.EventPayloadOneofCase), sfuEvent.EventPayloadCase))
             {
                 return;
             }

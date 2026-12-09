@@ -102,7 +102,7 @@ namespace StreamVideo.Core.StatefulModels
                 {
                     UpdateSortedParticipants();
                     PreviousDominantSpeaker = prev;
-                    DominantSpeakerChanged?.Invoke(value, prev);
+                    DominantSpeakerChanged.SafeInvoke(value, prev, Logs);
                 }
             }
         }
@@ -848,11 +848,11 @@ namespace StreamVideo.Core.StatefulModels
 
         //StreamTodo: missing TrackRemoved or perhaps we should not care whether a track was added/removed but only published/unpublished -> enabled/disabled
         internal void NotifyTrackAdded(IStreamVideoCallParticipant participant, IStreamTrack track)
-            => ParticipantTrackAdded?.Invoke(participant, track);
+            => ParticipantTrackAdded.SafeInvoke(participant, track, Logs);
 
         internal void NotifyCallEventReceived(CallEvent callEvent)
         {
-            EventReceived?.Invoke(callEvent);
+            EventReceived.SafeInvoke(callEvent, Logs);
         }
 
         internal void UpdateCallFromDto(CallUpdatedEventInternalDTO callUpdatedEvent)
@@ -860,7 +860,7 @@ namespace StreamVideo.Core.StatefulModels
             UpdateCapabilitiesByRole(callUpdatedEvent.CapabilitiesByRole);
             Cache.TryCreateOrUpdate(callUpdatedEvent.Call);
 
-            Updated?.Invoke();
+            Updated.SafeInvoke(Logs);
         }
 
         internal void UpdateCapabilitiesByRoleFromDto(
@@ -961,16 +961,16 @@ namespace StreamVideo.Core.StatefulModels
 
             //StreamTodo: Android also keeps track of reactions per participant, each participant has reactions collections
 
-            ReactionAdded?.Invoke(reaction, participant);
+            ReactionAdded.SafeInvoke(reaction, participant, Logs);
         }
 
         internal void InternalHandleCallRecordingStartedEvent(
             CallRecordingStartedEventInternalDTO callRecordingStartedEvent)
-            => RecordingStarted?.Invoke();
+            => RecordingStarted.SafeInvoke(Logs);
 
         internal void InternalHandleCallRecordingStoppedEvent(
             CallRecordingStoppedEventInternalDTO callRecordingStoppedEvent)
-            => RecordingStopped?.Invoke();
+            => RecordingStopped.SafeInvoke(Logs);
 
         internal void NotifyTrackStateChanged(StreamVideoCallParticipant participant, TrackType trackType,
             bool isEnabled)
@@ -1058,7 +1058,7 @@ namespace StreamVideo.Core.StatefulModels
 
             LowLevelClient?.RtcSession?.NotifyParticipantJoined(participant.SessionId);
             UpdateSortedParticipants();
-            ParticipantJoined?.Invoke(participant);
+            ParticipantJoined.SafeInvoke(participant, Logs);
         }
 
         private void OnSessionParticipantRemoved(string sessionId, string userId)
@@ -1082,7 +1082,7 @@ namespace StreamVideo.Core.StatefulModels
 
             Cache.CallParticipants.TryRemove(sessionId);
 
-            ParticipantLeft?.Invoke(sessionId, userId);
+            ParticipantLeft.SafeInvoke(sessionId, userId, Logs);
         }
 
         private StreamVideoCallParticipant FindParticipant(string sessionId)
@@ -1212,7 +1212,7 @@ namespace StreamVideo.Core.StatefulModels
 
             sortedParticipants = true;
             UpdateSortedParticipants();
-            PinnedParticipantsUpdated?.Invoke();
+            PinnedParticipantsUpdated.SafeInvoke(Logs);
         }
 
         private void UpdateSortedParticipants()
@@ -1261,7 +1261,7 @@ namespace StreamVideo.Core.StatefulModels
                 }
             }
 
-            SortedParticipantsUpdated?.Invoke();
+            SortedParticipantsUpdated.SafeInvoke(Logs);
         }
 
         private void UpdateMembersFromDto(IEnumerable<MemberResponseInternalDTO> membersDtos)

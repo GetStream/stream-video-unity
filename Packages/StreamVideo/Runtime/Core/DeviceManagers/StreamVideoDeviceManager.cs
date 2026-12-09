@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using StreamVideo.Core.BackgroundFilters;
 #endif
 using StreamVideo.Core.LowLevelClient;
+using StreamVideo.Core.Utils;
 using StreamVideo.Libs.Logs;
 using UnityEngine;
 using Object = UnityEngine.Object;
@@ -277,7 +278,7 @@ namespace StreamVideo.Core.DeviceManagers
         private void OnPublisherVideoTrackIsEnabledChanged(bool isEnabled)
         {
             UpdateVideoHandling();
-            IsEnabledChanged?.Invoke(isEnabled);
+            IsEnabledChanged.SafeInvoke(isEnabled, Logs);
         }
 
         private void OnPublisherVideoTrackChanged() => UpdateVideoHandling();

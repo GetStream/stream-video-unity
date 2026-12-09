@@ -49,6 +49,8 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
             RegisterEventType<ConnectedEventInternalDTO>(CoordinatorEventType.ConnectionOk,
                 HandleConnectedEvent);
+
+            Disconnected += OnCoordinatorDisconnected;
             
             logs.WarningIfDebug("Coordinator instance created");
         }
@@ -82,7 +84,9 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             //StreamTodo: 3. multiple attempts (should be covered by reconnect scheduler)
             //StreamTodo: 4. terminate _connectUserTaskSource on errors
 
-            _connectUserTaskSource = new TaskCompletionSource<bool>(cancellationToken);
+            _connectUserTaskSource?.TrySetCanceled();
+            var connectUserTaskSource = new TaskCompletionSource<bool>(cancellationToken);
+            _connectUserTaskSource = connectUserTaskSource;
 
             var uri = UriFactory.CreateCoordinatorConnectionUri();
 
@@ -114,13 +118,14 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             
             WebsocketClient.Send(serializedAuthMsg);
 
-            await _connectUserTaskSource.Task;
+            await connectUserTaskSource.Task;
             return default;
         }
 
         protected override async Task OnDisconnectingAsync(string closeMessage)
         {
             _connectUserTaskSource?.TrySetCanceled();
+            _connectUserTaskSource = null;
             
             await base.OnDisconnectingAsync(closeMessage);
         }
@@ -128,7 +133,9 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         protected override void OnDisposing()
         {
             Logs.WarningIfDebug("Disposing coordinator instance");
+            Disconnected -= OnCoordinatorDisconnected;
             _connectUserTaskSource?.TrySetCanceled();
+            _connectUserTaskSource = null;
             
             base.OnDisposing();
         }
@@ -153,6 +160,12 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
         private void HandleHealthCheckEvent(HealthCheckEventInternalDTO healthCheckEvent) => OnHealthCheckReceived(healthCheckEvent.ConnectionId);
 
+        private void OnCoordinatorDisconnected()
+        {
+            _connectUserTaskSource?.TrySetCanceled();
+            _connectUserTaskSource = null;
+        }
+
         private void HandleConnectedEvent(ConnectedEventInternalDTO connectedEvent)
         {
             ConnectionId = connectedEvent.ConnectionId;
@@ -160,9 +173,10 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             LocalUserDto = connectedEvent.Me;
 
             ConnectionState = ConnectionState.Connected;
-            
-            _connectUserTaskSource.SetResult(true);
+
+            var connectUserTaskSource = _connectUserTaskSource;
             _connectUserTaskSource = null;
+            connectUserTaskSource?.TrySetResult(true);
 
 #if STREAM_DEBUG_ENABLED
             Logs.Info($"[{TimeService.Time}] Connected to the coordinator. Connection id: " + ConnectionId);

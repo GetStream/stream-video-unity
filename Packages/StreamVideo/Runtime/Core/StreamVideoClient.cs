@@ -19,6 +19,7 @@ using StreamVideo.Core.QueryBuilders.Filters;
 using StreamVideo.Core.State;
 using StreamVideo.Core.State.Caches;
 using StreamVideo.Core.StatefulModels;
+using StreamVideo.Core.Utils;
 using StreamVideo.Libs;
 using StreamVideo.Libs.AppInfo;
 using StreamVideo.Libs.Auth;
@@ -174,7 +175,7 @@ namespace StreamVideo.Core
         {
             var joinCallData = new JoinCallData(callType, callId, create, ring, notify);
             await InternalLowLevelClient.StartCallSessionAsync(joinCallData, cancellationToken);
-            CallStarted?.Invoke(ActiveCall);
+            CallStarted.SafeInvoke(ActiveCall, _logs);
             return ActiveCall;
         }
 
@@ -208,7 +209,7 @@ namespace StreamVideo.Core
             _logs.Warning("StreamVideoClient - CONNECTION - Trigger Connected event.");
 #endif
 
-            Connected?.Invoke(LocalUser);
+            Connected.SafeInvoke(LocalUser, _logs);
             return LocalUser;
         }
 
@@ -520,15 +521,16 @@ namespace StreamVideo.Core
             }
         }
 
-        private StreamVideoClient(IWebsocketClient coordinatorWebSocket, Func<IWebsocketClient> webSocketFactory,
+        internal StreamVideoClient(IWebsocketClient coordinatorWebSocket, Func<IWebsocketClient> webSocketFactory,
             IHttpClient httpClient, ISerializer serializer, ITimeService timeService, INetworkMonitor networkMonitor,
-            IApplicationInfo applicationInfo, ILogs logs, IStreamClientConfig config)
+            IApplicationInfo applicationInfo, ILogs logs, IStreamClientConfig config,
+            Func<StreamVideoLowLevelClient, RtcSession> rtcSessionFactory = null)
         {
             _logs = logs ?? throw new ArgumentNullException(nameof(logs));
             _config = config ?? throw new ArgumentNullException(nameof(config));
 
             InternalLowLevelClient = new StreamVideoLowLevelClient(coordinatorWebSocket, webSocketFactory, httpClient,
-                serializer, timeService, networkMonitor, applicationInfo, logs, config);
+                serializer, timeService, networkMonitor, applicationInfo, logs, config, rtcSessionFactory);
 
             _cache = new Cache(this, serializer, _logs);
             InternalLowLevelClient.RtcSession.SetCache(_cache);
@@ -880,24 +882,26 @@ namespace StreamVideo.Core
 
         private void OnRtcPeerConnectionDisconnectedDuringSession()
         {
-            Disconnected?.Invoke(DisconnectReason.VideoServerDisconnected);
+            Disconnected.SafeInvoke(DisconnectReason.VideoServerDisconnected, _logs);
         }
 
         private void OnRtcCallStateChanged(CallingState previousState, CallingState newState)
         {
             if (newState == CallingState.Leaving)
             {
-                CallLeaving?.Invoke(ActiveCall);
+                CallLeaving.SafeInvoke(ActiveCall, _logs);
             }
             if (newState == CallingState.Left)
             {
-                CallEnded?.Invoke(ActiveCall);
+                CallEnded.SafeInvoke(ActiveCall, _logs);
             }
         }
 
-        private void OnLowLevelClientSfuDisconnected() => Disconnected?.Invoke(DisconnectReason.SfuWsDisconnected);
+        private void OnLowLevelClientSfuDisconnected()
+            => Disconnected.SafeInvoke(DisconnectReason.SfuWsDisconnected, _logs);
 
-        private void OnLowLevelClientDisconnected() => Disconnected?.Invoke(DisconnectReason.CoordinatorWsDisconnected);
+        private void OnLowLevelClientDisconnected()
+            => Disconnected.SafeInvoke(DisconnectReason.CoordinatorWsDisconnected, _logs);
 
         private bool AssertCidMatch(string cidA, string cidB)
         {

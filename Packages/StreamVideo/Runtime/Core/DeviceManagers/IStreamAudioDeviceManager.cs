@@ -5,10 +5,86 @@ using System.Threading.Tasks;
 namespace StreamVideo.Core.DeviceManagers
 {
     /// <summary>
+    /// Reason why starting a microphone device failed.
+    /// </summary>
+    public enum AudioDeviceErrorKind
+    {
+        /// <summary>
+        /// Unity failed to start recording from the microphone (<c>Microphone.Start</c> returned <c>null</c> or threw).
+        /// </summary>
+        StartFailed = 0,
+
+        /// <summary>
+        /// The microphone did not produce any audio samples within the start timeout.
+        /// </summary>
+        StartTimedOut = 1
+    }
+
+    /// <summary>
+    /// Typed error raised when an audio input device fails to start capturing.
+    /// </summary>
+    public readonly struct AudioDeviceError : IEquatable<AudioDeviceError>
+    {
+        public AudioDeviceError(MicrophoneDeviceInfo device, AudioDeviceErrorKind kind, string message)
+        {
+            Device = device;
+            Kind = kind;
+            Message = message ?? string.Empty;
+        }
+
+        /// <summary>
+        /// The microphone device that failed.
+        /// </summary>
+        public MicrophoneDeviceInfo Device { get; }
+
+        /// <summary>
+        /// The category of failure.
+        /// </summary>
+        public AudioDeviceErrorKind Kind { get; }
+
+        /// <summary>
+        /// Human-readable description of the failure.
+        /// </summary>
+        public string Message { get; }
+
+        public bool Equals(AudioDeviceError other)
+            => Device.Equals(other.Device)
+               && Kind == other.Kind
+               && string.Equals(Message, other.Message, StringComparison.Ordinal);
+
+        public override bool Equals(object obj) => obj is AudioDeviceError other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                var hashCode = Device.GetHashCode();
+                hashCode = (hashCode * 397) ^ (int)Kind;
+                hashCode = (hashCode * 397) ^ (Message?.GetHashCode() ?? 0);
+                return hashCode;
+            }
+        }
+
+        public static bool operator ==(AudioDeviceError left, AudioDeviceError right) => left.Equals(right);
+
+        public static bool operator !=(AudioDeviceError left, AudioDeviceError right) => !left.Equals(right);
+
+        public override string ToString() => $"{Kind} ({Device}): {Message}";
+    }
+
+    public delegate void AudioDeviceErrorHandler(AudioDeviceError error);
+
+    /// <summary>
     /// Manages interactions with audio recording devices (Microphones).
     /// </summary>
     public interface IStreamAudioDeviceManager : IDeviceManager<MicrophoneDeviceInfo>, IDisposable
     {
+        /// <summary>
+        /// Raised when the selected microphone fails to start or times out waiting for audio samples.
+        /// When this occurs, recording is stopped and <see cref="IDeviceManager{TDeviceInfo}.IsEnabled"/> is set to <c>false</c>.
+        /// </summary>
+        event AudioDeviceErrorHandler DeviceError;
+
         /// <summary>
         /// Select a microphone device for audio capturing.
         /// </summary>

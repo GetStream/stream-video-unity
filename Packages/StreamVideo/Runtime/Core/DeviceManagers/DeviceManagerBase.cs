@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using StreamVideo.Core.LowLevelClient;
+using StreamVideo.Core.Utils;
 using StreamVideo.Libs.Logs;
 
 namespace StreamVideo.Core.DeviceManagers
@@ -32,7 +33,7 @@ namespace StreamVideo.Core.DeviceManagers
                 var prev = _selectedDevice;
                 _selectedDevice = value;
                 OnDeviceChanging(prev, value);
-                SelectedDeviceChanged?.Invoke(prev, value);
+                SelectedDeviceChanged.SafeInvoke(prev, value, Logs);
             }
         }
 

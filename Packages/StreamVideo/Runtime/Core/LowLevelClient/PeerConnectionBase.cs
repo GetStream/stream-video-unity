@@ -8,6 +8,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using StreamVideo.Core.BackgroundFilters;
+using StreamVideo.Core.Configs;
 using StreamVideo.Core.Models;
 using StreamVideo.Core.Trace;
 using StreamVideo.Core.Utils;
@@ -19,6 +21,61 @@ using Unity.WebRTC;
 
 namespace StreamVideo.Core.LowLevelClient
 {
+    internal interface IPeerConnectionFactory
+    {
+        PublisherPeerConnection CreatePublisher(
+            ILogs logs,
+            IEnumerable<ICEServer> iceServers,
+            IMediaInputProvider mediaInputProvider,
+            IStreamAudioConfig audioConfig,
+            PublisherVideoSettings publisherVideoSettings,
+            ISfuClient sfuClient,
+            Tracer tracer,
+            ISerializer serializer,
+            BackgroundFilterController backgroundFilterController);
+
+        SubscriberPeerConnection CreateSubscriber(
+            ILogs logs,
+            IEnumerable<ICEServer> iceServers,
+            Tracer tracer,
+            ISerializer serializer,
+            ISfuClient sfuClient);
+    }
+
+    internal sealed class DefaultPeerConnectionFactory : IPeerConnectionFactory
+    {
+        public static readonly DefaultPeerConnectionFactory Instance = new DefaultPeerConnectionFactory();
+
+        public PublisherPeerConnection CreatePublisher(
+            ILogs logs,
+            IEnumerable<ICEServer> iceServers,
+            IMediaInputProvider mediaInputProvider,
+            IStreamAudioConfig audioConfig,
+            PublisherVideoSettings publisherVideoSettings,
+            ISfuClient sfuClient,
+            Tracer tracer,
+            ISerializer serializer,
+            BackgroundFilterController backgroundFilterController)
+            => new PublisherPeerConnection(
+                logs,
+                iceServers,
+                mediaInputProvider,
+                audioConfig,
+                publisherVideoSettings,
+                sfuClient,
+                tracer,
+                serializer,
+                backgroundFilterController);
+
+        public SubscriberPeerConnection CreateSubscriber(
+            ILogs logs,
+            IEnumerable<ICEServer> iceServers,
+            Tracer tracer,
+            ISerializer serializer,
+            ISfuClient sfuClient)
+            => new SubscriberPeerConnection(logs, iceServers, tracer, serializer, sfuClient);
+    }
+
     /// <summary>
     /// Wrapper around WebRTC Peer Connection instance
     /// </summary>
@@ -32,19 +89,23 @@ namespace StreamVideo.Core.LowLevelClient
         //StreamTODO: change to custom delegate
         public event Action<WebsocketReconnectStrategy, string, StreamPeerType> ReconnectionNeeded;
 
-        public RTCSignalingState SignalingState => PeerConnection.SignalingState;
+        public virtual RTCSignalingState SignalingState => PeerConnection.SignalingState;
 
-        public bool IsHealthy
+        public virtual RTCPeerConnectionState ConnectionState => PeerConnection.ConnectionState;
+
+        public virtual RTCIceConnectionState IceConnectionState => PeerConnection.IceConnectionState;
+
+        public virtual bool IsHealthy
         {
             get
             {
-                var iceState = PeerConnection.IceConnectionState;
+                var iceState = IceConnectionState;
                 if (iceState == RTCIceConnectionState.Closed || iceState == RTCIceConnectionState.Failed)
                 {
                     return false;
                 }
 
-                var connectionState = PeerConnection.ConnectionState;
+                var connectionState = ConnectionState;
                 if (connectionState == RTCPeerConnectionState.Closed ||
                     connectionState == RTCPeerConnectionState.Failed)
                 {
@@ -55,15 +116,20 @@ namespace StreamVideo.Core.LowLevelClient
             }
         }
 
-        protected PeerConnectionBase(ILogs logs, StreamPeerType peerType, IEnumerable<ICEServer> iceServers,
-            Tracer tracer, ISerializer serializer, ISfuClient sfuClient)
+        protected PeerConnectionBase(ILogs logs, StreamPeerType peerType, Tracer tracer,
+            ISerializer serializer, ISfuClient sfuClient)
         {
             Logs = logs ?? throw new ArgumentNullException(nameof(logs));
             PeerType = peerType;
             Tracer = tracer ?? throw new ArgumentNullException(nameof(tracer));
             Serializer = serializer ?? throw new ArgumentNullException(nameof(serializer));
             SfuClient = sfuClient ?? throw new ArgumentNullException(nameof(sfuClient));
+        }
 
+        protected PeerConnectionBase(ILogs logs, StreamPeerType peerType, IEnumerable<ICEServer> iceServers,
+            Tracer tracer, ISerializer serializer, ISfuClient sfuClient)
+            : this(logs, peerType, tracer, serializer, sfuClient)
+        {
             var rtcIceServers = new List<RTCIceServer>();
 
             foreach (var ice in iceServers)
@@ -108,7 +174,7 @@ namespace StreamVideo.Core.LowLevelClient
             });
         }
 
-        public Task SetLocalDescriptionAsync(ref RTCSessionDescription offer,
+        public virtual Task SetLocalDescriptionAsync(ref RTCSessionDescription offer,
             CancellationToken cancellationToken)
         {
 #if STREAM_DEBUG_ENABLED
@@ -118,7 +184,7 @@ namespace StreamVideo.Core.LowLevelClient
             return PeerConnection.SetLocalDescriptionAsync(ref offer, cancellationToken);
         }
 
-        public async Task SetRemoteDescriptionAsync(RTCSessionDescription offer, CancellationToken cancellationToken)
+        public virtual async Task SetRemoteDescriptionAsync(RTCSessionDescription offer, CancellationToken cancellationToken)
         {
             if (string.IsNullOrEmpty(offer.sdp))
             {
@@ -135,7 +201,7 @@ namespace StreamVideo.Core.LowLevelClient
 #endif
         }
 
-        public void AddPendingIceCandidates()
+        public virtual void AddPendingIceCandidates()
         {
             foreach (var iceCandidate in _pendingIceCandidates)
             {
@@ -146,7 +212,7 @@ namespace StreamVideo.Core.LowLevelClient
             }
         }
 
-        public void AddIceCandidate(RTCIceCandidateInit iceCandidateInit)
+        public virtual void AddIceCandidate(RTCIceCandidateInit iceCandidateInit)
         {
 #if STREAM_DEBUG_ENABLED
             // Logs.Warning(
@@ -164,14 +230,14 @@ namespace StreamVideo.Core.LowLevelClient
             PeerConnection.AddIceCandidate(iceCandidate);
         }
 
-        public async Task<RTCSessionDescription> CreateOfferAsync(CancellationToken cancellationToken)
+        public virtual async Task<RTCSessionDescription> CreateOfferAsync(CancellationToken cancellationToken)
         {
             var offer = await PeerConnection.CreateOfferAsync(cancellationToken);
             Tracer?.Trace(PeerConnectionTraceKey.CreateOffer, offer.sdp);
             return offer;
         }
 
-        public async Task<RTCSessionDescription> CreateAnswerAsync(CancellationToken cancellationToken)
+        public virtual async Task<RTCSessionDescription> CreateAnswerAsync(CancellationToken cancellationToken)
         {
             var answer = await PeerConnection.CreateAnswerAsync(cancellationToken);
             Tracer?.Trace(PeerConnectionTraceKey.CreateAnswer, answer.sdp);
@@ -179,14 +245,14 @@ namespace StreamVideo.Core.LowLevelClient
         }
 
         //StreamTODO: perhaps no need to make a native call and just return _videoTransceiver, _audioTransceiver
-        public IEnumerable<RTCRtpTransceiver> GetTransceivers() => PeerConnection.GetTransceivers();
+        public virtual IEnumerable<RTCRtpTransceiver> GetTransceivers() => PeerConnection.GetTransceivers();
 
         public void Update()
         {
             OnUpdate();
         }
 
-        public Task<RTCStatsReport> GetStatsReportAsync(CancellationToken cancellationToken)
+        public virtual Task<RTCStatsReport> GetStatsReportAsync(CancellationToken cancellationToken)
             => PeerConnection.GetStatsAsync(cancellationToken);
 
         public void Dispose()
@@ -197,16 +263,19 @@ namespace StreamVideo.Core.LowLevelClient
             Logs.Warning($"Disposing PeerConnection [{PeerType}]");
 #endif
 
-            PeerConnection.OnIceCandidate -= OnIceCandidate;
-            PeerConnection.OnIceConnectionChange -= OnIceConnectionChange;
-            PeerConnection.OnIceGatheringStateChange -= OnIceGatheringStateChange;
-            PeerConnection.OnNegotiationNeeded -= OnNegotiationNeeded;
-            PeerConnection.OnConnectionStateChange -= OnConnectionStateChange;
-            PeerConnection.OnTrack -= OnTrack;
+            if (PeerConnection != null)
+            {
+                PeerConnection.OnIceCandidate -= OnIceCandidate;
+                PeerConnection.OnIceConnectionChange -= OnIceConnectionChange;
+                PeerConnection.OnIceGatheringStateChange -= OnIceGatheringStateChange;
+                PeerConnection.OnNegotiationNeeded -= OnNegotiationNeeded;
+                PeerConnection.OnConnectionStateChange -= OnConnectionStateChange;
+                PeerConnection.OnTrack -= OnTrack;
 
-            Tracer?.Trace(PeerConnectionTraceKey.Close, null);
-            PeerConnection.Close();
-            PeerConnection.Dispose();
+                Tracer?.Trace(PeerConnectionTraceKey.Close, null);
+                PeerConnection.Close();
+                PeerConnection.Dispose();
+            }
 
 #if STREAM_DEBUG_ENABLED
             Logs.Warning($"Disposed PeerConnection [{PeerType}]");
@@ -347,7 +416,7 @@ namespace StreamVideo.Core.LowLevelClient
             IceTrickled?.Invoke(candidate, PeerType);
         }
 
-        private void OnConnectionStateChange(RTCPeerConnectionState state)
+        protected void OnConnectionStateChange(RTCPeerConnectionState state)
         {
 #if STREAM_DEBUG_ENABLED
             Logs.Warning($"[{PeerType}] OnConnectionStateChange to: {state}");
@@ -391,7 +460,7 @@ namespace StreamVideo.Core.LowLevelClient
             }
         }
 
-        private void OnIceConnectionChange(RTCIceConnectionState state)
+        protected void OnIceConnectionChange(RTCIceConnectionState state)
         {
 #if STREAM_DEBUG_ENABLED
             Logs.Warning($"[{PeerType}] OnIceConnectionChange to: " + state);

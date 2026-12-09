@@ -663,6 +663,11 @@ namespace StreamVideo.Core
                 return;
             }
 
+            if (ActiveCall == null || ActiveCall.Cid != call.Cid)
+            {
+                return;
+            }
+
             call.LeaveAsync().LogIfFailed();
         }
 

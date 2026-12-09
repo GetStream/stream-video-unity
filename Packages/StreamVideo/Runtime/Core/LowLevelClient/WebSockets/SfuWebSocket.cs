@@ -152,6 +152,8 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
             var joinEventReceivedCompletionSource = new TaskCompletionSource<JoinResponse>(cancellationToken);
             _joinEventReceivedCompletionSource = joinEventReceivedCompletionSource;
+            using var cancellationRegistration = cancellationToken.Register(
+                () => joinEventReceivedCompletionSource.TrySetCanceled(cancellationToken));
 
             try
             {

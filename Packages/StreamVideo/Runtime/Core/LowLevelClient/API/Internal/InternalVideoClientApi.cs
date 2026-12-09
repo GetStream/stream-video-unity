@@ -55,8 +55,9 @@ namespace StreamVideo.Core.LowLevelClient.API.Internal
             => Post<StopLiveResponseInternalDTO>($"/call/{callType}/{callId}/stop_live");
 
         public Task<JoinCallResponseInternalDTO> JoinCallAsync(StreamCallType callType, string callId,
-            JoinCallRequestInternalDTO joinCallRequest)
-            => Post<JoinCallRequestInternalDTO, JoinCallResponseInternalDTO>($"/call/{callType}/{callId}/join", joinCallRequest);
+            JoinCallRequestInternalDTO joinCallRequest, CancellationToken cancellationToken = default)
+            => Post<JoinCallRequestInternalDTO, JoinCallResponseInternalDTO>(
+                $"/call/{callType}/{callId}/join", joinCallRequest, cancellationToken);
 
         public Task<EndCallResponseInternalDTO> EndCallAsync(StreamCallType callType, string callId)
             => Post<EndCallResponseInternalDTO>($"/call/{callType}/{callId}/mark_ended");

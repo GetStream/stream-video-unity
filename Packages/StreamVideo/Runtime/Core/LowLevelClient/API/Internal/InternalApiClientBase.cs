@@ -129,44 +129,59 @@ namespace StreamVideo.Core.LowLevelClient.API.Internal
                     throw new StreamApiException(apiError);
                 }
 
-                if (_lowLevelClient.ConnectionState == ConnectionState.Connected)
+                if (_lowLevelClient is StreamVideoLowLevelClient concreteLowLevelClient &&
+                    await concreteLowLevelClient.TryRefreshAuthTokenAsync(cancellationToken))
                 {
-                    _logs.Info($"Http request failed due to expired token, connection id: {_lowLevelClient.ConnectionId}");
-                    await _lowLevelClient.DisconnectAsync();
-                    cancellationToken.ThrowIfCancellationRequested();
-                }
-                
-                //StreamTodo: Refactor Token refresh logic. This relies on the fact that connecting fetches fresh token. But we can probably replace the token without breaking the connection
-                //Also, add test that creates a short lived token and tests that refresh on expiry was executed. We can do it with a Token provider mock 
-
-                _logs.Info("New token required, connection state: " + _lowLevelClient.ConnectionState);
-
-                const int maxMsToWait = 500;
-                var i = 0;
-                
-                //StreamTodo: we can create cancellation token instead of Task.Delay in loop
-                while (_lowLevelClient.ConnectionState != ConnectionState.Connected)
-                {
-                    i++;
-                    await Task.Delay(1, cancellationToken);
-
-                    if (i > maxMsToWait)
+                    uri = _requestUriFactory.CreateEndpointUri(endpoint, queryParameters);
+                    httpResponse = await _httpClient.SendHttpRequestAsync(httpMethod, uri, httpContent, cancellationToken);
+                    responseContent = httpResponse.Result;
+                    if (!httpResponse.IsSuccessStatusCode)
                     {
-                        break;
+                        var retryError = _serializer.Deserialize<APIErrorInternalDTO>(responseContent);
+                        throw new StreamApiException(retryError);
                     }
                 }
-
-                if (_lowLevelClient.ConnectionState != ConnectionState.Connected)
+                else
                 {
-                    throw new TimeoutException(
-                        "Request reached timout when waiting for client to reconnect after auth token refresh");
+                    if (_lowLevelClient.ConnectionState == ConnectionState.Connected)
+                    {
+                        _logs.Info($"Http request failed due to expired token, connection id: {_lowLevelClient.ConnectionId}");
+                        await _lowLevelClient.DisconnectAsync();
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
+                    
+                    //StreamTodo: Refactor Token refresh logic. This relies on the fact that connecting fetches fresh token. But we can probably replace the token without breaking the connection
+                    //Also, add test that creates a short lived token and tests that refresh on expiry was executed. We can do it with a Token provider mock 
+
+                    _logs.Info("New token required, connection state: " + _lowLevelClient.ConnectionState);
+
+                    const int maxMsToWait = 500;
+                    var i = 0;
+                    
+                    //StreamTodo: we can create cancellation token instead of Task.Delay in loop
+                    while (_lowLevelClient.ConnectionState != ConnectionState.Connected)
+                    {
+                        i++;
+                        await Task.Delay(1, cancellationToken);
+
+                        if (i > maxMsToWait)
+                        {
+                            break;
+                        }
+                    }
+
+                    if (_lowLevelClient.ConnectionState != ConnectionState.Connected)
+                    {
+                        throw new TimeoutException(
+                            "Request reached timout when waiting for client to reconnect after auth token refresh");
+                    }
+
+                    // Recreate the uri to include new connection id 
+                    uri = _requestUriFactory.CreateEndpointUri(endpoint, queryParameters);
+
+                    httpResponse = await _httpClient.SendHttpRequestAsync(httpMethod, uri, httpContent, cancellationToken);
+                    responseContent = httpResponse.Result;
                 }
-
-                // Recreate the uri to include new connection id 
-                uri = _requestUriFactory.CreateEndpointUri(endpoint, queryParameters);
-
-                httpResponse = await _httpClient.SendHttpRequestAsync(httpMethod, uri, httpContent, cancellationToken);
-                responseContent = httpResponse.Result;
             }
 
             try

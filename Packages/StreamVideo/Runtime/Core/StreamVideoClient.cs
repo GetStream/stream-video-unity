@@ -3,7 +3,9 @@
 #endif
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -181,6 +183,11 @@ namespace StreamVideo.Core
 
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
             CapturePermissionRequests.CancelPending();
             _captureCoroutineRunner = null;
 #if STREAM_DEBUG_ENABLED
@@ -372,17 +379,35 @@ namespace StreamVideo.Core
 
         void IStreamVideoClientEventsListener.Destroy()
         {
-            //StreamTodo: we should probably check: if waiting for connection -> cancel, if connected -> disconnect, etc
-            DisconnectAsync().ContinueWith(t =>
+            if (Interlocked.Exchange(ref _destroyStarted, 1) != 0)
             {
-                if (t.IsFaulted)
-                {
-                    _logs.Exception(t.Exception);
-                    return;
-                }
+                return;
+            }
 
+            // OnDestroy has already stopped the runner, so this thread has to pump the
+            // disconnect continuations itself. The wait is bounded so quit cannot hang.
+            var previousContext = SynchronizationContext.Current;
+            var pump = new DestroyPumpContext();
+            SynchronizationContext.SetSynchronizationContext(pump);
+            try
+            {
+                var stopTask = InternalLowLevelClient.RtcSession.StopAsync("Video Client is being disposed");
+                var disconnectTask = DisconnectAsync();
+                PumpUntil(pump, () => stopTask.IsCompleted && disconnectTask.IsCompleted, DestroyDisconnectTimeoutMs);
+                LogDestroyTaskFailure(stopTask);
+                LogDestroyTaskFailure(disconnectTask);
+                if (!stopTask.IsCompleted || !disconnectTask.IsCompleted)
+                {
+                    _logs.Warning(
+                        $"Destroy timed out after {DestroyDisconnectTimeoutMs} ms waiting for disconnect. " +
+                        $"Stop completed: {stopTask.IsCompleted}. Disconnect completed: {disconnectTask.IsCompleted}.");
+                }
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(previousContext);
                 Dispose();
-            });
+            }
         }
 
         #endregion
@@ -490,7 +515,12 @@ namespace StreamVideo.Core
         private readonly IStreamClientConfig _config;
         private MonoBehaviour _captureCoroutineRunner;
 
+        private const int DestroyDisconnectTimeoutMs = 1000;
+
         private event Action Destroyed;
+
+        private int _destroyStarted;
+        private int _disposed;
 
         private readonly ILogs _logs;
         private readonly ICache _cache;
@@ -949,6 +979,108 @@ namespace StreamVideo.Core
             }
 #endif
             return areEqual;
+        }
+
+        private void LogDestroyTaskFailure(Task task)
+        {
+            if (task.IsFaulted)
+            {
+                _logs.Exception(task.Exception);
+            }
+        }
+
+        private static void PumpUntil(DestroyPumpContext pump, Func<bool> isComplete, int timeoutMs)
+        {
+            var stopwatch = Stopwatch.StartNew();
+            while (stopwatch.ElapsedMilliseconds < timeoutMs)
+            {
+                DrainDestroyWork(pump);
+                if (isComplete())
+                {
+                    return;
+                }
+
+                Thread.Sleep(5);
+            }
+
+            DrainDestroyWork(pump);
+        }
+
+        private static void DrainDestroyWork(DestroyPumpContext pump)
+        {
+            pump.Drain();
+            WebRTC.ExecutePendingTasks(0);
+            pump.Drain();
+        }
+
+        /// <summary>
+        /// Queues continuations started while <see cref="IStreamVideoClientEventsListener.Destroy"/> is blocking
+        /// the calling thread and runs them when that thread drains the queue.
+        /// </summary>
+        private sealed class DestroyPumpContext : SynchronizationContext
+        {
+            public override void Post(SendOrPostCallback callback, object state)
+            {
+                _queue.Enqueue(new WorkItem(callback, state));
+            }
+
+            public override void Send(SendOrPostCallback callback, object state)
+            {
+                if (Thread.CurrentThread.ManagedThreadId == _threadId)
+                {
+                    callback(state);
+                    return;
+                }
+
+                using (var done = new ManualResetEventSlim(false))
+                {
+                    Exception failure = null;
+                    Post(_ =>
+                    {
+                        try
+                        {
+                            callback(state);
+                        }
+                        catch (Exception exception)
+                        {
+                            failure = exception;
+                        }
+                        finally
+                        {
+                            done.Set();
+                        }
+                    }, null);
+
+                    done.Wait();
+                    if (failure != null)
+                    {
+                        throw new AggregateException(failure);
+                    }
+                }
+            }
+
+            public void Drain()
+            {
+                while (_queue.TryDequeue(out var work))
+                {
+                    work.Callback(work.State);
+                }
+            }
+
+            private readonly int _threadId = Thread.CurrentThread.ManagedThreadId;
+            private readonly ConcurrentQueue<WorkItem> _queue = new ConcurrentQueue<WorkItem>();
+
+            private readonly struct WorkItem
+            {
+                public WorkItem(SendOrPostCallback callback, object state)
+                {
+                    Callback = callback;
+                    State = state;
+                }
+
+                public SendOrPostCallback Callback { get; }
+                public object State { get; }
+            }
         }
     }
 }

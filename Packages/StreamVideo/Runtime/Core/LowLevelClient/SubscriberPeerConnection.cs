@@ -20,6 +20,12 @@ namespace StreamVideo.Core.LowLevelClient
         {
         }
 
+        protected SubscriberPeerConnection(ILogs logs, Tracer tracer,
+            ISerializer serializer, ISfuClient sfuClient)
+            : base(logs, StreamPeerType.Subscriber, tracer, serializer, sfuClient)
+        {
+        }
+
         public override async Task RestartIce()
         {
             if (SignalingState == RTCSignalingState.HaveRemoteOffer)
@@ -28,7 +34,7 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
-            if (PeerConnection.ConnectionState == RTCPeerConnectionState.New)
+            if (ConnectionState == RTCPeerConnectionState.New)
             {
                 Logs.InfoIfDebug("ICE connection is not yet established, skipping restart");
                 return;

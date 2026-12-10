@@ -553,7 +553,10 @@ namespace StreamVideo.Core.StatefulModels
             Id = dto.Id;
             Ingress = cache.TryUpdateOrCreateFromDto(Ingress, dto.Ingress);
             Recording = dto.Recording;
-            Session = cache.TryUpdateOrCreateFromDto(Session, dto.Session);
+            if (dto.Session != null || Session == null)
+            {
+                Session = cache.TryUpdateOrCreateFromDto(Session, dto.Session);
+            }
             Settings = cache.TryUpdateOrCreateFromDto(Settings, dto.Settings);
             StartsAt = dto.StartsAt;
             Team = dto.Team;
@@ -708,6 +711,7 @@ namespace StreamVideo.Core.StatefulModels
             _applyingJoinParticipants = true;
             try
             {
+                Session ??= new CallSession();
                 ((IStateLoadableFrom<CallState, CallSession>)Session).LoadFromDto(joinResponse.CallState, Cache);
                 UpdateServerPins(joinResponse.CallState?.Pins);
             }

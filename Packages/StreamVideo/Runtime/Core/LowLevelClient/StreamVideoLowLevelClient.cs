@@ -477,6 +477,17 @@ namespace StreamVideo.Core.LowLevelClient
 #endif
         }
 
+        internal async Task<bool> TryRefreshAuthTokenAsync(CancellationToken cancellationToken = default)
+        {
+            if (_tokenProvider == null)
+            {
+                return false;
+            }
+
+            await RefreshAuthTokenFromProviderAsync(cancellationToken);
+            return true;
+        }
+
         private async Task RefreshAuthTokenFromProviderAsync(CancellationToken cancellationToken = default)
         {
 #if STREAM_DEBUG_ENABLED

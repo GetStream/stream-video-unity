@@ -53,6 +53,12 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             string subscriberOfferSdp, string publisherOfferSdp);
         Task<JoinResponse> ConnectAsync(SfuConnectRequest request, CancellationToken cancellationToken = default);
         Task DisconnectAsync(WebSocketCloseStatus closeStatus, string closeMessage);
+
+        /// <summary>
+        /// Closes the socket without sending LeaveCallRequest, so the SFU keeps the session for a FAST reconnect.
+        /// </summary>
+        Task DisconnectWithoutLeaveAsync(WebSocketCloseStatus closeStatus, string closeMessage);
+
         void DebugMarkAsOld();
     }
 }

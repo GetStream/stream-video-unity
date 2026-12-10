@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Net.WebSockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
@@ -87,6 +88,19 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
         public void DebugMarkAsOld() => LogsPrefix = "[Old SFU WS]";
 
+        public async Task DisconnectWithoutLeaveAsync(WebSocketCloseStatus closeStatus, string closeMessage)
+        {
+            _skipLeaveCallRequest = true;
+            try
+            {
+                await DisconnectAsync(closeStatus, closeMessage);
+            }
+            finally
+            {
+                _skipLeaveCallRequest = false;
+            }
+        }
+
         public void SendLeaveCallRequest(string reason = "")
         {
             if (string.IsNullOrEmpty(_sessionId))
@@ -152,6 +166,8 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
             var joinEventReceivedCompletionSource = new TaskCompletionSource<JoinResponse>(cancellationToken);
             _joinEventReceivedCompletionSource = joinEventReceivedCompletionSource;
+            using var cancellationRegistration = cancellationToken.Register(
+                () => joinEventReceivedCompletionSource.TrySetCanceled(cancellationToken));
 
             try
             {
@@ -308,6 +324,11 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
                 case SfuEvent.EventPayloadOneofCase.Error:
                     if (!TryRejectPendingJoin(sfuEvent.Error))
                     {
+                        if (sfuEvent.Error.ReconnectStrategy != WebsocketReconnectStrategy.Unspecified)
+                        {
+                            JoinReceived = false;
+                        }
+
                         Error?.Invoke(sfuEvent.Error);
                     }
 
@@ -351,6 +372,12 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             JoinReceived = false;
             
             WebsocketClient.ClearSendQueue();
+
+            if (_skipLeaveCallRequest)
+            {
+                await base.OnDisconnectingAsync(closeMessage);
+                return;
+            }
             
             using (new TimeLogScope("Sending leave call request", Logs.Info))
             {
@@ -392,6 +419,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         private string _sfuUrl;
         private string _sfuToken;
         private Tracer _tracer;
+        private bool _skipLeaveCallRequest;
 
         private TaskCompletionSource<JoinResponse> _joinEventReceivedCompletionSource;
 

@@ -33,7 +33,7 @@ namespace StreamVideo.Core.LowLevelClient.API.Internal
         Task<StopLiveResponseInternalDTO> StopLiveAsync(StreamCallType callType, string callId);
 
         Task<JoinCallResponseInternalDTO> JoinCallAsync(StreamCallType callType, string callId,
-            JoinCallRequestInternalDTO joinCallRequest);
+            JoinCallRequestInternalDTO joinCallRequest, CancellationToken cancellationToken = default);
 
         Task<EndCallResponseInternalDTO> EndCallAsync(StreamCallType callType, string callId);
 

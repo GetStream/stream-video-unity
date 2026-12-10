@@ -87,7 +87,7 @@ namespace StreamVideo.Core.LowLevelClient
             return null;
         }
 
-        public IEnumerable<TrackType> PublishedTrackOrder => _publishedTrackOrder;
+        public virtual IEnumerable<TrackType> PublishedTrackOrder => _publishedTrackOrder;
 
         // Full: 704×576  -> half: 352×288 -> quarter: 176×144 <- We want the smallest resolution to be above 96x96
         public static VideoResolution MinimumSafeTargetResolution => new VideoResolution(704, 576);
@@ -118,6 +118,26 @@ namespace StreamVideo.Core.LowLevelClient
             _mediaInputProvider.PublisherVideoTrackIsEnabledChanged += OnPublisherVideoTrackIsEnabledChanged;
         }
 
+        protected PublisherPeerConnection(ILogs logs, IMediaInputProvider mediaInputProvider,
+            IStreamAudioConfig audioConfig, PublisherVideoSettings publisherVideoSettings,
+            ISfuClient sfuClient, Tracer tracer, ISerializer serializer,
+            BackgroundFilterController backgroundFilterController = null)
+            : base(logs, StreamPeerType.Publisher, tracer, serializer, sfuClient)
+        {
+            _mediaInputProvider = mediaInputProvider ?? throw new ArgumentNullException(nameof(mediaInputProvider));
+            _audioConfig = audioConfig ?? throw new ArgumentNullException(nameof(audioConfig));
+            _publisherVideoSettings = publisherVideoSettings ??
+                                      throw new ArgumentNullException(nameof(publisherVideoSettings));
+            _backgroundFilterController = backgroundFilterController;
+
+            _mediaInputProvider.AudioInputChanged += OnAudioInputChanged;
+            _mediaInputProvider.VideoSceneInputChanged += OnVideoSceneInputChanged;
+            _mediaInputProvider.VideoInputChanged += OnVideoInputChanged;
+
+            _mediaInputProvider.PublisherAudioTrackIsEnabledChanged += OnPublisherAudioTrackIsEnabledChanged;
+            _mediaInputProvider.PublisherVideoTrackIsEnabledChanged += OnPublisherVideoTrackIsEnabledChanged;
+        }
+
         public PublisherVideoSettings GetLatestVideoSettings()
         {
             if (_publisherVideoSettings == null)
@@ -133,7 +153,7 @@ namespace StreamVideo.Core.LowLevelClient
         /// <summary>
         /// Init publisher track in a separate method so that RtcSession can subscribe to events before creating tracks
         /// </summary>
-        public async Task InitPublisherTracksAsync()
+        public virtual async Task InitPublisherTracksAsync()
         {
             // Create both transceivers WITHOUT individual negotiations to avoid concurrent negotiate calls
             // which would cause "m-lines order mismatch" errors
@@ -292,7 +312,7 @@ namespace StreamVideo.Core.LowLevelClient
         /// Apply quality changes requested by the SFU. Enables/disables simulcast layers and updates
         /// encoding parameters (bitrate, framerate, resolution scale) to match current subscriber demands.
         /// </summary>
-        public void ChangePublishQuality(SfuEvents.VideoSender videoSenderSettings)
+        public virtual void ChangePublishQuality(SfuEvents.VideoSender videoSenderSettings)
         {
             if (videoSenderSettings.TrackType != TrackType.Video)
             {
@@ -565,7 +585,7 @@ namespace StreamVideo.Core.LowLevelClient
         /// <summary>
         /// Returns the list of published tracks for the reconnect flow
         /// </summary>
-        public IEnumerable<TrackInfo> GetAnnouncedTracksForReconnect()
+        public virtual IEnumerable<TrackInfo> GetAnnouncedTracksForReconnect()
         {
             string sdp;
             try
@@ -771,7 +791,7 @@ namespace StreamVideo.Core.LowLevelClient
             TryClearVideoTrack();
 
             ReleasePublisherVideoTrackTexture();
-            _videoRotator.Dispose();
+            _videoRotator?.Dispose();
             
             base.OnDisposing();
         }
@@ -882,7 +902,7 @@ namespace StreamVideo.Core.LowLevelClient
         private RTCRtpTransceiver _videoTransceiver;
         private RTCRtpTransceiver _audioTransceiver;
 
-        private void SavePublishedTrackOrder(TrackType type)
+        protected void SavePublishedTrackOrder(TrackType type)
         {
             if (_publishedTrackOrder.Contains(type))
             {
@@ -1227,6 +1247,16 @@ namespace StreamVideo.Core.LowLevelClient
         /// Set to false during InitPublisherTracks to avoid concurrent negotiations.</param>
         private void ReplacePublisherAudioTrack(bool negotiate = true)
         {
+            if (PeerConnection == null)
+            {
+                if (_mediaInputProvider.PublisherAudioTrackIsEnabled)
+                {
+                    SavePublishedTrackOrder(TrackType.Audio);
+                }
+
+                return;
+            }
+
             var isActive = _mediaInputProvider.AudioInput != null && _mediaInputProvider.PublisherAudioTrackIsEnabled;
             if (!isActive)
             {
@@ -1281,6 +1311,16 @@ namespace StreamVideo.Core.LowLevelClient
         /// Set to false during InitPublisherTracks to avoid concurrent negotiations.</param>
         private void ReplacePublisherVideoTrack(bool negotiate = true)
         {
+            if (PeerConnection == null)
+            {
+                if (_mediaInputProvider.PublisherVideoTrackIsEnabled)
+                {
+                    SavePublishedTrackOrder(TrackType.Video);
+                }
+
+                return;
+            }
+
             var isActive = _mediaInputProvider.VideoInput != null && _mediaInputProvider.PublisherVideoTrackIsEnabled;
             if (!isActive)
             {

@@ -84,7 +84,10 @@ The fork keeps the upstream `Unity.WebRTC` namespace and the native library name
 
 ## Related repo skills
 
+- `stream-address-review`: evaluates unresolved PR review comments and fixes valid issues on the existing branch.
 - `stream-compare-reference-sdks`: explicit-invocation comparison with the JavaScript, Swift, and Android SDKs from sibling checkouts.
+- `stream-explain-task`: investigates a task, explains the current code and a proposed solution, and implements only after approval.
+- `stream-fix-tests`: diagnoses failing PR tests and CI and fixes the root cause.
 - `stream-generate-spec`: turns an accepted design into an implementation spec.
 - `stream-review-branch`: reviews an implemented branch before merge.
 - `write-test`: test conventions.

@@ -500,10 +500,38 @@ namespace StreamVideo.Core
         private readonly StreamVideo.Core.IssueReporters.IFeedbackReporter _feedbackReporter;
 #endif
 
+        private string CurrentOrJoiningCallCid
+        {
+            get
+            {
+                if (ActiveCall != null)
+                {
+                    return ActiveCall.Cid;
+                }
+
+                var rtcSession = InternalLowLevelClient.RtcSession;
+                if (rtcSession.CallState == CallingState.Joining &&
+                    !string.IsNullOrEmpty(rtcSession.CurrentJoinCallData.Id))
+                {
+                    return $"{rtcSession.CurrentJoinCallData.Type}:{rtcSession.CurrentJoinCallData.Id}";
+                }
+
+                return null;
+            }
+        }
+
         private async Task LeaveCallAsync(IStreamCall call)
         {
             try
             {
+                var activeOrJoiningCid = CurrentOrJoiningCallCid;
+                if (call == null || activeOrJoiningCid == null || call.Cid != activeOrJoiningCid)
+                {
+                    _logs.Warning(
+                        $"{nameof(LeaveCallAsync)}: Ignoring leave request for call `{call?.Cid}` because active call is `{activeOrJoiningCid}`.");
+                    return;
+                }
+
                 var callState = InternalLowLevelClient.RtcSession.CallState;
                 if (callState == CallingState.Leaving || callState == CallingState.Left)
                 {
@@ -655,7 +683,7 @@ namespace StreamVideo.Core
 
         private void OnInternalCallEndedEvent(CallEndedEventInternalDTO eventData)
         {
-            var call = _cache.TryCreateOrUpdate(eventData.Call);
+            var call = _cache.TryCreateOrUpdate(eventData?.Call);
             if (call == null)
             {
                 _logs.Error($"Received call ended event for a call that doesn't exist. {nameof(eventData.Call.Cid)}:" +
@@ -663,8 +691,11 @@ namespace StreamVideo.Core
                 return;
             }
 
-            if (ActiveCall == null || ActiveCall.Cid != call.Cid)
+            var activeOrJoiningCid = CurrentOrJoiningCallCid;
+            if (activeOrJoiningCid == null || call.Cid != activeOrJoiningCid)
             {
+                _logs.Warning(
+                    $"Ignoring call.ended event for `{call.Cid}` because active call is `{activeOrJoiningCid}`.");
                 return;
             }
 

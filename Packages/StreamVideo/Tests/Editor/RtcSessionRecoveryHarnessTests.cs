@@ -131,7 +131,7 @@ namespace StreamVideo.Tests.Editor
             => When_r13_network_handover_without_offline_gap_expect_fast_reconnect_and_ice_restart_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
-        // R-14: FAST attempts keep failing -> escalates to REJOIN after 3 attempts preserving previous_session_id and preferences
+        // R-14: FAST attempts keep failing -> escalates to REJOIN after the FAST retries are exhausted, preserving previous_session_id and preferences
         [UnityTest]
         public IEnumerator When_r14_fast_attempts_keep_failing_expect_escalation_to_rejoin_with_original_previous_session_id()
             => When_r14_fast_attempts_keep_failing_expect_escalation_to_rejoin_with_original_previous_session_id_Async()
@@ -212,6 +212,12 @@ namespace StreamVideo.Tests.Editor
         [UnityTest]
         public IEnumerator When_leave_called_during_join_retry_delay_expect_no_further_join_attempt_and_state_left()
             => When_leave_called_during_join_retry_delay_expect_no_further_join_attempt_and_state_left_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        // R-20c: IStreamCall.LeaveAsync during the delay between join attempts -> passes the active-call guard and stops the join
+        [UnityTest]
+        public IEnumerator When_call_leave_async_called_during_join_retry_delay_expect_no_further_join_attempt()
+            => When_call_leave_async_called_during_join_retry_delay_expect_no_further_join_attempt_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         // R-08b: FAST recovery after ParticipantSignalLost must keep the SFU session
@@ -571,17 +577,21 @@ namespace StreamVideo.Tests.Editor
             // User explicitly disables incoming audio for remote-session-1 before reconnect
             _harness.Session.UpdateIncomingAudioRequested("remote-session-1", false);
 
-            // Fail all 3 FAST attempts (CallRejoinMaxFastAttempts = 3), then let the escalated REJOIN succeed
-            _harness.Sfu.FailNextSocketConnects(RtcSession.CallRejoinMaxFastAttempts);
+            // Fail the initial FAST attempt plus CallRejoinMaxFastAttempts FAST retries, then let the escalated REJOIN succeed
+            var coordinatorJoinsBeforeReconnect = _harness.Coordinator.JoinRequests.Count;
+            _harness.Sfu.FailNextSocketConnects(RtcSession.CallRejoinMaxFastAttempts + 1);
             _harness.Sfu.SimulateUnexpectedDisconnect();
-            await _harness.SettleAsync(24);
+            await _harness.SettleAsync(32);
 
             Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
-                "R-14: After 3 failed FAST attempts, RtcSession must escalate to REJOIN and recover to Joined.");
+                "R-14: After the FAST attempts are exhausted, RtcSession must escalate to REJOIN and recover to Joined.");
+            Assert.That(_harness.Coordinator.JoinRequests.Count - coordinatorJoinsBeforeReconnect, Is.EqualTo(1),
+                "R-14: All simulated connect failures must be consumed by FAST attempts, so a single REJOIN succeeds. " +
+                "Escalating earlier would spend a failure on REJOIN and require a second coordinator join.");
 
             var lastJoin = _harness.Sfu.JoinRequests.Last();
             Assert.That(lastJoin.ReconnectDetails.Strategy, Is.EqualTo(WebsocketReconnectStrategy.Rejoin),
-                "R-14: The successful attempt after 3 failed FAST attempts must be REJOIN.");
+                "R-14: The successful attempt after the failed FAST attempts must be REJOIN.");
             Assert.That(lastJoin.ReconnectDetails.PreviousSessionId, Is.EqualTo(initialSessionId),
                 "R-14: Failed FAST attempts must not wipe SessionId; escalated REJOIN must carry the original PreviousSessionId.");
             Assert.That(
@@ -850,10 +860,10 @@ namespace StreamVideo.Tests.Editor
             await _harness.ConnectAndJoinAsync();
             _harness.Session.EnableFastToRejoinEscalation = false;
 
-            // Fail 3 FAST attempts, then allow the 4th attempt to succeed
-            _harness.Sfu.FailNextSocketConnects(RtcSession.CallRejoinMaxFastAttempts);
+            // Fail as many FAST attempts as R-14 does, then allow the next attempt to succeed
+            _harness.Sfu.FailNextSocketConnects(RtcSession.CallRejoinMaxFastAttempts + 1);
             _harness.Sfu.SimulateUnexpectedDisconnect();
-            await _harness.SettleAsync(24);
+            await _harness.SettleAsync(32);
 
             var escalatedToRejoin = _harness.Sfu.JoinRequests
                 .Skip(1)
@@ -960,6 +970,49 @@ namespace StreamVideo.Tests.Editor
                 "R-20b: Leave during the join retry delay must end in Left and never resurrect the session.");
             Assert.That(_harness.Session.ActiveCall, Is.Null,
                 "R-20b: Leave during the join retry delay must leave ActiveCall null.");
+        }
+
+        private async Task When_call_leave_async_called_during_join_retry_delay_expect_no_further_join_attempt_Async()
+        {
+            var credentials = new AuthCredentials(
+                "test-api-key",
+                "user-1",
+                StreamVideoClient.CreateDeveloperAuthToken("user-1"));
+            await _harness.Client.ConnectUserAsync(credentials);
+            var call = await _harness.Client.GetCallAsync(StreamCallType.Default, "call-retry-gap");
+
+            _harness.Clock.AutoAdvanceShortDelays = false;
+            _harness.Coordinator.FailNextJoinRequests(1, code: 500, unrecoverable: false, message: "Temporary outage");
+
+            var joinTask = _harness.Client.JoinCallAsync(StreamCallType.Default, "call-retry-gap", create: true,
+                ring: false, notify: false);
+            await _harness.SettleAsync(4);
+
+            Assert.That(_harness.Clock.RequestedDelays, Does.Contain(TimeSpan.FromMilliseconds(500)),
+                "R-20c: Join must be waiting in the retry delay when the leave is requested.");
+            Assert.That(_harness.Session.CallState, Is.Not.EqualTo(CallingState.Joining),
+                "R-20c: Precondition: CallState is restored to its pre-join value during the retry delay.");
+            Assert.That(_harness.Client.ActiveCall, Is.Null,
+                "R-20c: Precondition: ActiveCall is not set yet during the retry delay.");
+
+            await call.LeaveAsync();
+            await _harness.AdvanceSecondsAsync(1);
+
+            try
+            {
+                await joinTask;
+                Assert.Fail("R-20c: IStreamCall.LeaveAsync during the join retry delay must cancel the join task.");
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
+            Assert.That(_harness.Coordinator.JoinRequests.Count, Is.EqualTo(1),
+                "R-20c: No further coordinator join may be sent after IStreamCall.LeaveAsync.");
+            Assert.That(_harness.Sfu.JoinRequests.Count, Is.EqualTo(0),
+                "R-20c: No SFU join may be sent after IStreamCall.LeaveAsync.");
+            Assert.That(_harness.Client.ActiveCall, Is.Null,
+                "R-20c: IStreamCall.LeaveAsync during the join retry delay must leave ActiveCall null.");
         }
 
         private async Task When_fast_reconnect_after_participant_signal_lost_expect_no_leave_request_for_resumed_session_Async()

@@ -510,7 +510,7 @@ namespace StreamVideo.Core
                 }
 
                 var rtcSession = InternalLowLevelClient.RtcSession;
-                if (rtcSession.CallState == CallingState.Joining &&
+                if ((rtcSession.CallState == CallingState.Joining || rtcSession.IsJoinInProgress) &&
                     !string.IsNullOrEmpty(rtcSession.CurrentJoinCallData.Id))
                 {
                     return $"{rtcSession.CurrentJoinCallData.Type}:{rtcSession.CurrentJoinCallData.Id}";

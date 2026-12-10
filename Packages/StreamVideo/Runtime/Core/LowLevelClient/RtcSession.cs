@@ -478,52 +478,60 @@ namespace StreamVideo.Core.LowLevelClient
             var joinFailsPerSfu = new Dictionary<string, int>();
             var seenSfuIds = new List<string>();
             _stopRequestedDuringJoin = false;
+            IsJoinInProgress = true;
 
-            for (var attempt = 0; attempt < CallJoinMaxRetries; attempt++)
+            try
             {
-                try
+                for (var attempt = 0; attempt < CallJoinMaxRetries; attempt++)
                 {
-                    _lastJoinCallCredentials = null;
-                    await JoinAttemptAsync(joinCallData, cancellationToken);
-                    _joinCallData = _joinCallData.WithoutMigration();
-                    return;
+                    try
+                    {
+                        _lastJoinCallCredentials = null;
+                        await JoinAttemptAsync(joinCallData, cancellationToken);
+                        _joinCallData = _joinCallData.WithoutMigration();
+                        return;
+                    }
+                    catch (Exception exception)
+                    {
+                        _logs.Warning($"Failed to join call `{joinCallData.Id}`, attempt: {attempt}");
+
+                        if (_stopRequestedDuringJoin ||
+                            CallState == CallingState.Leaving ||
+                            cancellationToken.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+
+                        if (exception is StreamApiException apiException && apiException.Unrecoverable)
+                        {
+                            throw;
+                        }
+
+                        joinCallData = ApplySfuJoinFailure(
+                            joinFailsPerSfu,
+                            seenSfuIds,
+                            joinCallData,
+                            LastJoinedSfuEdgeName,
+                            IsImmediateSfuExclusion(exception));
+
+                        if (attempt == CallJoinMaxRetries - 1)
+                        {
+                            throw;
+                        }
+
+                        //StreamTODO: randomize a bit
+                        await JoinRetryDelay(cancellationToken);
+
+                        if (_stopRequestedDuringJoin || CallState == CallingState.Leaving)
+                        {
+                            throw new OperationCanceledException("Call was left while waiting to retry the join.");
+                        }
+                    }
                 }
-                catch (Exception exception)
-                {
-                    _logs.Warning($"Failed to join call `{joinCallData.Id}`, attempt: {attempt}");
-
-                    if (_stopRequestedDuringJoin ||
-                        CallState == CallingState.Leaving ||
-                        cancellationToken.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-
-                    if (exception is StreamApiException apiException && apiException.Unrecoverable)
-                    {
-                        throw;
-                    }
-
-                    joinCallData = ApplySfuJoinFailure(
-                        joinFailsPerSfu,
-                        seenSfuIds,
-                        joinCallData,
-                        LastJoinedSfuEdgeName,
-                        IsImmediateSfuExclusion(exception));
-
-                    if (attempt == CallJoinMaxRetries - 1)
-                    {
-                        throw;
-                    }
-
-                    //StreamTODO: randomize a bit
-                    await JoinRetryDelay(cancellationToken);
-
-                    if (_stopRequestedDuringJoin || CallState == CallingState.Leaving)
-                    {
-                        throw new OperationCanceledException("Call was left while waiting to retry the join.");
-                    }
-                }
+            }
+            finally
+            {
+                IsJoinInProgress = false;
             }
         }
 
@@ -544,6 +552,12 @@ namespace StreamVideo.Core.LowLevelClient
         }
 
         internal JoinCallData CurrentJoinCallData => _joinCallData;
+
+        /// <summary>
+        /// True for the whole <see cref="Join"/> retry loop, including the delays between attempts
+        /// when <see cref="CallState"/> is temporarily restored to its pre-join value.
+        /// </summary>
+        internal bool IsJoinInProgress { get; private set; }
 
         internal static JoinCallData ApplySfuJoinFailure(
             IDictionary<string, int> failuresBySfu,
@@ -1438,8 +1452,6 @@ namespace StreamVideo.Core.LowLevelClient
                         var peerConnectionsHealthy = ArePeerConnectionsHealthy();
                         var fastRejected = e is FastReconnectRejectedException;
 
-                        attempt++;
-
                         // don't immediately switch to the REJOIN strategy, but instead attempt
                         // to reconnect with the FAST strategy for a few times before switching.
                         // in some cases, we immediately switch to the REJOIN strategy.
@@ -1448,6 +1460,8 @@ namespace StreamVideo.Core.LowLevelClient
                                            (EnableFastToRejoinEscalation &&
                                             (fastRejected || fastReconnectTimeout || attempt >= CallRejoinMaxFastAttempts ||
                                              !peerConnectionsHealthy));
+
+                        attempt++;
 
                         _reconnectStrategy
                             = shouldRejoin ? WebsocketReconnectStrategy.Rejoin : WebsocketReconnectStrategy.Fast;

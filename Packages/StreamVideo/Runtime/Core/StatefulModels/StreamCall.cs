@@ -1217,13 +1217,51 @@ namespace StreamVideo.Core.StatefulModels
 
         private void UpdateSortedParticipants()
         {
-            _participantComparer.Reset();
-            _sortedParticipants.Sort(_participantComparer);
-
-            if (_participantComparer.OrderChanged)
+            using (new ListPoolScope<IStreamVideoCallParticipant>(out var previousOrder))
             {
-                SortedParticipantsUpdated.SafeInvoke(Logs);
+                for (var i = 0; i < _sortedParticipants.Count; i++)
+                {
+                    previousOrder.Add(_sortedParticipants[i]);
+                }
+
+                _sortedParticipants.Clear();
+
+                var participants = Participants;
+                if (participants != null)
+                {
+                    for (var i = 0; i < participants.Count; i++)
+                    {
+                        _sortedParticipants.Add(participants[i]);
+                    }
+                }
+
+                _participantComparer.Reset();
+                var sorted = _sortedParticipants
+                    .OrderBy(participant => participant, _participantComparer)
+                    .ToList();
+                _sortedParticipants.Clear();
+                _sortedParticipants.AddRange(sorted);
+
+                if (previousOrder.Count == _sortedParticipants.Count)
+                {
+                    var orderChanged = false;
+                    for (var i = 0; i < previousOrder.Count; i++)
+                    {
+                        if (!ReferenceEquals(previousOrder[i], _sortedParticipants[i]))
+                        {
+                            orderChanged = true;
+                            break;
+                        }
+                    }
+
+                    if (!orderChanged)
+                    {
+                        return;
+                    }
+                }
             }
+
+            SortedParticipantsUpdated.SafeInvoke(Logs);
         }
 
         private void UpdateMembersFromDto(IEnumerable<MemberResponseInternalDTO> membersDtos)

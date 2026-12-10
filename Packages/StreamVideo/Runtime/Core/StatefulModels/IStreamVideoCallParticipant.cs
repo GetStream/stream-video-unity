@@ -48,7 +48,8 @@ namespace StreamVideo.Core.StatefulModels
         bool IsVideoEnabled { get; }
         
         /// <summary>
-        /// Is this participant currently streaming an audio track
+        /// Whether this participant is currently sending microphone audio.
+        /// Remote participants use the received audio track. The local participant uses the publisher microphone and does not need a received audio track.
         /// </summary>
         bool IsAudioEnabled { get; }
         

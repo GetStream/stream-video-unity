@@ -85,7 +85,9 @@ namespace StreamVideo.Libs.Websockets
             }
 
             _uri = serverUri ?? throw new ArgumentNullException(nameof(serverUri));
-            AdvanceGeneration();
+            var generation = Interlocked.Increment(ref _socketGeneration);
+            WebSocket client;
+            CancellationToken connectionToken;
 
             try
             {
@@ -94,14 +96,26 @@ namespace StreamVideo.Libs.Websockets
                 ClearQueues();
                 cancellationToken.ThrowIfCancellationRequested();
                 _connectionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                connectionToken = _connectionCts.Token;
                 
 #if STREAM_DEBUG_ENABLED
                 _logs.Warning($"[{_debugTag}] {nameof(ConnectAsync)} to `{serverUri}`");
 #endif
 
-                _internalClient = _connectSocketAsync != null
-                    ? await _connectSocketAsync(_uri, _connectionCts.Token)
-                    : await ConnectDefaultSocketAsync(_uri, _connectionCts.Token);
+                if (_connectSocketAsync != null)
+                {
+                    client = await _connectSocketAsync(_uri, connectionToken);
+                    _internalClient = client;
+                }
+                else
+                {
+                    var clientWebSocket = new ClientWebSocket();
+                    clientWebSocket.Options.SetRequestHeader("User-Agent", "unity-video-sdk-ws-client");
+                    clientWebSocket.Options.SetRequestHeader("Host", serverUri.Host);
+                    client = clientWebSocket;
+                    _internalClient = client;
+                    await clientWebSocket.ConnectAsync(_uri, connectionToken);
+                }
             }
             catch (OperationCanceledException e)
             {
@@ -135,9 +149,17 @@ namespace StreamVideo.Libs.Websockets
                 throw;
             }
 
-            var generation = Volatile.Read(ref _socketGeneration);
-            var client = _internalClient;
-            var connectionToken = _connectionCts.Token;
+            // A disconnect or newer connect during the handshake owns the shared state now,
+            // so this socket must not be published as connected.
+            if (generation != Volatile.Read(ref _socketGeneration))
+            {
+                if (Interlocked.CompareExchange(ref _internalClient, null, client) == client)
+                {
+                    client.Dispose();
+                }
+
+                throw new OperationCanceledException("Connection was closed before the handshake completed.");
+            }
 
             _backgroundSendTimer = new Timer(SendMessagesCallback, null, 0, UpdatePeriod);
             _backgroundReceiveTask = Task.Run(() => ReceiveMessagesLoopAsync(client, connectionToken, generation));
@@ -194,7 +216,8 @@ namespace StreamVideo.Libs.Websockets
         public async Task DisconnectAsync(WebSocketCloseStatus closeStatus, string closeMessage)
         {
             LogInfoIfDebugMode($"[{_debugTag}] Disconnect");
-            var generation = Volatile.Read(ref _socketGeneration);
+            // Late close or failure continuations from the disconnected socket must not raise Disconnected again.
+            var generation = Interlocked.Increment(ref _socketGeneration);
             await DisposeResourcesAsync(closeStatus, closeMessage);
 
             if (Volatile.Read(ref _socketGeneration) != generation)
@@ -280,25 +303,6 @@ namespace StreamVideo.Libs.Websockets
         private CancellationTokenSource _connectionCts;
         private int _socketGeneration;
         private int _serverCloseGeneration = NoServerClose;
-
-        private static async Task<WebSocket> ConnectDefaultSocketAsync(
-            Uri serverUri,
-            CancellationToken cancellationToken)
-        {
-            var client = new ClientWebSocket();
-            try
-            {
-                client.Options.SetRequestHeader("User-Agent", "unity-video-sdk-ws-client");
-                client.Options.SetRequestHeader("Host", serverUri.Host);
-                await client.ConnectAsync(serverUri, cancellationToken);
-                return client;
-            }
-            catch
-            {
-                client.Dispose();
-                throw;
-            }
-        }
 
         private void SignalReceiveQueueSpaceAvailable()
         {

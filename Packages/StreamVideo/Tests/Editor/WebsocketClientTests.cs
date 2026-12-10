@@ -143,6 +143,16 @@ namespace StreamVideo.Tests.Editor
                 .RunAsIEnumerator();
 
         [UnityTest]
+        public IEnumerator When_server_close_races_user_disconnect_expect_disconnected_raised_once()
+            => When_server_close_races_user_disconnect_expect_disconnected_raised_once_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_disconnect_runs_during_handshake_expect_connect_canceled_and_socket_disposed()
+            => When_disconnect_runs_during_handshake_expect_connect_canceled_and_socket_disposed_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
         public IEnumerator When_receive_fails_with_non_websocket_exception_expect_disconnect_on_update()
             => When_receive_fails_with_non_websocket_exception_expect_disconnect_on_update_Async()
                 .RunAsIEnumerator();
@@ -326,6 +336,72 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(disconnected, Is.True,
                 "Disconnected must be raised on the first Update after the pre-close messages are dequeued.");
+        }
+
+        private static async Task When_server_close_races_user_disconnect_expect_disconnected_raised_once_Async()
+        {
+            using var fakeSocket = new FakeWebSocket();
+            var disconnectedCount = 0;
+            using var client = new WebsocketClient(
+                Substitute.For<ILogs>(),
+                (_, _) => Task.FromResult<WebSocket>(fakeSocket));
+            client.Disconnected += () => disconnectedCount++;
+
+            await client.ConnectAsync(new Uri("ws://localhost:3031/ws"), CancellationToken.None);
+
+            fakeSocket.BlockDispose();
+            try
+            {
+                fakeSocket.EnqueueCloseFrame();
+                await TestUtils.WaitUntilAsync(
+                    () => fakeSocket.IsDisposed,
+                    "The server close must start releasing the socket.",
+                    timeoutMs: 1000);
+
+                await client.DisconnectAsync(WebSocketCloseStatus.NormalClosure, "user left");
+
+                Assert.That(disconnectedCount, Is.EqualTo(1),
+                    "DisconnectAsync must raise Disconnected while the server close is still releasing the socket.");
+            }
+            finally
+            {
+                fakeSocket.ReleaseDispose();
+            }
+
+            await TestUtils.WaitUntilAsync(
+                () => fakeSocket.HasDisposeReturned,
+                "The server close must finish releasing the socket.",
+                timeoutMs: 1000);
+            await Task.Delay(50);
+            client.Update();
+
+            Assert.That(disconnectedCount, Is.EqualTo(1),
+                "A server close that raced a user disconnect must not raise Disconnected a second time.");
+        }
+
+        private static async Task When_disconnect_runs_during_handshake_expect_connect_canceled_and_socket_disposed_Async()
+        {
+            using var fakeSocket = new FakeWebSocket();
+            var handshake = new TaskCompletionSource<WebSocket>();
+            var connected = false;
+            using var client = new WebsocketClient(
+                Substitute.For<ILogs>(),
+                (_, _) => handshake.Task);
+            client.Connected += () => connected = true;
+
+            var connectTask = client.ConnectAsync(new Uri("ws://localhost:3031/ws"), CancellationToken.None);
+            await client.DisconnectAsync(WebSocketCloseStatus.NormalClosure, "user left");
+            handshake.SetResult(fakeSocket);
+            await WaitForCompletionAsync(connectTask);
+
+            Assert.That(connectTask.IsCanceled, Is.True,
+                "A connect whose handshake finishes after DisconnectAsync must end as canceled.");
+            Assert.That(connected, Is.False,
+                "Connected must not be raised for a socket that was disconnected during the handshake.");
+            Assert.That(client.State, Is.EqualTo(WebSocketState.None),
+                "The socket from a disconnected handshake must not become the current socket.");
+            Assert.That(fakeSocket.IsDisposed, Is.True,
+                "The socket from a disconnected handshake must be disposed.");
         }
 
         private static async Task When_receive_fails_with_non_websocket_exception_expect_disconnect_on_update_Async()
@@ -512,6 +588,8 @@ namespace StreamVideo.Tests.Editor
         private sealed class FakeWebSocket : WebSocket
         {
             public int ReceiveCallCount => Volatile.Read(ref _receiveCallCount);
+            public bool IsDisposed => _isDisposed;
+            public bool HasDisposeReturned => _hasDisposeReturned;
 
             public override WebSocketCloseStatus? CloseStatus => _closeStatus;
             public override string CloseStatusDescription => _closeStatusDescription;
@@ -588,9 +666,16 @@ namespace StreamVideo.Tests.Editor
                 return Task.CompletedTask;
             }
 
+            public void BlockDispose() => _disposeGate.Reset();
+
+            public void ReleaseDispose() => _disposeGate.Set();
+
             public override void Dispose()
             {
                 _state = WebSocketState.Closed;
+                _isDisposed = true;
+                _disposeGate.Wait();
+                _hasDisposeReturned = true;
             }
 
             public override async Task<WebSocketReceiveResult> ReceiveAsync(
@@ -660,7 +745,10 @@ namespace StreamVideo.Tests.Editor
 
             private readonly ConcurrentQueue<Frame> _frames = new ConcurrentQueue<Frame>();
             private readonly SemaphoreSlim _framesSignal = new SemaphoreSlim(0);
+            private readonly ManualResetEventSlim _disposeGate = new ManualResetEventSlim(true);
             private volatile WebSocketState _state = WebSocketState.Open;
+            private volatile bool _isDisposed;
+            private volatile bool _hasDisposeReturned;
             private WebSocketCloseStatus? _closeStatus;
             private string _closeStatusDescription;
             private int _receiveCallCount;

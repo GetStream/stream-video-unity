@@ -86,18 +86,21 @@ namespace StreamVideo.Libs.Websockets
 
             _uri = serverUri ?? throw new ArgumentNullException(nameof(serverUri));
             var generation = Interlocked.Increment(ref _socketGeneration);
-            WebSocket client;
+            WebSocket client = null;
+            CancellationTokenSource connectionCts = null;
             CancellationToken connectionToken;
 
             try
             {
                 await DisposeResourcesAsync(WebSocketCloseStatus.NormalClosure,
                     "Clean up resources before connecting");
+                ThrowIfSuperseded(generation);
                 ClearQueues();
                 cancellationToken.ThrowIfCancellationRequested();
-                _connectionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                connectionToken = _connectionCts.Token;
-                
+                connectionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                connectionToken = connectionCts.Token;
+                PublishForGeneration(ref _connectionCts, connectionCts, generation);
+
 #if STREAM_DEBUG_ENABLED
                 _logs.Warning($"[{_debugTag}] {nameof(ConnectAsync)} to `{serverUri}`");
 #endif
@@ -105,7 +108,7 @@ namespace StreamVideo.Libs.Websockets
                 if (_connectSocketAsync != null)
                 {
                     client = await _connectSocketAsync(_uri, connectionToken);
-                    _internalClient = client;
+                    PublishForGeneration(ref _internalClient, client, generation);
                 }
                 else
                 {
@@ -113,39 +116,48 @@ namespace StreamVideo.Libs.Websockets
                     clientWebSocket.Options.SetRequestHeader("User-Agent", "unity-video-sdk-ws-client");
                     clientWebSocket.Options.SetRequestHeader("Host", serverUri.Host);
                     client = clientWebSocket;
-                    _internalClient = client;
+                    PublishForGeneration(ref _internalClient, client, generation);
                     await clientWebSocket.ConnectAsync(_uri, connectionToken);
                 }
             }
             catch (OperationCanceledException e)
             {
                 LogExceptionIfDebugMode(e);
-                await DisposeResourcesAsync(WebSocketCloseStatus.NormalClosure,
+                await DisposeFailedConnectAsync(generation, connectionCts, client,
                     "Closing because operation was cancelled.");
                 throw;
             }
             catch (WebSocketException e)
             {
                 LogExceptionIfDebugMode(e);
-                await DisposeResourcesAsync(WebSocketCloseStatus.NormalClosure,
-                    "Closing because of exception: " + e.Message);
-                OnConnectionFailed();
+                if (await DisposeFailedConnectAsync(generation, connectionCts, client,
+                        "Closing because of exception: " + e.Message))
+                {
+                    OnConnectionFailed();
+                }
+
                 throw;
             }
             catch (SocketException e)
             {
                 LogExceptionIfDebugMode(e);
-                await DisposeResourcesAsync(WebSocketCloseStatus.NormalClosure,
-                    "Closing because of exception: " + e.Message);
-                OnConnectionFailed();
+                if (await DisposeFailedConnectAsync(generation, connectionCts, client,
+                        "Closing because of exception: " + e.Message))
+                {
+                    OnConnectionFailed();
+                }
+
                 throw;
             }
             catch (Exception e)
             {
                 LogExceptionIfDebugMode(e);
-                await DisposeResourcesAsync(WebSocketCloseStatus.NormalClosure,
-                    "Closing because of exception: " + e.Message);
-                OnConnectionFailed();
+                if (await DisposeFailedConnectAsync(generation, connectionCts, client,
+                        "Closing because of exception: " + e.Message))
+                {
+                    OnConnectionFailed();
+                }
+
                 throw;
             }
 
@@ -153,11 +165,7 @@ namespace StreamVideo.Libs.Websockets
             // so this socket must not be published as connected.
             if (generation != Volatile.Read(ref _socketGeneration))
             {
-                if (Interlocked.CompareExchange(ref _internalClient, null, client) == client)
-                {
-                    client.Dispose();
-                }
-
+                DisposeSupersededConnect(connectionCts, client);
                 throw new OperationCanceledException("Connection was closed before the handshake completed.");
             }
 
@@ -294,6 +302,7 @@ namespace StreamVideo.Libs.Websockets
 
         private readonly SemaphoreSlim _backgroundSendSemaphore = new SemaphoreSlim(1);
         private readonly SemaphoreSlim _receiveQueueSpaceSignal = new SemaphoreSlim(0, 1);
+        private readonly object _publishLock = new object();
 
         private Timer _backgroundSendTimer;
         private Task _backgroundReceiveTask;
@@ -461,6 +470,57 @@ namespace StreamVideo.Libs.Websockets
             // Nothing restarts this loop, so a socket that stopped receiving must be disconnected.
             EnqueueWebsocketException(
                 new WebSocketException($"WebSocket stopped receiving in `{client.State}` state"), generation);
+        }
+
+        // Without the lock a superseded connect could pass the check and then overwrite a newer connect's value.
+        private void PublishForGeneration<T>(ref T field, T value, int generation) where T : class
+        {
+            lock (_publishLock)
+            {
+                ThrowIfSuperseded(generation);
+                Volatile.Write(ref field, value);
+            }
+        }
+
+        private void ThrowIfSuperseded(int generation)
+        {
+            if (generation != Volatile.Read(ref _socketGeneration))
+            {
+                throw new OperationCanceledException("Connection was superseded by a newer connect or disconnect.");
+            }
+        }
+
+        // Returns false when the connect was superseded, because the shared state and the failure then belong to the newer owner.
+        private async Task<bool> DisposeFailedConnectAsync(
+            int generation,
+            CancellationTokenSource connectionCts,
+            WebSocket client,
+            string closeMessage)
+        {
+            if (generation != Volatile.Read(ref _socketGeneration))
+            {
+                DisposeSupersededConnect(connectionCts, client);
+                return false;
+            }
+
+            await DisposeResourcesAsync(WebSocketCloseStatus.NormalClosure, closeMessage);
+            return generation == Volatile.Read(ref _socketGeneration);
+        }
+
+        // The newer owner may already have replaced these fields, so the local instances are disposed regardless.
+        private void DisposeSupersededConnect(CancellationTokenSource connectionCts, WebSocket client)
+        {
+            if (connectionCts != null)
+            {
+                Interlocked.CompareExchange(ref _connectionCts, null, connectionCts);
+                connectionCts.Dispose();
+            }
+
+            if (client != null)
+            {
+                Interlocked.CompareExchange(ref _internalClient, null, client);
+                client.Dispose();
+            }
         }
 
         private async Task DisposeResourcesAsync(WebSocketCloseStatus closeStatus, string closeMessage)

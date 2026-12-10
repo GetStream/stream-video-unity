@@ -153,6 +153,21 @@ namespace StreamVideo.Tests.Editor
                 .RunAsIEnumerator();
 
         [UnityTest]
+        public IEnumerator When_superseded_handshake_completes_after_newer_connect_expect_newer_socket_kept()
+            => When_superseded_handshake_completes_after_newer_connect_expect_newer_socket_kept_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_superseded_handshake_fails_during_newer_handshake_expect_newer_connect_unaffected()
+            => When_superseded_handshake_fails_during_newer_handshake_expect_newer_connect_unaffected_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_superseded_handshake_fails_after_newer_connect_expect_newer_socket_kept()
+            => When_superseded_handshake_fails_after_newer_connect_expect_newer_socket_kept_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
         public IEnumerator When_receive_fails_with_non_websocket_exception_expect_disconnect_on_update()
             => When_receive_fails_with_non_websocket_exception_expect_disconnect_on_update_Async()
                 .RunAsIEnumerator();
@@ -402,6 +417,179 @@ namespace StreamVideo.Tests.Editor
                 "The socket from a disconnected handshake must not become the current socket.");
             Assert.That(fakeSocket.IsDisposed, Is.True,
                 "The socket from a disconnected handshake must be disposed.");
+        }
+
+        private static async Task When_superseded_handshake_completes_after_newer_connect_expect_newer_socket_kept_and_stale_socket_disposed_Async()
+        {
+            using var staleSocket = new FakeWebSocket();
+            using var currentSocket = new FakeWebSocket();
+            var staleHandshake = new TaskCompletionSource<WebSocket>();
+            var handshakes = new Queue<Task<WebSocket>>(new[]
+            {
+                staleHandshake.Task, Task.FromResult<WebSocket>(currentSocket)
+            });
+            var connectedCount = 0;
+            using var client = new WebsocketClient(
+                Substitute.For<ILogs>(),
+                (_, _) => handshakes.Dequeue());
+            client.Connected += () => connectedCount++;
+
+            var staleConnectTask = client.ConnectAsync(new Uri("ws://localhost:3031/ws"), CancellationToken.None);
+            await client.ConnectAsync(new Uri("ws://localhost:3031/ws"), CancellationToken.None);
+            staleHandshake.SetResult(staleSocket);
+            await WaitForCompletionAsync(staleConnectTask);
+
+            Assert.That(staleConnectTask.IsCanceled, Is.True,
+                "A connect whose handshake finishes after a newer connect must end as canceled.");
+            Assert.That(connectedCount, Is.EqualTo(1),
+                "Connected must be raised only for the newer connect.");
+            Assert.That(client.State, Is.EqualTo(WebSocketState.Open),
+                "The newer socket must stay the current socket after the superseded handshake finishes.");
+            Assert.That(currentSocket.IsDisposed, Is.False,
+                "The superseded connect must not dispose the newer socket.");
+            Assert.That(staleSocket.IsDisposed, Is.True,
+                "The socket from a superseded handshake must be disposed.");
+        }
+
+        private static async Task When_superseded_handshake_fails_after_newer_connect_expect_newer_socket_kept_and_no_connection_failed_Async()
+        {
+            using var currentSocket = new FakeWebSocket();
+            var staleHandshake = new TaskCompletionSource<WebSocket>();
+            var handshakes = new Queue<Task<WebSocket>>(new[]
+            {
+                staleHandshake.Task, Task.FromResult<WebSocket>(currentSocket)
+            });
+            var connectionFailed = false;
+            using var client = new WebsocketClient(
+                Substitute.For<ILogs>(),
+                (_, _) => handshakes.Dequeue());
+            client.ConnectionFailed += () => connectionFailed = true;
+
+            var staleConnectTask = client.ConnectAsync(new Uri("ws://localhost:3031/ws"), CancellationToken.None);
+            await client.ConnectAsync(new Uri("ws://localhost:3031/ws"), CancellationToken.None);
+            staleHandshake.SetException(new WebSocketException("Simulated stale handshake failure"));
+            await WaitForCompletionAsync(staleConnectTask);
+
+            Assert.That(staleConnectTask.IsFaulted, Is.True,
+                "A superseded connect whose handshake fails must still surface its exception.");
+            Assert.That(connectionFailed, Is.False,
+                "ConnectionFailed must not be raised for a superseded connect.");
+            Assert.That(client.State, Is.EqualTo(WebSocketState.Open),
+                "The newer socket must stay the current socket after the superseded handshake fails.");
+            Assert.That(currentSocket.IsDisposed, Is.False,
+                "The superseded connect must not dispose the newer socket.");
+        }
+
+        private static async Task When_superseded_handshake_completes_after_newer_connect_expect_newer_socket_kept_Async()
+        {
+            using var staleSocket = new FakeWebSocket();
+            using var liveSocket = new FakeWebSocket();
+            var staleHandshake = new TaskCompletionSource<WebSocket>();
+            var handshakes = new Queue<Task<WebSocket>>(new[]
+            {
+                staleHandshake.Task, Task.FromResult<WebSocket>(liveSocket)
+            });
+            using var client = new WebsocketClient(Substitute.For<ILogs>(), (_, _) => handshakes.Dequeue());
+
+            var staleConnect = client.ConnectAsync(new Uri("ws://localhost:3031/ws"), CancellationToken.None);
+            await client.DisconnectAsync(WebSocketCloseStatus.NormalClosure, "reconnect");
+            await client.ConnectAsync(new Uri("ws://localhost:3031/ws"), CancellationToken.None);
+
+            staleHandshake.SetResult(staleSocket);
+            await WaitForCompletionAsync(staleConnect);
+
+            Assert.That(staleConnect.IsCanceled, Is.True,
+                "A connect superseded during its handshake must end as canceled.");
+            Assert.That(client.State, Is.EqualTo(WebSocketState.Open),
+                "A superseded handshake must not replace the newer connection's socket.");
+            Assert.That(liveSocket.IsDisposed, Is.False,
+                "A superseded handshake must not dispose the newer connection's socket.");
+            Assert.That(staleSocket.IsDisposed, Is.True,
+                "A superseded handshake must dispose its own socket.");
+
+            await client.DisconnectAsync(WebSocketCloseStatus.NormalClosure, "test complete");
+
+            Assert.That(liveSocket.IsDisposed, Is.True,
+                "DisconnectAsync must still be able to close the newer connection's socket.");
+        }
+
+        private static async Task When_superseded_handshake_fails_during_newer_handshake_expect_newer_connect_unaffected_Async()
+        {
+            using var liveSocket = new FakeWebSocket();
+            var staleHandshake = new TaskCompletionSource<WebSocket>();
+            var liveHandshake = new TaskCompletionSource<WebSocket>();
+            var handshakes = new Queue<Task<WebSocket>>(new[] { staleHandshake.Task, liveHandshake.Task });
+            var handshakeTokens = new List<CancellationToken>();
+            var connectionFailed = false;
+            var connected = false;
+            using var client = new WebsocketClient(
+                Substitute.For<ILogs>(),
+                (_, token) =>
+                {
+                    handshakeTokens.Add(token);
+                    return handshakes.Dequeue();
+                });
+            client.ConnectionFailed += () => connectionFailed = true;
+            client.Connected += () => connected = true;
+
+            var staleConnect = client.ConnectAsync(new Uri("ws://localhost:3031/ws"), CancellationToken.None);
+            await client.DisconnectAsync(WebSocketCloseStatus.NormalClosure, "reconnect");
+            var liveConnect = client.ConnectAsync(new Uri("ws://localhost:3031/ws"), CancellationToken.None);
+            await TestUtils.WaitUntilAsync(
+                () => handshakeTokens.Count == 2,
+                "The newer connect must start its handshake.",
+                timeoutMs: 1000);
+
+            staleHandshake.SetException(new WebSocketException("stale handshake failed"));
+            await WaitForCompletionAsync(staleConnect);
+
+            Assert.That(staleConnect.IsFaulted, Is.True,
+                "The superseded connect must still surface its own handshake failure to its caller.");
+            Assert.That(connectionFailed, Is.False,
+                "A superseded handshake failure must not raise ConnectionFailed for the newer connection.");
+            Assert.That(handshakeTokens[1].IsCancellationRequested, Is.False,
+                "A superseded handshake failure must not cancel the newer connection's handshake.");
+
+            liveHandshake.SetResult(liveSocket);
+            await WaitForCompletionAsync(liveConnect);
+
+            Assert.That(liveConnect.Status, Is.EqualTo(TaskStatus.RanToCompletion),
+                "The newer connect must complete after a superseded handshake fails.");
+            Assert.That(connected, Is.True,
+                "The newer connect must raise Connected.");
+            Assert.That(client.State, Is.EqualTo(WebSocketState.Open),
+                "The newer connection's socket must be the current socket.");
+
+            await client.DisconnectAsync(WebSocketCloseStatus.NormalClosure, "test complete");
+        }
+
+        private static async Task When_superseded_handshake_fails_after_newer_connect_expect_newer_socket_kept_Async()
+        {
+            using var liveSocket = new FakeWebSocket();
+            var staleHandshake = new TaskCompletionSource<WebSocket>();
+            var handshakes = new Queue<Task<WebSocket>>(new[]
+            {
+                staleHandshake.Task, Task.FromResult<WebSocket>(liveSocket)
+            });
+            var connectionFailed = false;
+            using var client = new WebsocketClient(Substitute.For<ILogs>(), (_, _) => handshakes.Dequeue());
+            client.ConnectionFailed += () => connectionFailed = true;
+
+            var staleConnect = client.ConnectAsync(new Uri("ws://localhost:3031/ws"), CancellationToken.None);
+            await client.DisconnectAsync(WebSocketCloseStatus.NormalClosure, "reconnect");
+            await client.ConnectAsync(new Uri("ws://localhost:3031/ws"), CancellationToken.None);
+
+            staleHandshake.SetException(new WebSocketException("stale handshake failed"));
+            await WaitForCompletionAsync(staleConnect);
+
+            Assert.That(connectionFailed, Is.False,
+                "A superseded handshake failure must not raise ConnectionFailed for the live connection.");
+            Assert.That(client.State, Is.EqualTo(WebSocketState.Open),
+                "A superseded handshake failure must not clear the live connection's socket.");
+            Assert.That(liveSocket.IsDisposed, Is.False,
+                "A superseded handshake failure must not dispose the live connection's socket.");
+
+            await client.DisconnectAsync(WebSocketCloseStatus.NormalClosure, "test complete");
         }
 
         private static async Task When_receive_fails_with_non_websocket_exception_expect_disconnect_on_update_Async()

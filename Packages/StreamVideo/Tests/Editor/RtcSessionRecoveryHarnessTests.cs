@@ -256,6 +256,42 @@ namespace StreamVideo.Tests.Editor
             => When_network_flaps_expect_single_recovery_at_a_time_and_joined_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
+        // S-13: the network drops and returns during a retry delay -> the running recovery continues and ends Joined
+        [UnityTest]
+        public IEnumerator When_network_drops_and_returns_during_reconnect_retry_delay_expect_recovery_continues_and_joined()
+            => When_network_drops_and_returns_during_reconnect_retry_delay_expect_recovery_continues_and_joined_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        // S-13: the network drops and returns during an in-flight REJOIN -> the running recovery continues and ends Joined
+        [UnityTest]
+        public IEnumerator When_network_drops_and_returns_during_in_flight_rejoin_expect_recovery_continues_and_joined()
+            => When_network_drops_and_returns_during_in_flight_rejoin_expect_recovery_continues_and_joined_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        // S-12 (offline): the device stays offline past the configured timeout -> ReconnectingFailed and leave
+        [UnityTest]
+        public IEnumerator When_device_stays_offline_past_reconnect_timeout_expect_reconnecting_failed_then_call_left()
+            => When_device_stays_offline_past_reconnect_timeout_expect_reconnecting_failed_then_call_left_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        // S-12 (offline): time spent reconnecting before going offline counts toward the timeout
+        [UnityTest]
+        public IEnumerator When_recovery_fails_then_device_goes_offline_expect_timeout_measured_from_connection_loss()
+            => When_recovery_fails_then_device_goes_offline_expect_timeout_measured_from_connection_loss_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        // S-12 (offline): recovering to Joined restarts the timeout for the next outage
+        [UnityTest]
+        public IEnumerator When_call_recovers_between_two_offline_periods_expect_reconnect_timeout_restarts()
+            => When_call_recovers_between_two_offline_periods_expect_reconnect_timeout_restarts_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        // S-12 (offline): with the default timeout of 0 a long outage keeps the call and recovers when the network returns
+        [UnityTest]
+        public IEnumerator When_device_stays_offline_with_reconnect_timeout_zero_expect_call_kept_and_recovered_when_online()
+            => When_device_stays_offline_with_reconnect_timeout_zero_expect_call_kept_and_recovered_when_online_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
         private async Task When_r01_sfu_ws_closes_unexpectedly_with_healthy_pcs_expect_fast_reconnect_keeps_session_and_pcs_Async()
         {
             await _harness.ConnectAndJoinAsync();
@@ -1203,6 +1239,194 @@ namespace StreamVideo.Tests.Editor
                 "S-13: Short flaps must not give up the call.");
             Assert.That(callEndedCount, Is.Zero,
                 "S-13: Short flaps must not end the call.");
+        }
+
+        private async Task When_network_drops_and_returns_during_reconnect_retry_delay_expect_recovery_continues_and_joined_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var callEndedCount = 0;
+            _harness.Client.CallEnded += _ => callEndedCount++;
+
+            // Keep the retry delay pending so the network can change while the recovery waits
+            _harness.Clock.AutoAdvanceShortDelays = false;
+            _harness.Sfu.FailNextSocketConnects(1);
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.True,
+                "Precondition: recovery must be waiting to retry after the first failed attempt.");
+            Assert.That(_harness.Clock.ScheduledDelayCount, Is.GreaterThan(0),
+                "Precondition: the retry delay must still be pending.");
+
+            _harness.Network.SetOnline(false);
+            _harness.Network.SetOnline(true);
+            _harness.Clock.AutoAdvanceShortDelays = true;
+            await _harness.AdvanceSecondsAsync(5);
+
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
+                "S-13: A network drop and return during the retry delay must not leave the call Offline.");
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.False,
+                "S-13: No recovery may remain running after the call is Joined.");
+            Assert.That(callEndedCount, Is.Zero,
+                "S-13: A short network drop during recovery must not end the call.");
+        }
+
+        private async Task When_network_drops_and_returns_during_in_flight_rejoin_expect_recovery_continues_and_joined_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var callEndedCount = 0;
+            _harness.Client.CallEnded += _ => callEndedCount++;
+
+            var joinGate = _harness.Coordinator.BlockNextJoinRequest();
+            _harness.Coordinator.FailNextJoinRequests(1);
+            _harness.Sfu.SendError(ErrorCode.ParticipantNotFound, WebsocketReconnectStrategy.Rejoin);
+            await _harness.SettleAsync();
+
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.True,
+                "Precondition: the REJOIN coordinator request must still be in flight.");
+
+            _harness.Network.SetOnline(false);
+            _harness.Network.SetOnline(true);
+            joinGate.SetResult(true);
+            await _harness.AdvanceSecondsAsync(5);
+
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
+                "S-13: A network drop and return during an in-flight REJOIN must not leave the call Offline.");
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.False,
+                "S-13: No recovery may remain running after the call is Joined.");
+            Assert.That(callEndedCount, Is.Zero,
+                "S-13: A short network drop during recovery must not end the call.");
+        }
+
+        private async Task When_device_stays_offline_past_reconnect_timeout_expect_reconnecting_failed_then_call_left_Async()
+        {
+            const float timeoutSeconds = 20;
+            _harness.Config.ReconnectTimeoutSeconds = timeoutSeconds;
+            await _harness.ConnectAndJoinAsync();
+            var callEndedCount = 0;
+            _harness.Client.CallEnded += _ => callEndedCount++;
+            var gaveUpAt = RecordGiveUpTime();
+
+            var offlineAt = _harness.Clock.UtcNow;
+            _harness.Network.SetOnline(false);
+            await _harness.AdvanceSecondsAsync(timeoutSeconds - 1);
+
+            Assert.That(gaveUpAt(), Is.Null,
+                "The call must not give up while offline before the configured reconnect timeout elapses.");
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Offline),
+                "The call must stay Offline before the configured reconnect timeout elapses.");
+            Assert.That(callEndedCount, Is.Zero,
+                "CallEnded must not be raised before the configured reconnect timeout elapses.");
+
+            await _harness.AdvanceSecondsAsync(5);
+
+            AssertGaveUpAndLeft("Staying offline past the reconnect timeout");
+            Assert.That(callEndedCount, Is.EqualTo(1),
+                "Staying offline past the reconnect timeout must raise CallEnded exactly once.");
+            Assert.That((gaveUpAt().Value - offlineAt).TotalSeconds, Is.InRange(timeoutSeconds, timeoutSeconds + 1),
+                "While offline, the call must give up within a second of the configured reconnect timeout.");
+        }
+
+        private async Task When_recovery_fails_then_device_goes_offline_expect_timeout_measured_from_connection_loss_Async()
+        {
+            const float timeoutSeconds = 20;
+            _harness.Config.ReconnectTimeoutSeconds = timeoutSeconds;
+            await _harness.ConnectAndJoinAsync();
+            var gaveUpAt = RecordGiveUpTime();
+
+            _harness.Sfu.FailNextSocketConnects(1000);
+            var connectionLostAt = _harness.Clock.UtcNow;
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.AdvanceSecondsAsync(10);
+
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.True,
+                "Precondition: recovery must still be retrying while the network is reported online.");
+
+            _harness.Network.SetOnline(false);
+            await _harness.AdvanceSecondsAsync(6);
+
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.False,
+                "Recovery must stop retrying while the device is offline.");
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Offline),
+                "The call must be Offline after recovery stops for a lost network.");
+            Assert.That(gaveUpAt(), Is.Null,
+                "The call must not give up before the configured reconnect timeout elapses.");
+
+            await _harness.AdvanceSecondsAsync(10);
+
+            AssertGaveUpAndLeft("Exceeding the reconnect timeout across reconnecting and offline time");
+            Assert.That((gaveUpAt().Value - connectionLostAt).TotalSeconds, Is.InRange(timeoutSeconds, timeoutSeconds + 1),
+                "The reconnect timeout must be measured from the connection loss, including time spent offline.");
+        }
+
+        private async Task When_call_recovers_between_two_offline_periods_expect_reconnect_timeout_restarts_Async()
+        {
+            const float timeoutSeconds = 20;
+            _harness.Config.ReconnectTimeoutSeconds = timeoutSeconds;
+            await _harness.ConnectAndJoinAsync();
+            var callEndedCount = 0;
+            _harness.Client.CallEnded += _ => callEndedCount++;
+
+            _harness.Network.SetOnline(false);
+            await _harness.AdvanceSecondsAsync(15);
+            _harness.Network.SetOnline(true);
+            await _harness.SettleAsync();
+
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
+                "Precondition: the call must recover after the first offline period.");
+
+            _harness.Network.SetOnline(false);
+            await _harness.AdvanceSecondsAsync(15);
+
+            Assert.That(_harness.StateTransitions.Select(t => t.current), Has.No.Member(CallingState.ReconnectingFailed),
+                "Offline periods that are each shorter than the reconnect timeout must not give up the call.");
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Offline),
+                "The call must still be Offline during the second offline period.");
+
+            _harness.Network.SetOnline(true);
+            await _harness.SettleAsync();
+
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
+                "The call must recover after the second offline period.");
+            Assert.That(callEndedCount, Is.Zero,
+                "Offline periods shorter than the reconnect timeout must not end the call.");
+        }
+
+        private async Task When_device_stays_offline_with_reconnect_timeout_zero_expect_call_kept_and_recovered_when_online_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var callEndedCount = 0;
+            _harness.Client.CallEnded += _ => callEndedCount++;
+
+            _harness.Network.SetOnline(false);
+            await _harness.AdvanceSecondsAsync(60);
+
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Offline),
+                "With a reconnect timeout of 0, the call must stay Offline during a long outage.");
+            Assert.That(callEndedCount, Is.Zero,
+                "With a reconnect timeout of 0, a long outage must not end the call.");
+
+            var onlineAt = _harness.Clock.UtcNow;
+            _harness.Network.SetOnline(true);
+            await _harness.SettleAsync();
+
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
+                "S-12: The call must recover after the network returns.");
+            Assert.That((_harness.Clock.UtcNow - onlineAt).TotalSeconds, Is.LessThanOrEqualTo(5),
+                "S-12: The call must recover within 5 s of the network returning.");
+        }
+
+        private Func<DateTime?> RecordGiveUpTime()
+        {
+            DateTime? gaveUpAt = null;
+            _harness.Session.CallStateChanged += (_, current) =>
+            {
+                if (current == CallingState.ReconnectingFailed && gaveUpAt == null)
+                {
+                    gaveUpAt = _harness.Clock.UtcNow;
+                }
+            };
+            return () => gaveUpAt;
         }
 
         private void AssertGaveUpAndLeft(string cause)

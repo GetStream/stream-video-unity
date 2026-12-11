@@ -204,6 +204,11 @@ namespace StreamVideo.Core.LowLevelClient
 
                 var prevState = _callState;
                 _callState = value;
+                if (value == CallingState.Joined || value == CallingState.Left)
+                {
+                    _connectionLostAt = null;
+                }
+
                 _logs.Info($"Call state changed from: `{prevState}` to: `{value}`");
                 CallStateChanged?.Invoke(prevState, value);
             }
@@ -391,6 +396,8 @@ namespace StreamVideo.Core.LowLevelClient
             TryExecuteSubscribeToTracks();
 
             TryExecutePendingReconnectRequest();
+            TryResumeOnline();
+            TryGiveUpReconnectWhileOffline();
         }
 
         public async Task SendWebRtcStats(SendStatsRequest request, CancellationToken cancellationToken)
@@ -1387,14 +1394,13 @@ namespace StreamVideo.Core.LowLevelClient
 
                 var attempt = 0;
                 var reconnectStartTime = _timeService.UtcNow;
-                var reconnectTimeoutSeconds = _config?.ReconnectTimeoutSeconds ?? 0;
+                _connectionLostAt = _connectionLostAt ?? reconnectStartTime;
 
                 //StreamTODO: we should handle cancellation token between each await
 
                 do
                 {
-                    if (reconnectTimeoutSeconds > 0 &&
-                        (_timeService.UtcNow - reconnectStartTime).TotalSeconds > reconnectTimeoutSeconds)
+                    if (IsReconnectTimeoutExceeded(out var reconnectTimeoutSeconds))
                     {
                         await GiveUpReconnectAsync($"reconnect timed out after {reconnectTimeoutSeconds}s");
                         return;
@@ -1513,7 +1519,43 @@ namespace StreamVideo.Core.LowLevelClient
             {
                 ResetReconnectState();
                 _reconnectGuard.EndReconnection();
+
+                // Going online is ignored while this loop runs. Replay it if the network came back before the loop ended.
+                _resumeOnlineRequested = CallState == CallingState.Offline && ActiveCall != null &&
+                                         _networkMonitor.IsNetworkAvailable;
             }
+        }
+
+        private void TryResumeOnline()
+        {
+            if (!_resumeOnlineRequested)
+            {
+                return;
+            }
+
+            _resumeOnlineRequested = false;
+            if (CallState == CallingState.Offline && ActiveCall != null && _networkMonitor.IsNetworkAvailable)
+            {
+                OnNetworkAvailabilityChanged(true);
+            }
+        }
+
+        private bool IsReconnectTimeoutExceeded(out float timeoutSeconds)
+        {
+            timeoutSeconds = _config?.ReconnectTimeoutSeconds ?? 0;
+            return timeoutSeconds > 0 && _connectionLostAt.HasValue &&
+                   (_timeService.UtcNow - _connectionLostAt.Value).TotalSeconds > timeoutSeconds;
+        }
+
+        private void TryGiveUpReconnectWhileOffline()
+        {
+            if (CallState != CallingState.Offline || ActiveCall == null || _reconnectGuard.IsReconnecting ||
+                IsJoinInProgress || !IsReconnectTimeoutExceeded(out var timeoutSeconds))
+            {
+                return;
+            }
+
+            GiveUpReconnectAsync($"reconnect timed out after {timeoutSeconds}s while offline").LogIfFailed();
         }
 
         private async Task GiveUpReconnectAsync(string reason)
@@ -1656,6 +1698,8 @@ namespace StreamVideo.Core.LowLevelClient
         private string _lastJoinedSessionId;
         private bool _stopRequestedDuringJoin;
         private DateTime _lastTimeOffline;
+        private DateTime? _connectionLostAt;
+        private bool _resumeOnlineRequested;
         private int _mainThreadId;
 
         private async Task ClearFailedReconnectAttemptAsync(ISfuWebSocket previousSfuWebSocket, bool sendLeaveCallRequest)
@@ -3419,6 +3463,7 @@ namespace StreamVideo.Core.LowLevelClient
 
                 if (ActiveCall != null)
                 {
+                    _connectionLostAt = _connectionLostAt ?? _lastTimeOffline;
                     CallState = CallingState.Offline;
                 }
             }

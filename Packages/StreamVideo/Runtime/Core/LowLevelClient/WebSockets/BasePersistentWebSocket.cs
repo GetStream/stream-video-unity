@@ -424,6 +424,14 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
                 $"{LogsPrefix} Health check was not received since: {timeSinceLastHealthCheck}, reset connection. Last: {_lastHealthCheckReceivedTime}, Current: {TimeService.Time}";
             Logs.Warning(reason);
 
+            DropConnection(reason);
+        }
+
+        /// <summary>
+        /// Marks the socket lost without waiting for the close, so the reconnect scheduler opens a new one.
+        /// </summary>
+        protected void DropConnection(string reason)
+        {
             try
             {
                 WebsocketClient

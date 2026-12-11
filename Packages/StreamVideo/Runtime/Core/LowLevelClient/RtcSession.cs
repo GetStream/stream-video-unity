@@ -1111,7 +1111,10 @@ namespace StreamVideo.Core.LowLevelClient
             }
         }
 
-        public Task StopAsync(string reason = "")
+        public Task StopAsync(string reason = "") => StopAsync(reason, FinalStatsOnLeaveTimeoutMs);
+
+        /// <param name="finalStatsTimeoutMs">How long sending final stats may delay the leave request.</param>
+        internal Task StopAsync(string reason, int finalStatsTimeoutMs)
         {
             if (UseNativeAudioBindings)
             {
@@ -1149,11 +1152,11 @@ namespace StreamVideo.Core.LowLevelClient
             CallState = CallingState.Leaving;
             _logs.InfoIfDebug("Leaving the call - cleanup session");
 
-            _ongoingStopTask = StopInternalAsync(reason);
+            _ongoingStopTask = StopInternalAsync(reason, finalStatsTimeoutMs);
             return _ongoingStopTask;
         }
 
-        private async Task StopInternalAsync(string reason)
+        private async Task StopInternalAsync(string reason, int finalStatsTimeoutMs)
         {
             try
             {
@@ -1178,7 +1181,7 @@ namespace StreamVideo.Core.LowLevelClient
                         if (_statsSender != null) // This was null in tests
                         {
                             var sendStatsCancellationToken = new CancellationTokenSource();
-                            sendStatsCancellationToken.CancelAfter(800);
+                            sendStatsCancellationToken.CancelAfter(finalStatsTimeoutMs);
                             using (new TimeLogScope("Sending final stats on leave", _logs.Info))
                             {
                                 await _statsSender.SendFinalStatsAsync(sendStatsCancellationToken.Token);
@@ -1493,6 +1496,7 @@ namespace StreamVideo.Core.LowLevelClient
         internal const int CallJoinMaxRetries = 3;
         internal const int SfuFailuresBeforeExclusion = 2;
         internal const int CallRejoinMaxFastAttempts = 3;
+        private const int FinalStatsOnLeaveTimeoutMs = 800;
 
         private readonly ISfuWebSocketFactory _sfuWebSocketFactory;
         private ISfuWebSocket _sfuWebSocket;

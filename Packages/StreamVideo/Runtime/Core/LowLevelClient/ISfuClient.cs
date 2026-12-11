@@ -2,6 +2,7 @@ using System;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using StreamVideo.Libs.Time;
 
 namespace StreamVideo.Core.LowLevelClient
 {
@@ -20,6 +21,8 @@ namespace StreamVideo.Core.LowLevelClient
         /// SFU hostname extracted from the full URL (scheme and path stripped).
         /// </summary>
         string SfuHost { get; }
+
+        ITimeService TimeService { get; }
 
         Task<TResponse> RpcCallAsync<TRequest, TResponse>(TRequest request,
             Func<HttpClient, TRequest, CancellationToken, Task<TResponse>> rpcCallAsync, string debugRequestName,

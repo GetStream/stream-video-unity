@@ -998,6 +998,11 @@ namespace StreamVideo.Tests.Editor
         public FakePublisherPeerConnection CurrentPublisher => CreatedPublishers.LastOrDefault();
         public FakeSubscriberPeerConnection CurrentSubscriber => CreatedSubscribers.LastOrDefault();
 
+        /// <summary>
+        /// Runs inside <see cref="PublisherPeerConnection.InitPublisherTracksAsync"/> of every publisher created afterwards.
+        /// </summary>
+        public Action PublisherInitTracksHook { get; set; }
+
         public PublisherPeerConnection CreatePublisher(
             ILogs logs,
             IEnumerable<ICEServer> iceServers,
@@ -1017,7 +1022,10 @@ namespace StreamVideo.Tests.Editor
                 sfuClient,
                 tracer,
                 serializer,
-                backgroundFilterController);
+                backgroundFilterController)
+            {
+                InitTracksHook = PublisherInitTracksHook
+            };
             CreatedPublishers.Add(publisher);
             return publisher;
         }
@@ -1049,6 +1057,7 @@ namespace StreamVideo.Tests.Editor
         public int RestartIceCount { get; private set; }
         public bool IsDisposed { get; private set; }
         public Exception NextRestartIceException { get; set; }
+        public Action InitTracksHook { get; set; }
         public List<RTCIceCandidateInit> AddedIceCandidates { get; } = new List<RTCIceCandidateInit>();
         public List<TrackInfo> AnnouncedTracks { get; } = new List<TrackInfo>
         {
@@ -1084,6 +1093,7 @@ namespace StreamVideo.Tests.Editor
             InitTracksCount++;
             SavePublishedTrackOrder(SfuTrackType.Audio);
             SavePublishedTrackOrder(SfuTrackType.Video);
+            InitTracksHook?.Invoke();
             return Task.CompletedTask;
         }
 

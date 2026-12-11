@@ -436,15 +436,15 @@ namespace StreamVideo.Tests.Editor
             var publisher = _harness.PeerConnections.CurrentPublisher;
             var subscriber = _harness.PeerConnections.CurrentSubscriber;
 
-            // Publisher ICE disconnected -> restarts publisher ICE
+            // Publisher ICE disconnected past the grace period -> restarts publisher ICE
             publisher.SimulateIceState(RTCIceConnectionState.Disconnected);
-            await _harness.SettleAsync();
+            await _harness.AdvanceSecondsAsync(IceRestartGraceElapsedSeconds);
             Assert.That(publisher.RestartIceCount, Is.EqualTo(1),
                 "R-08: Publisher ICE Disconnected must trigger Publisher.RestartIce().");
 
-            // Subscriber ICE disconnected -> calls GeneratedAPI.IceRestart RPC
+            // Subscriber ICE disconnected past the grace period -> calls GeneratedAPI.IceRestart RPC
             subscriber.SimulateIceState(RTCIceConnectionState.Disconnected);
-            await _harness.SettleAsync();
+            await _harness.AdvanceSecondsAsync(IceRestartGraceElapsedSeconds);
             Assert.That(_harness.Sfu.IceRestartRequests.Count, Is.EqualTo(1),
                 "R-08: Subscriber ICE Disconnected must send an IceRestart RPC to the SFU.");
 
@@ -452,7 +452,7 @@ namespace StreamVideo.Tests.Editor
             subscriber.ResetIceRestart();
             _harness.Sfu.NextIceRestartErrorCode = ErrorCode.ParticipantSignalLost;
             subscriber.SimulateIceState(RTCIceConnectionState.Disconnected);
-            await _harness.SettleAsync();
+            await _harness.AdvanceSecondsAsync(IceRestartGraceElapsedSeconds);
 
             Assert.That(_harness.Sfu.JoinRequests.Count, Is.EqualTo(2),
                 "R-08: IceRestart failing with ParticipantSignalLost must trigger a FAST reconnect.");
@@ -1046,6 +1046,7 @@ namespace StreamVideo.Tests.Editor
 
             _harness.Sfu.NextIceRestartErrorCode = ErrorCode.ParticipantSignalLost;
             subscriber.SimulateIceState(RTCIceConnectionState.Disconnected);
+            await _harness.AdvanceSecondsAsync(IceRestartGraceElapsedSeconds);
             await _harness.SettleAsync(24);
 
             Assert.That(_harness.Sfu.JoinRequests.Count, Is.EqualTo(2),
@@ -1217,6 +1218,8 @@ namespace StreamVideo.Tests.Editor
             Assert.That(_harness.Session.IsReconnectInProgress, Is.False,
                 $"{cause} must release the reconnect guard.");
         }
+
+        private const double IceRestartGraceElapsedSeconds = PeerConnectionBase.IceRestartDelaySeconds + 0.5;
 
         private float _savedTimeScale;
         private bool _savedIgnoreFailingMessages;

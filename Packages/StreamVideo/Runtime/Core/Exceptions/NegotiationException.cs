@@ -11,5 +11,11 @@ namespace StreamVideo.Core.LowLevelClient
         {
             SfuErrorCode = sfuErrorCode;
         }
+
+        public NegotiationException(ErrorCode sfuErrorCode, string message)
+            : base(message)
+        {
+            SfuErrorCode = sfuErrorCode;
+        }
     }
 }

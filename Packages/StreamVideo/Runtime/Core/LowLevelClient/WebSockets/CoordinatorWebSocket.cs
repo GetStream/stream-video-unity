@@ -302,7 +302,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
                 return false;
             }
 
-            return apiError.StatusCode < 500;
+            return apiError.StatusCode > 0 && apiError.StatusCode < 500 && apiError.StatusCode != 408;
         }
     }
 }

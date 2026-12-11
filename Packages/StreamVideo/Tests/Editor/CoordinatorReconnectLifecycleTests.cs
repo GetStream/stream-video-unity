@@ -473,6 +473,22 @@ namespace StreamVideo.Tests.Editor
             Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.WaitToReconnect),
                 "A transient rate-limit error during background reconnect must schedule the next retry.");
 
+            _currentTime += 3.0f;
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connecting),
+                "The next retry after a rate-limit error must start connecting.");
+
+            harness.EnqueueConnectionError(new APIErrorInternalDTO
+            {
+                Code = 4,
+                Message = "Transient error without StatusCode",
+            });
+            harness.Client.Update();
+            await Task.Yield();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.WaitToReconnect),
+                "A connection.error that omits StatusCode must not stop background reconnect.");
+
             harness.AutoRespondWithConnectionOk = true;
             harness.NextConnectionId = "conn-2";
             _currentTime += 6.0f;
@@ -480,7 +496,7 @@ namespace StreamVideo.Tests.Editor
             harness.Client.Update();
 
             Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
-                "The coordinator must recover on the retry after a transient rate-limit error.");
+                "The coordinator must recover on the retry after transient errors.");
         }
 
         private async Task When_reconnect_attempt_fails_in_websocket_connect_expect_stays_in_wait_to_reconnect_and_recovers_Async()

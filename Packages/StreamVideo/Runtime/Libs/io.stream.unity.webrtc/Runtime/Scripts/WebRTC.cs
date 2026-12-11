@@ -1129,7 +1129,7 @@ namespace Unity.WebRTC
             var graphicsFormat = GetSupportedGraphicsFormat(type);
             return GraphicsFormatUtility.GetTextureFormat(graphicsFormat);
         }
-#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX || ((UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR)
 
         public static void SetAudioProcessingModule(bool enabled, bool echoCancellationEnabled, bool autoGainEnabled, bool noiseSuppressionEnabled, int noiseSuppressionLevel)
         {
@@ -1165,7 +1165,22 @@ namespace Unity.WebRTC
             Context.UnmuteAudioPlayback();
         }
 
-#if STREAM_NATIVE_PLAYOUT_PROBE
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX
+        public static int GetCaptureDeviceCount()
+        {
+            if (Context == null)
+                return 0;
+            return Context.GetCaptureDeviceCount();
+        }
+
+        public static string GetCaptureDeviceName(int index)
+        {
+            if (Context == null)
+                return null;
+            return Context.GetCaptureDeviceName(index);
+        }
+#endif
+
         /// <summary>
         /// Totals over all audio handed to the native playout device: frames mixed and the summed energy of
         /// those frames. Zero energy while frames grow means the device is playing silence.
@@ -1174,7 +1189,9 @@ namespace Unity.WebRTC
         {
             Context.GetAudioPlayoutStats(out framesMixed, out totalEnergy);
         }
+
 #endif
+#if UNITY_ANDROID && !UNITY_EDITOR
 
         /// <summary>
         /// Sets the Android audio usage mode for audio playback.
@@ -1879,15 +1896,15 @@ namespace Unity.WebRTC
         [DllImport(WebRTC.Lib)]
         public static extern void FrameTransformerSendFrameToSink(IntPtr transform, IntPtr frame);
 
-#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
-        [DllImport(WebRTC.Lib)]
-        public static extern void SetGraphicsSyncTimeout(uint nSecTimeout);
-
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX || ((UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR)
         [DllImport(WebRTC.Lib)]
         public static extern void StartAudioCapture(IntPtr context, IntPtr track, int deviceId, int sampleRate);
 
-        [DllImport(WebRTC.Lib)]
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX
+        // The mobile export is StartAudioCapture(int). StartAudioCaptureByName is desktop-only.
+        [DllImport(WebRTC.Lib, EntryPoint = "StartAudioCaptureByName")]
         public static extern void StartAudioCapture(IntPtr context, IntPtr track, [MarshalAs(UnmanagedType.LPStr)] string deviceId, int sampleRate);
+#endif
 
         [DllImport(WebRTC.Lib)]
         public static extern void StopAudioCapture(IntPtr context, IntPtr track);
@@ -1904,16 +1921,27 @@ namespace Unity.WebRTC
         [DllImport(WebRTC.Lib)]
         public static extern void UnmuteAudioPlayback(IntPtr context);
 
-#if STREAM_NATIVE_PLAYOUT_PROBE
         [DllImport(WebRTC.Lib)]
         public static extern void GetAudioPlayoutStats(IntPtr context, out ulong framesMixed, out double totalEnergy);
-#endif
 
         [DllImport(WebRTC.Lib)]
         public static extern void SetAudioProcessingModule(IntPtr context, bool enabled, bool echoCancellationEnabled, bool autoGainEnabled, bool noiseSuppressionEnabled, int noiseSuppressionLevel);
 
         [DllImport(WebRTC.Lib)]
         public static extern void GetAudioProcessingModuleConfig(IntPtr context, out bool enabled, out bool echoCancellationEnabled, out bool autoGainEnabled, out bool noiseSuppressionEnabled, out int noiseSuppressionLevel);
+
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX
+        [DllImport(WebRTC.Lib)]
+        public static extern int GetCaptureDeviceCount(IntPtr context);
+
+        [DllImport(WebRTC.Lib)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        public static extern bool GetCaptureDeviceName(IntPtr context, int index, System.Text.StringBuilder name, int nameCapacity);
+#endif
+#endif
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+        [DllImport(WebRTC.Lib)]
+        public static extern void SetGraphicsSyncTimeout(uint nSecTimeout);
 
         [DllImport(WebRTC.Lib)]
         public static extern void SetAudioUsageMode(IntPtr context, int usage);

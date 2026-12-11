@@ -2,6 +2,7 @@ Unreleased:
 
 ### Improvements
 
+- Android, iOS, macOS, and Windows native WebRTC libraries are M145, from fork `b621c65`. iOS requires 17.0. macOS is arm64 and requires 12.0. Linux is unchanged. `RTCInboundRTPStreamStats.interruptionCount` reads the 32-bit value M145 reports, or the 64-bit value the Linux library still reports.
 - iOS player builds warn when Camera Usage Description or Microphone Usage Description is empty. The build continues, and those Player Settings are left unchanged
 - Added `HasCapturePermission` and `RequestCapturePermissionAsync` on `IStreamVideoDeviceManager` and `IStreamAudioDeviceManager`. The Editor and desktop players report granted and do not show a permission dialog, including when the active build target is Android or iOS. Denial is a returned status. Disposing the client cancels an iOS permission request that is still waiting, and that cancellation is not reported as denied. These additive members break implementers and mocks only.
 

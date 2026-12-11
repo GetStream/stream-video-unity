@@ -376,7 +376,7 @@ namespace Unity.WebRTC
             NativeMethods.ContextGetReceiverCapabilities(self, kind, out capabilities);
         }
 
-#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX || ((UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR)
         public void GetAudioProcessingModuleConfig(out bool enabled, out bool echoCancellationEnabled, out bool autoGainEnabled, out bool noiseSuppressionEnabled, out int noiseSuppressionLevel)
         {
             NativeMethods.GetAudioProcessingModuleConfig(self, out enabled, out echoCancellationEnabled, out autoGainEnabled, out noiseSuppressionEnabled, out noiseSuppressionLevel);
@@ -392,10 +392,12 @@ namespace Unity.WebRTC
             NativeMethods.StartAudioCapture(self, track, deviceId, sampleRate);
         }
 
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX
         public void StartAudioCapture(IntPtr track, string deviceId, int sampleRate)
         {
             NativeMethods.StartAudioCapture(self, track, deviceId, sampleRate);
         }
+#endif
 
         public void StopAudioCapture(IntPtr track)
         {
@@ -422,13 +424,27 @@ namespace Unity.WebRTC
             NativeMethods.UnmuteAudioPlayback(self);
         }
 
-#if STREAM_NATIVE_PLAYOUT_PROBE
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX
+        public int GetCaptureDeviceCount()
+        {
+            return NativeMethods.GetCaptureDeviceCount(self);
+        }
+
+        public string GetCaptureDeviceName(int index)
+        {
+            var name = new System.Text.StringBuilder(256);
+            if (!NativeMethods.GetCaptureDeviceName(self, index, name, name.Capacity))
+                return null;
+            return name.ToString();
+        }
+#endif
+
         public void GetAudioPlayoutStats(out ulong framesMixed, out double totalEnergy)
         {
             NativeMethods.GetAudioPlayoutStats(self, out framesMixed, out totalEnergy);
         }
 #endif
-
+#if UNITY_ANDROID && !UNITY_EDITOR
         public void SetAndroidAudioUsageMode(int usage)
         {
             NativeMethods.SetAudioUsageMode(self, usage);

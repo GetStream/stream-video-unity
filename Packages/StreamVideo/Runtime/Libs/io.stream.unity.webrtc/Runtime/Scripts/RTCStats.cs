@@ -1175,7 +1175,20 @@ namespace Unity.WebRTC
         /// <summary>
         /// The total number of interruptions in the RTP stream.
         /// </summary>
-        public ulong interruptionCount { get { return GetUnsignedLong("interruptionCount"); } }
+        public ulong interruptionCount
+        {
+            get
+            {
+                // M116 reports uint64. M145 reports uint32. The native getter aborts on a type mismatch
+                // in binaries built before that check was removed.
+                RTCStatsMember member = m_members["interruptionCount"];
+                if (!NativeMethods.StatsMemberIsDefined(member.self))
+                    return default;
+                if (member.GetValueType() == StatsMemberType.Uint32)
+                    return NativeMethods.StatsMemberGetUnsignedInt(member.self);
+                return NativeMethods.StatsMemberGetUnsignedLong(member.self);
+            }
+        }
 
         /// <summary>
         /// The total duration of interruptions in the RTP stream.

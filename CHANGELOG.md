@@ -8,6 +8,13 @@ Unreleased:
 - A call that cannot reconnect is now left and `IStreamVideoClient.CallEnded` is raised. This happens after 10 rejoin attempts within 120 seconds, or on an unrecoverable server error. Previously the call kept retrying indefinitely, or stayed in a failed state without notifying the app
 - Added `IStreamClientConfig.ReconnectTimeoutSeconds` to leave the call when reconnecting takes longer than the given time. The default of 0 keeps retrying until the rejoin attempt limit is reached. This additive member breaks implementers and mocks only
 
+### Bug Fixes
+
+- `ConnectUserAsync` fails with `TimeoutException` when the connection is not established within 10 seconds. Previously it could wait indefinitely
+- `ConnectUserAsync` fails with `StreamApiException` when the server rejects the connection, for example because of an invalid token. Previously it was cancelled or waited indefinitely
+- Cancelling the token passed to `ConnectUserAsync` now also cancels it while it waits for the server to accept the connection
+- An automatic reconnect to the Stream server that never completes no longer stalls. The next attempt is scheduled after 10 seconds, while a connection rejected by the server stops retrying and leaves the client disconnected
+
 0.11.0:
 
 ### Improvements

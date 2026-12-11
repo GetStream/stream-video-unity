@@ -10,6 +10,7 @@ using NSubstitute;
 using NUnit.Framework;
 using StreamVideo.Core;
 using StreamVideo.Core.Configs;
+using StreamVideo.Core.Exceptions;
 using StreamVideo.Core.InternalDTO.Events;
 using StreamVideo.Core.InternalDTO.Models;
 using StreamVideo.Core.InternalDTO.Responses;
@@ -179,6 +180,324 @@ namespace StreamVideo.Tests.Editor
         public IEnumerator When_coordinator_reconnects_while_call_not_active_expect_no_refresh_request()
             => When_coordinator_reconnects_while_call_not_active_expect_no_refresh_request_Async()
                 .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_connection_ok_never_arrives_expect_timeout_and_no_background_reconnect()
+            => When_connection_ok_never_arrives_expect_timeout_and_no_background_reconnect_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_socket_open_hangs_expect_timeout()
+            => When_socket_open_hangs_expect_timeout_Async().RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_connection_ok_is_queued_when_deadline_passes_expect_connected()
+            => When_connection_ok_is_queued_when_deadline_passes_expect_connected_Async().RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_caller_cancels_while_waiting_for_connection_ok_expect_cancelled_and_disconnected()
+            => When_caller_cancels_while_waiting_for_connection_ok_expect_cancelled_and_disconnected_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_server_rejects_connect_with_connection_error_expect_stream_api_exception()
+            => When_server_rejects_connect_with_connection_error_expect_stream_api_exception_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_error_message_arrives_after_connected_expect_connection_kept()
+            => When_error_message_arrives_after_connected_expect_connection_kept_Async().RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_background_reconnect_times_out_expect_next_reconnect_scheduled_and_recovers()
+            => When_background_reconnect_times_out_expect_next_reconnect_scheduled_and_recovers_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_background_reconnect_is_rejected_with_connection_error_expect_reconnect_stopped_and_relogin_recovers()
+            => When_background_reconnect_is_rejected_with_connection_error_expect_reconnect_stopped_and_relogin_recovers_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_background_reconnect_receives_rate_limit_error_expect_retries_and_recovers()
+            => When_background_reconnect_receives_rate_limit_error_expect_retries_and_recovers_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_connection_ok_never_arrives_expect_timeout_and_no_background_reconnect_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            harness.AutoRespondWithConnectionOk = false;
+
+            var connectTask = harness.Client.ConnectUserAsync("api-key", "user-1", "dev-token");
+            harness.Client.Update();
+
+            _currentTime += CoordinatorWebSocket.DefaultConnectTimeoutSeconds - 0.1f;
+            harness.Client.Update();
+            Assert.That(connectTask.IsCompleted, Is.False,
+                "Connect must still be pending before the connect timeout elapses.");
+
+            _currentTime += 0.2f;
+            harness.Client.Update();
+            await Task.Yield();
+
+            Assert.That(connectTask.IsFaulted, Is.True,
+                "Connect must fail once the connect timeout elapses without connection.ok.");
+            Assert.That(connectTask.Exception?.InnerException, Is.InstanceOf<TimeoutException>(),
+                "A connect that never receives connection.ok must fail with TimeoutException.");
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                "A timed-out caller-initiated connect must leave the client Disconnected.");
+
+            _currentTime += 5.0f;
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                "A timed-out caller-initiated connect must not schedule a background reconnect.");
+
+            harness.AutoRespondWithConnectionOk = true;
+            await harness.ConnectUserAsync("conn-retry");
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "A connect retried after a timeout must succeed.");
+        }
+
+        private async Task When_socket_open_hangs_expect_timeout_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            harness.HangNextSocketConnect = true;
+
+            var connectTask = harness.Client.ConnectUserAsync("api-key", "user-1", "dev-token");
+            harness.Client.Update();
+
+            _currentTime += CoordinatorWebSocket.DefaultConnectTimeoutSeconds + 0.1f;
+            harness.Client.Update();
+
+            try
+            {
+                await connectTask;
+                Assert.Fail("A socket open that never completes must fail the connect.");
+            }
+            catch (TimeoutException)
+            {
+            }
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                "A connect that timed out while opening the socket must leave the client Disconnected.");
+        }
+
+        private async Task When_connection_ok_is_queued_when_deadline_passes_expect_connected_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            harness.AutoRespondWithConnectionOk = false;
+
+            var connectTask = harness.Client.ConnectUserAsync("api-key", "user-1", "dev-token");
+            harness.Client.Update();
+
+            harness.EnqueueConnectionOk();
+            _currentTime += CoordinatorWebSocket.DefaultConnectTimeoutSeconds + 0.1f;
+            harness.Client.Update();
+
+            Assert.That(harness.LastConnectCancellationToken.IsCancellationRequested, Is.False,
+                "Receiving connection.ok must clear the connect timeout before TryTimeOutPendingConnect cancels the socket token.");
+
+            await connectTask;
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "A connection.ok processed in the frame the deadline passes must win over the timeout.");
+        }
+
+        private async Task When_caller_cancels_while_waiting_for_connection_ok_expect_cancelled_and_disconnected_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            harness.AutoRespondWithConnectionOk = false;
+            using var cts = new CancellationTokenSource();
+
+            var connectTask = harness.Client.ConnectUserAsync("api-key", "user-1", "dev-token", cts.Token);
+            harness.Client.Update();
+            Assert.That(connectTask.IsCompleted, Is.False,
+                "Connect must be pending while waiting for connection.ok.");
+
+            cts.Cancel();
+
+            try
+            {
+                await connectTask;
+                Assert.Fail("Cancelling the caller token must cancel the pending connect.");
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                "A cancelled connect must leave the client Disconnected.");
+        }
+
+        private async Task When_server_rejects_connect_with_connection_error_expect_stream_api_exception_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            harness.AutoRespondWithConnectionOk = false;
+
+            var connectTask = harness.Client.ConnectUserAsync("api-key", "user-1", "invalid-token");
+            harness.Client.Update();
+
+            harness.EnqueueConnectionError(new APIErrorInternalDTO
+            {
+                Code = 40,
+                StatusCode = 401,
+                Message = "Token signature is invalid",
+            });
+            harness.Client.Update();
+
+            try
+            {
+                await connectTask;
+                Assert.Fail("A connection.error before connection.ok must fail the connect.");
+            }
+            catch (StreamApiException e)
+            {
+                Assert.That(e.Code, Is.EqualTo(40),
+                    "The exception must carry the error code returned by the server.");
+                Assert.That(e.StatusCode, Is.EqualTo(401),
+                    "The exception must carry the HTTP status code returned by the server.");
+            }
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                "A rejected connect must leave the client Disconnected.");
+        }
+
+        private async Task When_error_message_arrives_after_connected_expect_connection_kept_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            await harness.ConnectUserAsync("conn-1");
+
+            harness.EnqueueConnectionError(new APIErrorInternalDTO { Code = 4, Message = "Some error" });
+            harness.Client.Update();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "An error message received after connection.ok must not drop the connection.");
+        }
+
+        private async Task When_background_reconnect_times_out_expect_next_reconnect_scheduled_and_recovers_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            await harness.ConnectUserAsync("conn-1");
+
+            harness.AutoRespondWithConnectionOk = false;
+            harness.SimulateUnexpectedCoordinatorDrop();
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.WaitToReconnect),
+                "Unexpected drop must schedule a reconnect.");
+
+            _currentTime += 1.0f;
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connecting),
+                "The scheduled reconnect must start connecting.");
+
+            _currentTime += CoordinatorWebSocket.DefaultConnectTimeoutSeconds + 0.1f;
+            harness.Client.Update();
+            await Task.Yield();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.WaitToReconnect),
+                "A timed-out background reconnect must schedule the next attempt instead of staying Connecting.");
+
+            harness.AutoRespondWithConnectionOk = true;
+            harness.NextConnectionId = "conn-2";
+            _currentTime += 6.0f;
+            harness.Client.Update();
+            harness.Client.Update();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "The coordinator must recover on the attempt after a timed-out reconnect.");
+        }
+
+        private async Task When_background_reconnect_is_rejected_with_connection_error_expect_reconnect_stopped_and_relogin_recovers_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            await harness.ConnectUserAsync("conn-1");
+
+            harness.AutoRespondWithConnectionOk = false;
+            harness.SimulateUnexpectedCoordinatorDrop();
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.WaitToReconnect),
+                "Unexpected drop must schedule a reconnect.");
+
+            _currentTime += 1.0f;
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connecting),
+                "The scheduled reconnect must start connecting.");
+
+            harness.EnqueueConnectionError(new APIErrorInternalDTO
+            {
+                Code = 40,
+                StatusCode = 401,
+                Message = "Token is expired",
+            });
+            harness.Client.Update();
+            await Task.Yield();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                "An auth rejection during background reconnect must stop the scheduler and leave the client Disconnected.");
+
+            _currentTime += 10.0f;
+            harness.Client.Update();
+            _networkMonitor.NetworkAvailabilityChanged += Raise.Event<NetworkAvailabilityChangedEventHandler>(true);
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                "A rejected token must not be retried in the background.");
+
+            harness.AutoRespondWithConnectionOk = true;
+            await harness.ConnectUserAsync("conn-2");
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "A later ConnectUserAsync with fresh credentials must succeed.");
+        }
+
+        private async Task When_background_reconnect_receives_rate_limit_error_expect_retries_and_recovers_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            await harness.ConnectUserAsync("conn-1");
+
+            harness.AutoRespondWithConnectionOk = false;
+            harness.SimulateUnexpectedCoordinatorDrop();
+            harness.Client.Update();
+
+            _currentTime += 1.0f;
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connecting),
+                "The scheduled reconnect must start connecting.");
+
+            harness.EnqueueConnectionError(new APIErrorInternalDTO
+            {
+                Code = StreamApiException.RateLimitErrorStreamCode,
+                StatusCode = StreamApiException.RateLimitErrorHttpStatusCode,
+                Message = "Too many requests",
+            });
+            harness.Client.Update();
+            await Task.Yield();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.WaitToReconnect),
+                "A transient rate-limit error during background reconnect must schedule the next retry.");
+
+            _currentTime += 3.0f;
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connecting),
+                "The next retry after a rate-limit error must start connecting.");
+
+            harness.EnqueueConnectionError(new APIErrorInternalDTO
+            {
+                Code = 4,
+                Message = "Transient error without StatusCode",
+            });
+            harness.Client.Update();
+            await Task.Yield();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.WaitToReconnect),
+                "A connection.error that omits StatusCode must not stop background reconnect.");
+
+            harness.AutoRespondWithConnectionOk = true;
+            harness.NextConnectionId = "conn-2";
+            _currentTime += 6.0f;
+            harness.Client.Update();
+            harness.Client.Update();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "The coordinator must recover on the retry after transient errors.");
+        }
 
         private async Task When_reconnect_attempt_fails_in_websocket_connect_expect_stays_in_wait_to_reconnect_and_recovers_Async()
         {
@@ -437,6 +756,9 @@ namespace StreamVideo.Tests.Editor
             public string NextConnectionId { get; set; } = "conn-1";
             public bool AutoRespondWithConnectionOk { get; set; } = true;
             public bool FailNextSocketConnect { get; set; }
+            public bool HangNextSocketConnect { get; set; }
+            public APIErrorInternalDTO NextConnectionError { get; set; }
+            public CancellationToken LastConnectCancellationToken { get; private set; }
             public GetCallResponseInternalDTO RefreshedCallResponse { get; set; }
             public int GetCallRequestCount { get; private set; }
             public Uri LastGetCallUri { get; private set; }
@@ -451,8 +773,16 @@ namespace StreamVideo.Tests.Editor
 
                 _coordinatorWsClient = Substitute.For<IWebsocketClient>();
                 _coordinatorWsClient.ConnectAsync(Arg.Any<Uri>(), Arg.Any<CancellationToken>())
-                    .Returns(_ =>
+                    .Returns(call =>
                     {
+                        LastConnectCancellationToken = call.Arg<CancellationToken>();
+
+                        if (HangNextSocketConnect)
+                        {
+                            HangNextSocketConnect = false;
+                            return Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
+                        }
+
                         if (FailNextSocketConnect)
                         {
                             FailNextSocketConnect = false;
@@ -477,7 +807,7 @@ namespace StreamVideo.Tests.Editor
                     {
                         if (AutoRespondWithConnectionOk)
                         {
-                            _wsMessages.Enqueue(Encoding.UTF8.GetBytes("{\"type\":\"connection.ok\"}"));
+                            EnqueueConnectionOk();
                         }
                     });
                 _coordinatorWsClient.TryDequeueMessage(out Arg.Any<byte[]>())
@@ -524,8 +854,17 @@ namespace StreamVideo.Tests.Editor
 
                 _serializer = Substitute.For<ISerializer>();
                 _serializer.Serialize(Arg.Any<object>()).Returns("{}");
-                _serializer.TryPeekValue(Arg.Any<string>(), "error", out Arg.Any<APIError>())
-                    .Returns(false);
+                _serializer.TryPeekValue(Arg.Any<string>(), "error", out Arg.Any<APIErrorInternalDTO>())
+                    .Returns(call =>
+                    {
+                        if (!call.ArgAt<string>(0).Contains(CoordinatorEventType.ConnectionError))
+                        {
+                            return false;
+                        }
+
+                        call[2] = NextConnectionError;
+                        return true;
+                    });
                 _serializer.TryPeekValue(Arg.Any<string>(), "type", out Arg.Any<string>())
                     .Returns(call =>
                     {
@@ -569,6 +908,15 @@ namespace StreamVideo.Tests.Editor
                 var connectTask = Client.ConnectUserAsync("api-key", "user-1", "dev-token");
                 Client.Update();
                 await connectTask;
+            }
+
+            public void EnqueueConnectionOk()
+                => _wsMessages.Enqueue(Encoding.UTF8.GetBytes("{\"type\":\"connection.ok\"}"));
+
+            public void EnqueueConnectionError(APIErrorInternalDTO error)
+            {
+                NextConnectionError = error;
+                _wsMessages.Enqueue(Encoding.UTF8.GetBytes("{\"type\":\"connection.error\",\"error\":{}}"));
             }
 
             public void SimulateUnexpectedCoordinatorDrop()

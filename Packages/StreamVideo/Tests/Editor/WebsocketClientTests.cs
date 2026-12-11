@@ -15,6 +15,7 @@ using NUnit.Framework;
 using StreamVideo.Core;
 using StreamVideo.Core.Auth;
 using StreamVideo.Core.InternalDTO.Events;
+using StreamVideo.Core.InternalDTO.Models;
 using StreamVideo.Core.InternalDTO.Responses;
 using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.LowLevelClient.WebSockets;
@@ -697,7 +698,7 @@ namespace StreamVideo.Tests.Editor
 
             var serializer = Substitute.For<ISerializer>();
             serializer.Serialize(Arg.Any<object>()).Returns("{}");
-            serializer.TryPeekValue(Arg.Any<string>(), "error", out Arg.Any<APIError>())
+            serializer.TryPeekValue(Arg.Any<string>(), "error", out Arg.Any<APIErrorInternalDTO>())
                 .Returns(false);
             serializer.TryPeekValue(Arg.Any<string>(), "type", out Arg.Any<string>())
                 .Returns(call =>

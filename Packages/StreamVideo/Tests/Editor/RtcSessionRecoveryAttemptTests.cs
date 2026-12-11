@@ -65,6 +65,11 @@ namespace StreamVideo.Tests.Editor
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
+        public IEnumerator When_ice_disconnects_repeatedly_without_connecting_expect_restart_after_first_grace_period()
+            => When_ice_disconnects_repeatedly_without_connecting_expect_restart_after_first_grace_period_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
         public IEnumerator When_publisher_ice_restart_fails_with_signal_lost_expect_fast_reconnect()
             => When_publisher_ice_restart_fails_with_signal_lost_expect_fast_reconnect_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
@@ -205,6 +210,22 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(publisher.RestartIceCount, Is.EqualTo(1),
                 "ICE that stays disconnected past the grace period must restart exactly once.");
+        }
+
+        private async Task When_ice_disconnects_repeatedly_without_connecting_expect_restart_after_first_grace_period_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var publisher = _harness.PeerConnections.CurrentPublisher;
+
+            publisher.SimulateIceState(RTCIceConnectionState.Disconnected);
+            await _harness.AdvanceSecondsAsync(1.5);
+            publisher.SimulateIceState(RTCIceConnectionState.Checking);
+            publisher.SimulateIceState(RTCIceConnectionState.Disconnected);
+            publisher.SimulateConnectionState(RTCPeerConnectionState.Disconnected);
+            await _harness.AdvanceSecondsAsync(1.5);
+
+            Assert.That(publisher.RestartIceCount, Is.EqualTo(1),
+                "Repeated Disconnected events without reaching Connected must not postpone the ICE restart past the first grace period.");
         }
 
         private async Task When_publisher_ice_restart_fails_with_signal_lost_expect_fast_reconnect_Async()

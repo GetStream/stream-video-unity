@@ -394,8 +394,9 @@ namespace StreamVideo.Core.LowLevelClient
                     TryRestartIce().LogIfFailed();
                     break;
                 case RTCIceConnectionState.Disconnected:
-                    // Disconnected often recovers on its own, e.g. during a short network blip
-                    _scheduledIceRestartTime = SfuClient.TimeService.Time + IceRestartDelaySeconds;
+                    // Disconnected often recovers on its own, e.g. during a short network blip.
+                    // Keep an already pending deadline so repeated Disconnected events can't postpone the restart.
+                    _scheduledIceRestartTime ??= SfuClient.TimeService.Time + IceRestartDelaySeconds;
                     break;
             }
         }

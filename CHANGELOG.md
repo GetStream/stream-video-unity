@@ -5,6 +5,9 @@ Unreleased:
 - Android, iOS, macOS, and Windows native WebRTC libraries are M145, from fork `b621c65`. iOS requires 17.0. macOS is arm64 and requires 12.0. Linux is unchanged. `RTCInboundRTPStreamStats.interruptionCount` reads the 32-bit value M145 reports, or the 64-bit value the Linux library still reports.
 - iOS player builds warn when Camera Usage Description or Microphone Usage Description is empty. The build continues, and those Player Settings are left unchanged
 - Added `HasCapturePermission` and `RequestCapturePermissionAsync` on `IStreamVideoDeviceManager` and `IStreamAudioDeviceManager`. The Editor and desktop players report granted and do not show a permission dialog, including when the active build target is Android or iOS. Denial is a returned status. Disposing the client cancels an iOS permission request that is still waiting, and that cancellation is not reported as denied. These additive members break implementers and mocks only.
+- Call reconnection now waits longer between failed attempts, from about 0.25 s up to 5 s, instead of retrying every 500 ms
+- A call that cannot reconnect is now left and `IStreamVideoClient.CallEnded` is raised. This happens after 10 rejoin attempts within 120 seconds, or on an unrecoverable server error. Previously the call kept retrying indefinitely, or stayed in a failed state without notifying the app
+- Added `IStreamClientConfig.ReconnectTimeoutSeconds` to leave the call when reconnecting takes longer than the given time. The default of 0 keeps retrying until the rejoin attempt limit is reached. This additive member breaks implementers and mocks only
 
 0.11.0:
 

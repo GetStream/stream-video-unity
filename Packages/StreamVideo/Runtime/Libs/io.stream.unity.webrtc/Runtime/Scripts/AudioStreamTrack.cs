@@ -542,17 +542,19 @@ namespace Unity.WebRTC
                 _streamRenderer.onReceived -= value;
             }
         }
-#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX || ((UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR)
 
         public void StartLocalAudioCapture(int deviceId, int sampleRate)
         {
             WebRTC.Context.StartAudioCapture(_trackSource.self, deviceId, sampleRate);
         }
 
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX
         public void StartLocalAudioCapture(string deviceId, int sampleRate)
         {
             WebRTC.Context.StartAudioCapture(_trackSource.self, deviceId, sampleRate);
         }
+#endif
 
         public void StopLocalAudioCapture()
         {

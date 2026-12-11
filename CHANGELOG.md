@@ -7,7 +7,7 @@ Unreleased:
 - Added `HasCapturePermission` and `RequestCapturePermissionAsync` on `IStreamVideoDeviceManager` and `IStreamAudioDeviceManager`. The Editor and desktop players report granted and do not show a permission dialog, including when the active build target is Android or iOS. Denial is a returned status. Disposing the client cancels an iOS permission request that is still waiting, and that cancellation is not reported as denied. These additive members break implementers and mocks only.
 - Call reconnection now waits longer between failed attempts, from about 0.25 s up to 5 s, instead of retrying every 500 ms
 - A call that cannot reconnect is now left and `IStreamVideoClient.CallEnded` is raised. This happens after 10 rejoin attempts within 120 seconds, or on an unrecoverable server error. Previously the call kept retrying indefinitely, or stayed in a failed state without notifying the app
-- Added `IStreamClientConfig.ReconnectTimeoutSeconds` to leave the call when reconnecting takes longer than the given time. The default of 0 keeps retrying until the rejoin attempt limit is reached. This additive member breaks implementers and mocks only
+- Added `IStreamClientConfig.ReconnectTimeoutSeconds` to leave the call when recovering the connection takes longer than the given time, including time spent offline. The default of 0 keeps retrying until the rejoin attempt limit is reached, and keeps an offline call until the network returns. This additive member breaks implementers and mocks only
 
 ### Bug Fixes
 
@@ -18,6 +18,7 @@ Unreleased:
 - Joining with `ring` or `notify` rings and notifies the call members once. Previously every rejoin during reconnection, and some join retries, rang and notified them again
 - A microphone or camera turned off while the call is rejoining stays off. Previously the rejoin could turn it back on
 - A short network interruption no longer restarts the media connection. The SDK now waits 2.5 seconds for the connection to recover before restarting it
+- A call no longer stays offline when the network drops and returns while the call is reconnecting. Previously the return of the network could be missed, and the call stayed offline until the network changed again
 
 0.11.0:
 

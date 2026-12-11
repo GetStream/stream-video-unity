@@ -1,8 +1,9 @@
-using System;
-
 namespace StreamVideo.Core.StatefulModels.Tracks
 {
-    public interface IStreamTrack : IDisposable
+    /// <summary>
+    /// Audio or video track of a call participant. The SDK creates and disposes tracks.
+    /// </summary>
+    public interface IStreamTrack
     {
         /// <summary>
         /// Event triggered when the enabled state changes

@@ -37,10 +37,8 @@ namespace StreamVideo.Libs.VideoClientInstanceRunner
             internal void BindClient(IStreamVideoClientEventsListener streamVideoInstance, bool startCoroutines)
             {
                 _streamVideoInstance = streamVideoInstance ?? throw new ArgumentNullException(nameof(streamVideoInstance));
-                if (_streamVideoInstance is IStreamClientCoroutineHost coroutineHost)
-                {
-                    coroutineHost.AttachCoroutineRunner(this);
-                }
+                var coroutineHost = _streamVideoInstance as IStreamClientCoroutineHost;
+                coroutineHost?.AttachCoroutineRunner(this);
 
                 _streamVideoInstance.Destroyed += OnStreamVideoInstanceDestroyed;
                 if (!startCoroutines)
@@ -51,7 +49,7 @@ namespace StreamVideo.Libs.VideoClientInstanceRunner
                 _updateCoroutine = StartCoroutine(UpdateCoroutine());
 
                 //StreamTodo: should not be needed in the future thanks to this PR: https://github.com/Unity-Technologies/com.unity.webrtc/pull/977
-                var webRtcCoroutine = streamVideoInstance.WebRTCUpdateCoroutine();
+                var webRtcCoroutine = coroutineHost?.WebRTCUpdateCoroutine();
                 if (webRtcCoroutine != null)
                 {
                     _webRtcUpdateCoroutine = StartCoroutine(webRtcCoroutine);

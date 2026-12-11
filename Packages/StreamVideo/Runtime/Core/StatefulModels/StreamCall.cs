@@ -230,9 +230,9 @@ namespace StreamVideo.Core.StatefulModels
 
         public Task StopRecordingAsync() => Client.StopRecordingAsync(this);
 
-        public Task StartHLS() => LowLevelClient.InternalVideoClientApi.StartBroadcastingAsync(Type, Id);
+        public Task StartHLSAsync() => LowLevelClient.InternalVideoClientApi.StartBroadcastingAsync(Type, Id);
 
-        public Task StopHLS() => LowLevelClient.InternalVideoClientApi.StopBroadcastingAsync(Type, Id);
+        public Task StopHLSAsync() => LowLevelClient.InternalVideoClientApi.StopBroadcastingAsync(Type, Id);
 
         public Task MuteAllUsersAsync(bool audio, bool video, bool screenShare)
             => Client.MuteAllUsersAsync(this, audio, video, screenShare);
@@ -262,13 +262,13 @@ namespace StreamVideo.Core.StatefulModels
             bool screenShare)
             => MuteUsersAsync(participants.Select(u => u.UserId), audio, video, screenShare);
 
-        public void MuteSelf(bool audio, bool video, bool screenShare)
+        public Task MuteSelfAsync(bool audio, bool video, bool screenShare)
         {
             var localParticipant = Participants.Single(p => p.IsLocalParticipant);
-            MuteUsersAsync(new[] { localParticipant.UserId }, audio, video, screenShare);
+            return MuteUsersAsync(new[] { localParticipant.UserId }, audio, video, screenShare);
         }
 
-        public void MuteOthers(bool audio, bool video, bool screenShare)
+        public Task MuteOthersAsync(bool audio, bool video, bool screenShare)
         {
             var localParticipant = Participants.Single(p => p.IsLocalParticipant);
             var otherParticipants
@@ -276,11 +276,11 @@ namespace StreamVideo.Core.StatefulModels
 
             if (!otherParticipants.Any())
             {
-                Logs.Warning($"`{nameof(MuteOthers)}` request ignored - no other users in a call.");
-                return;
+                Logs.Warning($"`{nameof(MuteOthersAsync)}` request ignored - no other users in a call.");
+                return Task.CompletedTask;
             }
 
-            MuteUsersAsync(otherParticipants, audio, video, screenShare);
+            return MuteUsersAsync(otherParticipants, audio, video, screenShare);
         }
 
         public Task BlockUserAsync(string userId) => Client.BlockUserAsync(this, userId);

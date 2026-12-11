@@ -1,11 +1,12 @@
 using System;
-using System.Collections;
 
 namespace StreamVideo.Libs.VideoClientInstanceRunner
 {
     /// <summary>
-    /// Stream Chat Client requires Environment to call <see cref="Update"/> per frame and <see cref="Destroy"/> when application is destroyed
-    /// E.g. in Unity Engine a wrapping MonoBehaviour would call them when receiving Update and OnDestroy callbacks respectively
+    /// Engine callbacks for the Stream Video Client.
+    /// In Play Mode the SDK calls these automatically through a hidden runner object created by
+    /// <c>StreamVideoClient.CreateDefaultClient</c>. Call them yourself only when the client is created outside
+    /// Play Mode, where the runner does not start.
     /// </summary>
     public interface IStreamVideoClientEventsListener
     {
@@ -21,7 +22,7 @@ namespace StreamVideo.Libs.VideoClientInstanceRunner
         void Destroy();
 
         /// <summary>
-        /// Call per application frame update. Calling Update every frame is critical for Stream Chat Client to work properly
+        /// Call once per frame from the main thread. The client does not process events or media state without it.
         /// E.g. for Unity call when MonoBehaviour.Update is called by the engine or call from coroutine.
         /// </summary>
         void Update();
@@ -33,10 +34,5 @@ namespace StreamVideo.Libs.VideoClientInstanceRunner
         /// E.g. for Unity call when MonoBehaviour.OnApplicationPause is called by the engine.
         /// </summary>
         void OnApplicationPause(bool pauseStatus);
-
-        /// <summary>
-        /// This method exposes the WebRTC.Update(). In Unity, call it once with StartCoroutine(instance.WebRTCUpdateCoroutine());
-        /// </summary>
-        IEnumerator WebRTCUpdateCoroutine();
     }
 }

@@ -272,7 +272,7 @@ namespace StreamVideo.Tests.Editor
 
         public HttpClient CreateTwirpHttpClient(IStreamCall call)
         {
-            var baseUrl = call?.Credentials?.Server?.Url?.Replace("/twirp", "") ?? "https://sfu-a.example";
+            var baseUrl = (call as StreamCall)?.Credentials?.Server?.Url?.Replace("/twirp", "") ?? "https://sfu-a.example";
             return new HttpClient(new SfuTwirpHandler(this))
             {
                 BaseAddress = new Uri(baseUrl)

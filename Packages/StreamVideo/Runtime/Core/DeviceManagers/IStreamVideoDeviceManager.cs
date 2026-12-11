@@ -8,8 +8,9 @@ namespace StreamVideo.Core.DeviceManagers
     //StreamTodo: revise setting 3D Scene Camera as a video source
     /// <summary>
     /// Manages interactions with video recording devices - Cameras.
+    /// Owned by <see cref="IStreamVideoClient"/> and disposed together with it.
     /// </summary>
-    public interface IStreamVideoDeviceManager : IDeviceManager<CameraDeviceInfo>, IDisposable
+    public interface IStreamVideoDeviceManager : IDeviceManager<CameraDeviceInfo>
     {
         //StreamTodo: probably move all members from IDeviceManager here so we can have all comments specifically about video or audio
         

@@ -8,7 +8,7 @@ namespace StreamVideo.Core.StatefulModels.Tracks
     public delegate void StreamTrackStateChangeHandler(bool isEnabled);
     
     /// <summary>
-    /// Used for tracks of remote participants
+    /// Used for tracks of remote participants. Tracks are created and disposed by the SDK.
     /// </summary>
     public abstract class BaseStreamTrack : IStreamTrack
     {
@@ -27,13 +27,17 @@ namespace StreamVideo.Core.StatefulModels.Tracks
         /// </summary>
         public bool IsPausedByServer => _serverPaused;
 
-        public void Dispose() => OnDisposing();
-
         internal BaseStreamTrack(MediaStreamTrack track)
         {
-            InternalTrack = track ?? throw new ArgumentNullException(nameof(track));
+            if (track == null)
+            {
+                throw new ArgumentNullException(nameof(track));
+            }
+
             _publisherEnabled = track.Enabled;
         }
+
+        internal void Dispose() => OnDisposing();
         
         internal virtual void Update()
         {
@@ -72,9 +76,7 @@ namespace StreamVideo.Core.StatefulModels.Tracks
             NotifyIfEffectiveStateChanged(wasEnabled);
         }
 
-        protected MediaStreamTrack InternalTrack { get; set; }
-
-        protected virtual void OnDisposing()
+        private protected virtual void OnDisposing()
         {
             
         }
@@ -88,18 +90,6 @@ namespace StreamVideo.Core.StatefulModels.Tracks
             {
                 EnabledChanged.SafeInvoke(IsEnabled, Logs);
             }
-        }
-    }
-
-    public abstract class BaseStreamTrack<TTrack> : BaseStreamTrack
-        where TTrack : MediaStreamTrack
-    {
-        protected TTrack Track { get; }
-
-        protected BaseStreamTrack(MediaStreamTrack track) 
-            : base(track)
-        {
-            Track = (TTrack)track;
         }
     }
 }

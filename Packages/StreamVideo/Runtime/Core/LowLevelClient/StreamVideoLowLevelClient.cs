@@ -717,7 +717,8 @@ namespace StreamVideo.Core.LowLevelClient
 
         private HttpClient CreateSessionHttpClient(IStreamCall activeCall)
         {
-            var connectUrl = activeCall.Credentials.Server.Url.Replace("/twirp", "");
+            var credentials = ((StreamCall)activeCall).Credentials;
+            var connectUrl = credentials.Server.Url.Replace("/twirp", "");
 
             var httpClient = new HttpClient();
 
@@ -727,7 +728,7 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             httpClient.DefaultRequestHeaders.Authorization
-                = new AuthenticationHeaderValue(activeCall.Credentials.Token);
+                = new AuthenticationHeaderValue(credentials.Token);
             httpClient.BaseAddress = new Uri(connectUrl);
 
             return httpClient;

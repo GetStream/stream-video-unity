@@ -1,5 +1,6 @@
 using System;
 using StreamVideo.Core;
+using StreamVideo.Libs.Utils;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -14,10 +15,10 @@ namespace StreamVideo.ExampleProject.UI.Screens
             
             _hideBtn.onClick.AddListener(OnCloseButtonClicked);
             
-            _muteSelfAudioBtn.onClick.AddListener(() => _streamVideoManager.ActiveCall?.MuteSelf(audio: true, video: false, screenShare: false));
-            _muteOthersAudioBtn.onClick.AddListener(() => _streamVideoManager.ActiveCall?.MuteOthers(audio: true, video: false, screenShare: false));
-            _muteSelfVideoBtn.onClick.AddListener(() => _streamVideoManager.ActiveCall?.MuteSelf(audio: false, video: true, screenShare: false));
-            _muteOthersVideoBtn.onClick.AddListener(() => _streamVideoManager.ActiveCall?.MuteOthers(audio: false, video: true, screenShare: false));
+            _muteSelfAudioBtn.onClick.AddListener(() => _streamVideoManager.ActiveCall?.MuteSelfAsync(audio: true, video: false, screenShare: false).LogIfFailed());
+            _muteOthersAudioBtn.onClick.AddListener(() => _streamVideoManager.ActiveCall?.MuteOthersAsync(audio: true, video: false, screenShare: false).LogIfFailed());
+            _muteSelfVideoBtn.onClick.AddListener(() => _streamVideoManager.ActiveCall?.MuteSelfAsync(audio: false, video: true, screenShare: false).LogIfFailed());
+            _muteOthersVideoBtn.onClick.AddListener(() => _streamVideoManager.ActiveCall?.MuteOthersAsync(audio: false, video: true, screenShare: false).LogIfFailed());
             _toggleMusicBtn.onClick.AddListener(() => _streamVideoManager.ToggleMusic());
             AddBackgroundFilterToggle();
         }

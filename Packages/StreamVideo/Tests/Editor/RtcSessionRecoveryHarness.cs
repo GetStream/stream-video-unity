@@ -678,6 +678,7 @@ namespace StreamVideo.Tests.Editor
         public string DefaultEdgeName { get; set; } = "sfu-a";
         public string FallbackEdgeName { get; set; } = "sfu-b";
         public Func<JoinCallRequestInternalDTO, int, string> EdgeSelector { get; set; }
+        public bool EnableRtcStats { get; set; } = true;
         public List<CallParticipantResponseInternalDTO> InitialCallParticipants { get; }
             = new List<CallParticipantResponseInternalDTO>();
 
@@ -937,7 +938,12 @@ namespace StreamVideo.Tests.Editor
                     }
                 },
                 Members = new List<MemberResponseInternalDTO>(),
-                OwnCapabilities = new List<OwnCapabilityInternalEnumDTO>()
+                OwnCapabilities = new List<OwnCapabilityInternalEnumDTO>(),
+                StatsOptions = new StatsOptionsInternalDTO
+                {
+                    EnableRtcStats = EnableRtcStats,
+                    ReportingIntervalMs = 10000
+                }
             };
         }
 
@@ -1053,6 +1059,7 @@ namespace StreamVideo.Tests.Editor
         public RTCPeerConnectionState MutableConnectionState { get; set; } = RTCPeerConnectionState.Connected;
         public RTCIceConnectionState MutableIceConnectionState { get; set; } = RTCIceConnectionState.Connected;
 
+        public Tracer PeerTracer => Tracer;
         public int InitTracksCount { get; private set; }
         public int RestartIceCount { get; private set; }
         public bool IsDisposed { get; private set; }
@@ -1149,6 +1156,7 @@ namespace StreamVideo.Tests.Editor
         public RTCPeerConnectionState MutableConnectionState { get; set; } = RTCPeerConnectionState.Connected;
         public RTCIceConnectionState MutableIceConnectionState { get; set; } = RTCIceConnectionState.Connected;
 
+        public Tracer PeerTracer => Tracer;
         public int RestartIceCount { get; private set; }
         public int SetRemoteDescriptionCount { get; private set; }
         public int SetLocalDescriptionCount { get; private set; }

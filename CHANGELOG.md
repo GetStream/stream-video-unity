@@ -8,6 +8,9 @@ Unreleased:
 - Call reconnection now waits longer between failed attempts, from about 0.25 s up to 5 s, instead of retrying every 500 ms
 - A call that cannot reconnect is now left and `IStreamVideoClient.CallEnded` is raised. This happens after 10 rejoin attempts within 120 seconds, or on an unrecoverable server error. Previously the call kept retrying indefinitely, or stayed in a failed state without notifying the app
 - Added `IStreamClientConfig.ReconnectTimeoutSeconds` to leave the call when reconnecting takes longer than the given time. The default of 0 keeps retrying until the rejoin attempt limit is reached. This additive member breaks implementers and mocks only
+- iOS: the WebRTC framework now includes a `PrivacyInfo.xcprivacy` privacy manifest, so it appears in the Xcode privacy report. It declares the system boot time API (reason `35F9.1`) and the data sent to Stream: user ID, performance data, and other diagnostic data, linked to the user and not used for tracking
+- The SFU join request identifies the device by its model, for example `iPhone15,2` or `MacBookPro18,3`. Previously it sent the user-assigned device name, which on desktop and Android is often the owner's name
+- Call traces, which include SDP offers and answers and ICE candidates, are sent only when the join call response enables them with `stats_options.enable_rtc_stats`, a server-side app setting, matching the JavaScript and Swift SDKs. Previously they were always sent. Traces no longer include the TURN credential
 
 ### Bug Fixes
 

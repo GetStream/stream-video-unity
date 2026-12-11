@@ -762,6 +762,7 @@ namespace StreamVideo.Core.LowLevelClient
                 ActiveCall = call;
                 ActiveCall.AttachBackgroundFilterEvents();
                 EnsureCallHasJoinCredentials(ActiveCall);
+                _tracerManager.SetEnabled(ActiveCall.IsRtcTracingEnabled);
 
                 _httpClient = _httpClientFactory(ActiveCall);
 

@@ -625,6 +625,11 @@ namespace StreamVideo.Core.StatefulModels
 
             Created = dto.Created;
             Credentials = cache.TryUpdateOrCreateFromDto(Credentials, dto.Credentials);
+            if (dto.StatsOptions != null)
+            {
+                IsRtcTracingEnabled = dto.StatsOptions.EnableRtcStats;
+            }
+
             _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache);
             Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership);
             _ownCapabilities.TryReplaceEnumStructsFromDtoCollection(dto.OwnCapabilities);
@@ -648,6 +653,12 @@ namespace StreamVideo.Core.StatefulModels
         /// for tracking statistics and analytics for the entire call lifecycle from join to leave.
         /// </summary>
         internal string UnifiedSessionId { get; private set; }
+
+        /// <summary>
+        /// Whether peer connection and SFU traces are sent with the WebRTC stats. Set by the coordinator's
+        /// stats_options.enable_rtc_stats in the join call response, a server-side app setting.
+        /// </summary>
+        internal bool IsRtcTracingEnabled { get; private set; } = true;
 
         internal StreamCall(string uniqueId, ICacheRepository<StreamCall> repository,
             IStatefulModelContext context)

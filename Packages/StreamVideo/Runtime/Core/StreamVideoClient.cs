@@ -3,7 +3,6 @@
 #endif
 using System;
 using System.Collections;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -379,7 +378,7 @@ namespace StreamVideo.Core
 
         void IStreamVideoClientEventsListener.Destroy()
         {
-            if (Interlocked.Exchange(ref _destroyStarted, 1) != 0)
+            if (Volatile.Read(ref _disposed) != 0 || Interlocked.Exchange(ref _destroyStarted, 1) != 0)
             {
                 return;
             }
@@ -387,12 +386,13 @@ namespace StreamVideo.Core
             // OnDestroy has already stopped the runner, so this thread has to pump the
             // disconnect continuations itself. The wait is bounded so quit cannot hang.
             var previousContext = SynchronizationContext.Current;
-            var pump = new DestroyPumpContext();
+            var pump = new DestroyPumpContext(previousContext, _logs);
             SynchronizationContext.SetSynchronizationContext(pump);
             try
             {
-                var stopTask = InternalLowLevelClient.RtcSession.StopAsync("Video Client is being disposed");
-                var disconnectTask = DisconnectAsync();
+                var stopTask = StartDestroyTask(() => InternalLowLevelClient.RtcSession.StopAsync(
+                    "Video Client is being disposed", DestroyFinalStatsTimeoutMs));
+                var disconnectTask = StartDestroyTask(DisconnectAsync);
                 PumpUntil(pump, () => stopTask.IsCompleted && disconnectTask.IsCompleted, DestroyDisconnectTimeoutMs);
                 LogDestroyTaskFailure(stopTask);
                 LogDestroyTaskFailure(disconnectTask);
@@ -406,7 +406,19 @@ namespace StreamVideo.Core
             finally
             {
                 SynchronizationContext.SetSynchronizationContext(previousContext);
-                Dispose();
+                try
+                {
+                    Dispose();
+                }
+                catch (Exception e)
+                {
+                    _logs.Exception(e);
+                }
+                finally
+                {
+                    // Work still queued after the timeout goes back to the original context, like it would have without the pump.
+                    pump.Close();
+                }
             }
         }
 
@@ -516,6 +528,9 @@ namespace StreamVideo.Core
         private MonoBehaviour _captureCoroutineRunner;
 
         private const int DestroyDisconnectTimeoutMs = 1000;
+
+        // Final stats are sent before the leave request, so they must leave room for the leave flush inside the Destroy budget.
+        private const int DestroyFinalStatsTimeoutMs = 400;
 
         private event Action Destroyed;
 
@@ -989,7 +1004,19 @@ namespace StreamVideo.Core
             }
         }
 
-        private static void PumpUntil(DestroyPumpContext pump, Func<bool> isComplete, int timeoutMs)
+        private static Task StartDestroyTask(Func<Task> start)
+        {
+            try
+            {
+                return start() ?? Task.CompletedTask;
+            }
+            catch (Exception e)
+            {
+                return Task.FromException(e);
+            }
+        }
+
+        private void PumpUntil(DestroyPumpContext pump, Func<bool> isComplete, int timeoutMs)
         {
             var stopwatch = Stopwatch.StartNew();
             while (stopwatch.ElapsedMilliseconds < timeoutMs)
@@ -1006,23 +1033,49 @@ namespace StreamVideo.Core
             DrainDestroyWork(pump);
         }
 
-        private static void DrainDestroyWork(DestroyPumpContext pump)
+        private void DrainDestroyWork(DestroyPumpContext pump)
         {
             pump.Drain();
-            WebRTC.ExecutePendingTasks(0);
+            try
+            {
+                WebRTC.ExecutePendingTasks(0);
+            }
+            catch (Exception e)
+            {
+                _logs.Exception(e);
+            }
+
             pump.Drain();
         }
 
         /// <summary>
         /// Queues continuations started while <see cref="IStreamVideoClientEventsListener.Destroy"/> is blocking
-        /// the calling thread and runs them when that thread drains the queue.
+        /// the calling thread and runs them when that thread drains the queue. After <see cref="Close"/>,
+        /// work is forwarded to the context that was current before Destroy, or to the thread pool if there was none.
         /// </summary>
         private sealed class DestroyPumpContext : SynchronizationContext
         {
+            public DestroyPumpContext(SynchronizationContext fallback, ILogs logs)
+            {
+                _fallback = fallback;
+                _logs = logs;
+            }
+
             public override void Post(SendOrPostCallback callback, object state)
             {
-                _queue.Enqueue(new WorkItem(callback, state));
+                lock (_queue)
+                {
+                    if (!_closed)
+                    {
+                        _queue.Enqueue(new WorkItem(callback, state));
+                        return;
+                    }
+                }
+
+                PostToFallback(callback, state);
             }
+
+            public override SynchronizationContext CreateCopy() => this;
 
             public override void Send(SendOrPostCallback callback, object state)
             {
@@ -1059,16 +1112,76 @@ namespace StreamVideo.Core
                 }
             }
 
+            // Runs only the work queued before this call, so work that re-posts itself
+            // (e.g. a Task.Yield polling loop) cannot keep Destroy past its timeout.
             public void Drain()
             {
-                while (_queue.TryDequeue(out var work))
+                int count;
+                lock (_queue)
                 {
-                    work.Callback(work.State);
+                    count = _queue.Count;
+                }
+
+                for (var i = 0; i < count && TryDequeue(out var work); i++)
+                {
+                    try
+                    {
+                        work.Callback(work.State);
+                    }
+                    catch (Exception e)
+                    {
+                        _logs.Exception(e);
+                    }
+                }
+            }
+
+            public void Close()
+            {
+                WorkItem[] remaining;
+                lock (_queue)
+                {
+                    _closed = true;
+                    remaining = _queue.ToArray();
+                    _queue.Clear();
+                }
+
+                foreach (var work in remaining)
+                {
+                    PostToFallback(work.Callback, work.State);
                 }
             }
 
             private readonly int _threadId = Thread.CurrentThread.ManagedThreadId;
-            private readonly ConcurrentQueue<WorkItem> _queue = new ConcurrentQueue<WorkItem>();
+            private readonly Queue<WorkItem> _queue = new Queue<WorkItem>();
+            private readonly SynchronizationContext _fallback;
+            private readonly ILogs _logs;
+            private bool _closed;
+
+            private bool TryDequeue(out WorkItem work)
+            {
+                lock (_queue)
+                {
+                    if (_queue.Count == 0)
+                    {
+                        work = default;
+                        return false;
+                    }
+
+                    work = _queue.Dequeue();
+                    return true;
+                }
+            }
+
+            private void PostToFallback(SendOrPostCallback callback, object state)
+            {
+                if (_fallback != null)
+                {
+                    _fallback.Post(callback, state);
+                    return;
+                }
+
+                base.Post(callback, state);
+            }
 
             private readonly struct WorkItem
             {

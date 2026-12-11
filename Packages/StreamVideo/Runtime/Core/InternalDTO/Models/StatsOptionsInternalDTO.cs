@@ -18,6 +18,9 @@ namespace StreamVideo.Core.InternalDTO.Models
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "13.20.0.0 (NJsonSchema v10.9.0.0 (Newtonsoft.Json v10.0.0.0))")]
     internal partial class StatsOptionsInternalDTO
     {
+        [Newtonsoft.Json.JsonProperty("enable_rtc_stats", Required = Newtonsoft.Json.Required.Default)]
+        public bool EnableRtcStats { get; set; } = default!;
+
         [Newtonsoft.Json.JsonProperty("reporting_interval_ms", Required = Newtonsoft.Json.Required.Default)]
         public int ReportingIntervalMs { get; set; } = default!;
 

@@ -25,7 +25,7 @@ namespace StreamVideo.Core.QueryBuilders.Filters
     /// <summary>
     /// Extensions for <see cref="QueryOperatorType"/>
     /// </summary>
-    public static class QueryOperatorTypeExt
+    internal static class QueryOperatorTypeExt
     {
         public static string ToOperatorKeyword(this QueryOperatorType operatorType)
         {

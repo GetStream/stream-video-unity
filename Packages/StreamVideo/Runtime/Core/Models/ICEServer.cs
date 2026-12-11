@@ -6,7 +6,7 @@ using StreamVideo.Core.Utils;
 
 namespace StreamVideo.Core.Models
 {
-    public sealed class ICEServer : IStateLoadableFrom<ICEServerInternalDTO, ICEServer>
+    internal sealed class ICEServer : IStateLoadableFrom<ICEServerInternalDTO, ICEServer>
     {
         public string Password { get; private set; }
 

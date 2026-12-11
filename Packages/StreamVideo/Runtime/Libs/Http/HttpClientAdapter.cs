@@ -10,7 +10,7 @@ namespace StreamVideo.Libs.Http
     /// <summary>
     /// .NET http client adapter
     /// </summary>
-    public class HttpClientAdapter : IHttpClient
+    internal class HttpClientAdapter : IHttpClient
     {
         public HttpClientAdapter()
         {

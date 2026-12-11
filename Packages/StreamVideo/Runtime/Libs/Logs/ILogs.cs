@@ -5,7 +5,7 @@ namespace StreamVideo.Libs.Logs
     /// <summary>
     /// Handles logs
     /// </summary>
-    public interface ILogs
+    internal interface ILogs
     {
         void Info(string message);
 

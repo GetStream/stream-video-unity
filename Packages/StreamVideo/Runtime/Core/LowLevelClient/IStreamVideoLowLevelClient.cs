@@ -9,13 +9,12 @@ namespace StreamVideo.Core.LowLevelClient
     /// <summary>
     /// Handler delegate for a connection state change
     /// </summary>
-    public delegate void ConnectionStateChangeHandler(ConnectionState previous, ConnectionState current);
+    internal delegate void ConnectionStateChangeHandler(ConnectionState previous, ConnectionState current);
     
-    //StreamTodo: should probably be internal as well
     /// <summary>
     /// Stream Chat Client
     /// </summary>
-    public interface IStreamVideoLowLevelClient : IAuthProvider, IConnectionProvider, IDisposable
+    internal interface IStreamVideoLowLevelClient : IAuthProvider, IConnectionProvider, IDisposable
     {
         /// <summary>
         /// Client established WebSockets connection and is ready to send and receive data

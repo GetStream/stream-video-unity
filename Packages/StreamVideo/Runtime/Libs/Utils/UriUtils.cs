@@ -6,7 +6,7 @@ namespace StreamVideo.Libs.Utils
     /// <summary>
     /// Uri utility methods
     /// </summary>
-    public static class UriUtils
+    internal static class UriUtils
     {
         public static string ToQueryParameters(this IReadOnlyDictionary<string, string> dict)
         {

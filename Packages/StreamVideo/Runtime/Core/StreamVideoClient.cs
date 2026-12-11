@@ -192,8 +192,8 @@ namespace StreamVideo.Core
 #if STREAM_DEBUG_ENABLED
             _logsCollector?.Dispose();
 #endif
-            AudioDeviceManager?.Dispose();
-            VideoDeviceManager?.Dispose();
+            _audioDeviceManager?.Dispose();
+            _videoDeviceManager?.Dispose();
 
             UnsubscribeFrom(InternalLowLevelClient);
             InternalLowLevelClient?.Dispose();
@@ -219,7 +219,6 @@ namespace StreamVideo.Core
             return LocalUser;
         }
 
-        //StreamTodo: change public to explicit interface
         public void Update()
         {
             InternalLowLevelClient.Update();
@@ -254,9 +253,6 @@ namespace StreamVideo.Core
             }
         }
 
-        //StreamTodo: change public to explicit interface
-        public IEnumerator WebRTCUpdateCoroutine() => WebRTC.Update();
-
         public Task DisconnectAsync() => InternalLowLevelClient.DisconnectAsync();
 
         void IInternalStreamVideoClient.
@@ -282,6 +278,8 @@ namespace StreamVideo.Core
 
             InternalLowLevelClient.RtcSession.VideoInput = webCamTexture;
         }
+
+        IEnumerator IStreamClientCoroutineHost.WebRTCUpdateCoroutine() => WebRTC.Update();
 
         void IStreamClientCoroutineHost.AttachCoroutineRunner(MonoBehaviour runner)
         {

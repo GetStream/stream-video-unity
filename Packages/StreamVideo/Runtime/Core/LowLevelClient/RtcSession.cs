@@ -422,39 +422,6 @@ namespace StreamVideo.Core.LowLevelClient
         //StreamTodo: solve this dependency better
         public void SetCache(ICache cache) => _cache = cache;
 
-        private void ValidateCallCredentialsOrThrow(IStreamCall call)
-        {
-            if (call.Credentials == null)
-            {
-                throw new ArgumentNullException(nameof(call.Credentials));
-            }
-
-            if (call.Credentials.Server == null)
-            {
-                throw new ArgumentNullException(nameof(call.Credentials.Server));
-            }
-
-            if (string.IsNullOrEmpty(call.Credentials.Server.Url))
-            {
-                throw new ArgumentNullException(nameof(call.Credentials.Server.Url));
-            }
-
-            if (string.IsNullOrEmpty(call.Credentials.Token))
-            {
-                throw new ArgumentNullException(nameof(call.Credentials.Token));
-            }
-
-            if (call.Credentials.IceServers == null)
-            {
-                throw new ArgumentNullException(nameof(call.Credentials.IceServers));
-            }
-
-            if (call.Credentials.IceServers.Count == 0)
-            {
-                throw new ArgumentException("At least one ICE server must be provided in call credentials.");
-            }
-        }
-
         public async Task Join(JoinCallData joinCallData, CancellationToken cancellationToken)
         {
             if (CallState == CallingState.Leaving)

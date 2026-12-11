@@ -8,7 +8,7 @@ namespace StreamVideo.Libs.Utils
 {
     public static class TaskUtils
     {
-        public static void LogIfFailed(this Task t, ILogs logger)
+        internal static void LogIfFailed(this Task t, ILogs logger)
             => t.ContinueWith(_ =>
                 {
                     if (!_.IsFaulted)

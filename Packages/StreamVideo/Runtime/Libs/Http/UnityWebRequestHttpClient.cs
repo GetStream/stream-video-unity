@@ -10,7 +10,7 @@ namespace StreamVideo.Libs.Http
     /// <summary>
     /// <see cref="IHttpClient"/> implementation using <see cref="UnityWebRequest"/>
     /// </summary>
-    public class UnityWebRequestHttpClient : IHttpClient
+    internal class UnityWebRequestHttpClient : IHttpClient
     {
         public void SetDefaultAuthenticationHeader(string value) => _headers["Authorization"] = value;
 

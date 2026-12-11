@@ -2,7 +2,7 @@ using UnityEngine;
 
 namespace StreamVideo.Libs.AppInfo
 {
-    public class UnityApplicationInfo : IApplicationInfo
+    internal class UnityApplicationInfo : IApplicationInfo
     {
         public string Engine => "Unity";
 

@@ -1,6 +1,6 @@
 ﻿namespace StreamVideo.Libs.Utils
 {
-    public static class StringExt
+    internal static class StringExt
     {
         public static bool IsNullOrEmpty(this string str) => string.IsNullOrEmpty(str);
     }

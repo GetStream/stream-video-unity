@@ -6,7 +6,7 @@ namespace StreamVideo.Libs.Logs
     /// Determines what type of logs are being logged by <see cref="ILogs"/>
     /// </summary>
     [Flags]
-    public enum LogLevel
+    internal enum LogLevel
     {
         Disabled = 0,
         Info = 1 << 0,

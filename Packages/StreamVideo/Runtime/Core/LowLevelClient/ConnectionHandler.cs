@@ -1,4 +1,4 @@
 ﻿namespace StreamVideo.Core.LowLevelClient
 {
-    public delegate void ConnectionHandler();
+    internal delegate void ConnectionHandler();
 }

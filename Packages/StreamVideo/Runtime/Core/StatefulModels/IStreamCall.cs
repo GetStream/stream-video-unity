@@ -70,8 +70,6 @@ namespace StreamVideo.Core.StatefulModels
         /// Event fired when call data was updated
         /// </summary>
         event Action Updated;
-
-        Credentials Credentials { get; }
         
         /// <summary>
         /// Participants are users that are currently in the call. You can also get all users associated with the call via <see cref="Members"/>
@@ -269,9 +267,9 @@ namespace StreamVideo.Core.StatefulModels
         /// </summary>
         Task RejectAsync();
 
-        Task StartHLS();
+        Task StartHLSAsync();
 
-        Task StopHLS();
+        Task StopHLSAsync();
 
         Task RemoveMembersAsync(IEnumerable<string> userIds);
 
@@ -286,9 +284,16 @@ namespace StreamVideo.Core.StatefulModels
         Task MuteUsersAsync(IEnumerable<IStreamVideoCallParticipant> participants, bool audio, bool video,
             bool screenShare);
         
-        void MuteSelf(bool audio, bool video, bool screenShare);
+        /// <summary>
+        /// Asks the server to mute the local participant. Requires joining the call first.
+        /// </summary>
+        Task MuteSelfAsync(bool audio, bool video, bool screenShare);
 
-        void MuteOthers(bool audio, bool video, bool screenShare);
+        /// <summary>
+        /// Asks the server to mute every participant except the local one. Completes without a request when nobody
+        /// else is in the call. Requires joining the call first.
+        /// </summary>
+        Task MuteOthersAsync(bool audio, bool video, bool screenShare);
 
         /// <summary>
         /// Query members in this call. The result won't be stored in the call state.

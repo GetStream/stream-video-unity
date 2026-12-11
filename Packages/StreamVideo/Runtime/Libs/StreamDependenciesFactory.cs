@@ -12,15 +12,14 @@ using UnityEngine;
 namespace StreamVideo.Libs
 {
     /// <summary>
-    /// Factory that provides external dependencies for the Stream Chat Client.
-    /// Stream chat client depends only on the interfaces therefore you can provide your own implementation for any of the dependencies
+    /// Creates auth helpers for the Stream Video Client.
     /// </summary>
-    public class StreamDependenciesFactory : IStreamDependenciesFactory
+    public sealed class StreamDependenciesFactory
     {
-        public virtual ILogs CreateLogger(LogLevel logLevel = LogLevel.All)
+        internal ILogs CreateLogger(LogLevel logLevel = LogLevel.All)
             => new UnityLogs(logLevel);
 
-        public virtual IWebsocketClient CreateWebsocketClient(ILogs logs, bool isDebugMode = false, string debugTag = "")
+        internal IWebsocketClient CreateWebsocketClient(ILogs logs, bool isDebugMode = false, string debugTag = "")
         {
 
 #if UNITY_WEBGL
@@ -31,7 +30,7 @@ namespace StreamVideo.Libs
 #endif
         }
 
-        public virtual IHttpClient CreateHttpClient()
+        internal IHttpClient CreateHttpClient()
         {
 #if UNITY_WEBGL
             return new UnityWebRequestHttpClient();
@@ -40,18 +39,24 @@ namespace StreamVideo.Libs
 #endif
         }
 
-        public virtual ISerializer CreateSerializer() => new NewtonsoftJsonSerializer();
+        internal ISerializer CreateSerializer() => new NewtonsoftJsonSerializer();
 
-        public virtual ITimeService CreateTimeService() => new UnityTime();
+        internal ITimeService CreateTimeService() => new UnityTime();
 
-        public virtual IApplicationInfo CreateApplicationInfo() => new UnityApplicationInfo();
+        internal IApplicationInfo CreateApplicationInfo() => new UnityApplicationInfo();
         
-        public virtual ITokenProvider CreateTokenProvider(TokenProvider.TokenUriHandler urlFactory) => new TokenProvider(CreateHttpClient(), urlFactory);
+        /// <summary>
+        /// Creates a token provider that fetches the user token from the URL returned by <paramref name="urlFactory"/>.
+        /// </summary>
+        public ITokenProvider CreateTokenProvider(TokenProvider.TokenUriHandler urlFactory) => new TokenProvider(CreateHttpClient(), urlFactory);
 
-        public virtual StreamDemoCredentialsProvider CreateDemoCredentialsProvider()
+        /// <summary>
+        /// Creates a provider of Stream demo credentials. Use it only for samples and testing.
+        /// </summary>
+        public StreamDemoCredentialsProvider CreateDemoCredentialsProvider()
             => new StreamDemoCredentialsProvider(CreateHttpClient(), CreateSerializer());
 
-        public virtual IStreamVideoClientRunner CreateClientRunner()
+        internal IStreamVideoClientRunner CreateClientRunner()
         {
             var go = new GameObject
             {
@@ -63,6 +68,6 @@ namespace StreamVideo.Libs
             return go.AddComponent<StreamMonoBehaviourWrapper.UnityStreamVideoClientRunner>();
         }
 
-        public virtual INetworkMonitor CreateNetworkMonitor() => new UnityNetworkMonitor();
+        internal INetworkMonitor CreateNetworkMonitor() => new UnityNetworkMonitor();
     }
 }

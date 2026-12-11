@@ -3,7 +3,7 @@
     /// <summary>
     /// HTTP request type
     /// </summary>
-    public enum HttpMethodType
+    internal enum HttpMethodType
     {
         Get,
         Post,

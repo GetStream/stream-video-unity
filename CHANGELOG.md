@@ -10,7 +10,7 @@ Unreleased:
 - `ConnectUserAsync` fails with `TimeoutException` when the connection is not established within 10 seconds. Previously it could wait indefinitely
 - `ConnectUserAsync` fails with `StreamApiException` when the server rejects the connection, for example because of an invalid token. Previously it was cancelled or waited indefinitely
 - Cancelling the token passed to `ConnectUserAsync` now also cancels it while it waits for the server to accept the connection
-- An automatic reconnect to the Stream server that never completes no longer stalls. The next attempt is scheduled after 10 seconds
+- An automatic reconnect to the Stream server that never completes no longer stalls. The next attempt is scheduled after 10 seconds, while a connection rejected by the server stops retrying and leaves the client disconnected
 
 0.11.0:
 

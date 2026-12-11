@@ -165,6 +165,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
         protected override async Task OnDisconnectingAsync(string closeMessage)
         {
+            _connectTimeoutCts = null;
             _connectUserTaskSource?.TrySetCanceled();
             _connectUserTaskSource = null;
             
@@ -175,6 +176,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         {
             Logs.WarningIfDebug("Disposing coordinator instance");
             Disconnected -= OnCoordinatorDisconnected;
+            _connectTimeoutCts = null;
             _connectUserTaskSource?.TrySetCanceled();
             _connectUserTaskSource = null;
             
@@ -218,6 +220,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
         private void OnCoordinatorDisconnected()
         {
+            _connectTimeoutCts = null;
             _connectUserTaskSource?.TrySetCanceled();
             _connectUserTaskSource = null;
         }
@@ -232,6 +235,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
             var connectUserTaskSource = _connectUserTaskSource;
             _connectUserTaskSource = null;
+            _connectTimeoutCts = null;
             connectUserTaskSource?.TrySetResult(true);
 
 #if STREAM_DEBUG_ENABLED
@@ -256,6 +260,12 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
                 if (connectUserTaskSource != null && apiErrorDto != null)
                 {
                     _connectUserTaskSource = null;
+                    _connectTimeoutCts = null;
+                    if (ShouldStopReconnecting(apiErrorDto))
+                    {
+                        StopReconnectScheduler();
+                    }
+
                     connectUserTaskSource.TrySetException(new StreamApiException(apiErrorDto));
                 }
 
@@ -277,6 +287,22 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             }
 
             handler(msg);
+        }
+
+        private static bool ShouldStopReconnecting(APIErrorInternalDTO apiError)
+        {
+            if (apiError.Unrecoverable)
+            {
+                return true;
+            }
+
+            if (apiError.Code == StreamApiException.RateLimitErrorStreamCode ||
+                apiError.StatusCode == StreamApiException.RateLimitErrorHttpStatusCode)
+            {
+                return false;
+            }
+
+            return apiError.StatusCode < 500;
         }
     }
 }

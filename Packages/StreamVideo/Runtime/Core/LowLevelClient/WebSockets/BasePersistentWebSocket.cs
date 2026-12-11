@@ -320,6 +320,8 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         {
         }
 
+        protected void StopReconnectScheduler() => _reconnectScheduler.Stop();
+
         private readonly object _websocketConnectionFailedFlagLock = new object();
         private readonly IReconnectScheduler _reconnectScheduler;
 

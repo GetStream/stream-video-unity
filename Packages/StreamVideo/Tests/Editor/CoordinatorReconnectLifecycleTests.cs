@@ -213,6 +213,16 @@ namespace StreamVideo.Tests.Editor
             => When_background_reconnect_times_out_expect_next_reconnect_scheduled_and_recovers_Async()
                 .RunAsIEnumerator();
 
+        [UnityTest]
+        public IEnumerator When_background_reconnect_is_rejected_with_connection_error_expect_reconnect_stopped_and_relogin_recovers()
+            => When_background_reconnect_is_rejected_with_connection_error_expect_reconnect_stopped_and_relogin_recovers_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_background_reconnect_receives_rate_limit_error_expect_retries_and_recovers()
+            => When_background_reconnect_receives_rate_limit_error_expect_retries_and_recovers_Async()
+                .RunAsIEnumerator();
+
         private async Task When_connection_ok_never_arrives_expect_timeout_and_no_background_reconnect_Async()
         {
             using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
@@ -283,6 +293,9 @@ namespace StreamVideo.Tests.Editor
             harness.EnqueueConnectionOk();
             _currentTime += CoordinatorWebSocket.DefaultConnectTimeoutSeconds + 0.1f;
             harness.Client.Update();
+
+            Assert.That(harness.LastConnectCancellationToken.IsCancellationRequested, Is.False,
+                "Receiving connection.ok must clear the connect timeout before TryTimeOutPendingConnect cancels the socket token.");
 
             await connectTask;
             Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
@@ -391,6 +404,83 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
                 "The coordinator must recover on the attempt after a timed-out reconnect.");
+        }
+
+        private async Task When_background_reconnect_is_rejected_with_connection_error_expect_reconnect_stopped_and_relogin_recovers_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            await harness.ConnectUserAsync("conn-1");
+
+            harness.AutoRespondWithConnectionOk = false;
+            harness.SimulateUnexpectedCoordinatorDrop();
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.WaitToReconnect),
+                "Unexpected drop must schedule a reconnect.");
+
+            _currentTime += 1.0f;
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connecting),
+                "The scheduled reconnect must start connecting.");
+
+            harness.EnqueueConnectionError(new APIErrorInternalDTO
+            {
+                Code = 40,
+                StatusCode = 401,
+                Message = "Token is expired",
+            });
+            harness.Client.Update();
+            await Task.Yield();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                "An auth rejection during background reconnect must stop the scheduler and leave the client Disconnected.");
+
+            _currentTime += 10.0f;
+            harness.Client.Update();
+            _networkMonitor.NetworkAvailabilityChanged += Raise.Event<NetworkAvailabilityChangedEventHandler>(true);
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                "A rejected token must not be retried in the background.");
+
+            harness.AutoRespondWithConnectionOk = true;
+            await harness.ConnectUserAsync("conn-2");
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "A later ConnectUserAsync with fresh credentials must succeed.");
+        }
+
+        private async Task When_background_reconnect_receives_rate_limit_error_expect_retries_and_recovers_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            await harness.ConnectUserAsync("conn-1");
+
+            harness.AutoRespondWithConnectionOk = false;
+            harness.SimulateUnexpectedCoordinatorDrop();
+            harness.Client.Update();
+
+            _currentTime += 1.0f;
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connecting),
+                "The scheduled reconnect must start connecting.");
+
+            harness.EnqueueConnectionError(new APIErrorInternalDTO
+            {
+                Code = StreamApiException.RateLimitErrorStreamCode,
+                StatusCode = StreamApiException.RateLimitErrorHttpStatusCode,
+                Message = "Too many requests",
+            });
+            harness.Client.Update();
+            await Task.Yield();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.WaitToReconnect),
+                "A transient rate-limit error during background reconnect must schedule the next retry.");
+
+            harness.AutoRespondWithConnectionOk = true;
+            harness.NextConnectionId = "conn-2";
+            _currentTime += 6.0f;
+            harness.Client.Update();
+            harness.Client.Update();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "The coordinator must recover on the retry after a transient rate-limit error.");
         }
 
         private async Task When_reconnect_attempt_fails_in_websocket_connect_expect_stays_in_wait_to_reconnect_and_recovers_Async()
@@ -652,6 +742,7 @@ namespace StreamVideo.Tests.Editor
             public bool FailNextSocketConnect { get; set; }
             public bool HangNextSocketConnect { get; set; }
             public APIErrorInternalDTO NextConnectionError { get; set; }
+            public CancellationToken LastConnectCancellationToken { get; private set; }
             public GetCallResponseInternalDTO RefreshedCallResponse { get; set; }
             public int GetCallRequestCount { get; private set; }
             public Uri LastGetCallUri { get; private set; }
@@ -668,6 +759,8 @@ namespace StreamVideo.Tests.Editor
                 _coordinatorWsClient.ConnectAsync(Arg.Any<Uri>(), Arg.Any<CancellationToken>())
                     .Returns(call =>
                     {
+                        LastConnectCancellationToken = call.Arg<CancellationToken>();
+
                         if (HangNextSocketConnect)
                         {
                             HangNextSocketConnect = false;

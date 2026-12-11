@@ -6,7 +6,7 @@ namespace StreamVideo.Libs.Utils
     /// <summary>
     /// Measures real time elapsed during scope and prints to logger
     /// </summary>
-    public readonly struct TimeLogScope : IDisposable
+    internal readonly struct TimeLogScope : IDisposable
     {
         public TimeLogScope(string name, Action<string> logger)
         {

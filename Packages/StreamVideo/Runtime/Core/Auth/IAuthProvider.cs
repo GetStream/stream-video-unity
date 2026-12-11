@@ -3,7 +3,7 @@
     /// <summary>
     /// Provides authorization details
     /// </summary>
-    public interface IAuthProvider
+    internal interface IAuthProvider
     {
         string ApiKey { get; }
         string UserToken { get; }

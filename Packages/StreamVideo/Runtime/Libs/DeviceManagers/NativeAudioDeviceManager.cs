@@ -3,9 +3,9 @@ using System;
 namespace StreamVideo.Libs.DeviceManagers
 {
     // StreamTodo: implement detecting when device list changed so we can be notified about devices being added/removed and not have to query the list periodically.
-    public static class NativeAudioDeviceManager
+    internal static class NativeAudioDeviceManager
     {
-        public readonly struct AudioDeviceInfo : IEquatable<AudioDeviceInfo>
+        internal readonly struct AudioDeviceInfo : IEquatable<AudioDeviceInfo>
         {
             public readonly int Id;
             public readonly string Name;
@@ -54,7 +54,7 @@ namespace StreamVideo.Libs.DeviceManagers
         /// <summary>
         /// This maps to cases in the `setAudioRoute` Java method in the UnityAudioManagerWrapper java class. (AndroidAudioManagerWrapper.aar file)
         /// </summary>
-        public enum AudioRouting
+        internal enum AudioRouting
         {
             Earpiece = 0,
             Speaker = 1,

@@ -3,7 +3,7 @@
     /// <summary>
     /// Options for the serialization process
     /// </summary>
-    public interface ISerializationOptions
+    internal interface ISerializationOptions
     {
         /// <summary>
         /// Determines whether a property should be ignored during serialization. Return true if the property should be ignored or false otherwise.

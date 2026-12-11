@@ -2,9 +2,9 @@
 
 namespace StreamVideo.Libs.NetworkMonitors
 {
-    public delegate void NetworkAvailabilityChangedEventHandler(bool isNetworkAvailable);
+    internal delegate void NetworkAvailabilityChangedEventHandler(bool isNetworkAvailable);
 
-    public class UnityNetworkMonitor : INetworkMonitor
+    internal class UnityNetworkMonitor : INetworkMonitor
     {
         public event NetworkAvailabilityChangedEventHandler NetworkAvailabilityChanged;
 

@@ -14,7 +14,7 @@ namespace StreamVideo.Libs.Websockets
     /// <summary>
     /// IWebsocketClient wrapper for https://github.com/endel/NativeWebSocket
     /// </summary>
-    public class NativeWebSocketWrapper : IWebsocketClient
+    internal class NativeWebSocketWrapper : IWebsocketClient
     {
         public event Action Connected;
         public event Action Disconnected;

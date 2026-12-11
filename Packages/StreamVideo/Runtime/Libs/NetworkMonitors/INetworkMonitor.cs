@@ -3,7 +3,7 @@
     /// <summary>
     /// Provides information on network availability and notifies whenever this state changes
     /// </summary>
-    public interface INetworkMonitor
+    internal interface INetworkMonitor
     {
         event NetworkAvailabilityChangedEventHandler NetworkAvailabilityChanged;
         

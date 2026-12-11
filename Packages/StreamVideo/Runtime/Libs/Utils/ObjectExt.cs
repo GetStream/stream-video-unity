@@ -6,7 +6,7 @@ namespace StreamVideo.Libs.Utils
     /// <summary>
     /// <see cref="Object.Destroy"/> while playing, <see cref="Object.DestroyImmediate"/> in edit mode.
     /// </summary>
-    public static class ObjectExt
+    internal static class ObjectExt
     {
         public static void SmartDestroy(this Object obj)
         {

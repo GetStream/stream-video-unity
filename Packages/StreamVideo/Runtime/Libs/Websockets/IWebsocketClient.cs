@@ -8,7 +8,7 @@ namespace StreamVideo.Libs.Websockets
     /// <summary>
     /// Client that communicates with server using websockets protocol
     /// </summary>
-    public interface IWebsocketClient : IDisposable
+    internal interface IWebsocketClient : IDisposable
     {
         event Action Connected;
         event Action Disconnected;

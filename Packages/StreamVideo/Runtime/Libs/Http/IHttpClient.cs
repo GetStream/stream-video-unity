@@ -8,7 +8,7 @@ namespace StreamVideo.Libs.Http
     /// <summary>
     /// Http client
     /// </summary>
-    public interface IHttpClient
+    internal interface IHttpClient
     {
         void SetDefaultAuthenticationHeader(string value);
 

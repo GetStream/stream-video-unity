@@ -12,5 +12,7 @@
         public IStreamAudioConfig Audio { get; } = new StreamAudioConfig();
         
         public IStreamVideoConfig Video { get; } = new StreamVideoConfig();
+
+        public float ReconnectTimeoutSeconds { get; set; }
     }
 }

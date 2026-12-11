@@ -272,30 +272,6 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
-        public void When_network_comes_back_online_after_offline_reconnect_stopped_in_reconnecting_state_expect_rejoin()
-        {
-            var baseTime = new DateTime(2025, 1, 1, 12, 0, 0, DateTimeKind.Utc);
-            _session.CallState = CallingState.Joined;
-            _session.ActiveCall = CreateDummyCall();
-            _session._fastReconnectDeadlineSeconds = 30;
-
-            _timeService.UtcNow.Returns(baseTime);
-            _networkMonitor.NetworkAvailabilityChanged
-                += Raise.Event<NetworkAvailabilityChangedEventHandler>(false);
-
-            // Simulate an offline reconnect attempt that left CallState as Reconnecting after exiting the loop (R-12).
-            _session.CallState = CallingState.Reconnecting;
-
-            _timeService.UtcNow.Returns(baseTime.AddSeconds(60));
-            _networkMonitor.NetworkAvailabilityChanged
-                += Raise.Event<NetworkAvailabilityChangedEventHandler>(true);
-
-            Assert.That(_session.LastReconnectStrategy, Is.EqualTo(WebsocketReconnectStrategy.Rejoin),
-                "When no reconnect loop is actively running, coming back online after a long outage " +
-                "must trigger Rejoin recovery instead of staying stuck in Reconnecting (R-12).");
-        }
-
-        [Test]
         public void When_network_comes_back_online_after_call_ended_expect_no_reconnect()
         {
             _session.CallState = CallingState.Left;

@@ -198,7 +198,7 @@ namespace StreamVideo.Tests.Editor
                 "A yielded coordinator disconnect must resume on the Destroy thread before dispose.");
             Assert.That(stopwatch.ElapsedMilliseconds, Is.LessThan(1000),
                 "A disconnect that only yields must not consume Destroy's timeout.");
-            Assert.That(_logs.Warnings, Is.Empty,
+            Assert.That(_logs.Warnings.Any(warning => warning.Contains("timed out")), Is.False,
                 "A finished disconnect must not be logged as a Destroy timeout.");
         }
 

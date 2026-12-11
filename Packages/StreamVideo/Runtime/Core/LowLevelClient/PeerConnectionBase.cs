@@ -249,6 +249,7 @@ namespace StreamVideo.Core.LowLevelClient
 
         public void Update()
         {
+            TryRunScheduledIceRestart();
             OnUpdate();
         }
 
@@ -363,18 +364,25 @@ namespace StreamVideo.Core.LowLevelClient
             }
         }
 
+        /// <summary>
+        /// How long ICE may stay disconnected before it is restarted. Same as the JS client.
+        /// </summary>
+        internal const float IceRestartDelaySeconds = 2.5f;
+
         private readonly List<RTCIceCandidate> _pendingIceCandidates = new List<RTCIceCandidate>();
+        private float? _scheduledIceRestartTime;
 
         //StreamTODO: properly handle async
         //Perhaps LogIfFailed() should be in the very start of the call chain
         private void HandleConnectionStateUpdate(RTCIceConnectionState connectionState)
         {
-            if (SfuClient.CallState == CallingState.Reconnecting || SfuClient.CallState == CallingState.Offline)
+            if (connectionState == RTCIceConnectionState.Connected ||
+                connectionState == RTCIceConnectionState.Completed)
             {
-                return;
+                _scheduledIceRestartTime = null;
             }
 
-            if (IsIceRestarting)
+            if (!CanRestartIceOnStateChange())
             {
                 return;
             }
@@ -382,15 +390,48 @@ namespace StreamVideo.Core.LowLevelClient
             switch (connectionState)
             {
                 case RTCIceConnectionState.Failed:
+                    _scheduledIceRestartTime = null;
                     TryRestartIce().LogIfFailed();
                     break;
                 case RTCIceConnectionState.Disconnected:
-                    // JS client runs this after delay but this is probably related to browser behavior and we can skip the delay
-                    TryRestartIce().LogIfFailed();
-                    break;
-                case RTCIceConnectionState.Connected:
+                    // Disconnected often recovers on its own, e.g. during a short network blip.
+                    // Keep an already pending deadline so repeated Disconnected events can't postpone the restart.
+                    _scheduledIceRestartTime ??= SfuClient.TimeService.Time + IceRestartDelaySeconds;
                     break;
             }
+        }
+
+        private bool CanRestartIceOnStateChange()
+        {
+            if (SfuClient.CallState == CallingState.Reconnecting || SfuClient.CallState == CallingState.Offline)
+            {
+                return false;
+            }
+
+            return !IsIceRestarting;
+        }
+
+        private void TryRunScheduledIceRestart()
+        {
+            if (!_scheduledIceRestartTime.HasValue || SfuClient.TimeService.Time < _scheduledIceRestartTime.Value)
+            {
+                return;
+            }
+
+            _scheduledIceRestartTime = null;
+
+            var iceState = IceConnectionState;
+            if (iceState != RTCIceConnectionState.Disconnected && iceState != RTCIceConnectionState.Failed)
+            {
+                return;
+            }
+
+            if (!CanRestartIceOnStateChange())
+            {
+                return;
+            }
+
+            TryRestartIce().LogIfFailed();
         }
 
         private void OnIceCandidate(RTCIceCandidate candidate)

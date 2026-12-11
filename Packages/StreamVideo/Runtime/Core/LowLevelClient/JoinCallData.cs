@@ -58,6 +58,12 @@ namespace StreamVideo.Core.LowLevelClient
             return new JoinCallData(Type, Id, Create, Ring, Notify);
         }
 
+        public JoinCallData WithoutRingAndNotify()
+        {
+            return new JoinCallData(Type, Id, Create, ring: false, notify: false, MigratingFromSfu,
+                MigratingFromSfuList);
+        }
+
         private static IReadOnlyList<string> SingleSfuList(string sfuId)
         {
             return string.IsNullOrEmpty(sfuId) ? Array.Empty<string>() : new[] { sfuId };

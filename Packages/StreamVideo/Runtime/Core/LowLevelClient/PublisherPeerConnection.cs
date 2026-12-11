@@ -475,8 +475,7 @@ namespace StreamVideo.Core.LowLevelClient
                 {
                     Tracer?.Trace(PeerConnectionTraceKey.NegotiateErrorSetPublisher,
                         $"{result.Error.Code}: {result.Error.Message}");
-                    //StreamTODO: create custom exception
-                    throw new Exception(
+                    throw new NegotiationException(result.Error.Code,
                         $"{nameof(GeneratedAPI.SetPublisher)} request failed with: {result.Error.Code}, {result.Error.Message}.\nRequest:\n{serializedRequest}");
                 }
 

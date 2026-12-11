@@ -317,6 +317,8 @@ namespace StreamVideo.Core.LowLevelClient
         /// </summary>
         public string SfuHost { get; private set; } = string.Empty;
 
+        ITimeService ISfuClient.TimeService => _timeService;
+
         public RtcSession(ISfuWebSocketFactory sfuWebSocketFactory, Func<IStreamCall, HttpClient> httpClientFactory,
             ILogs logs, ISerializer serializer, ITimeService timeService, StreamVideoLowLevelClient lowLevelClient,
             IStreamClientConfig config, INetworkMonitor networkMonitor)
@@ -372,6 +374,7 @@ namespace StreamVideo.Core.LowLevelClient
             _networkMonitor.Update();
             _sfuWebSocket?.Update();
             Publisher?.Update();
+            Subscriber?.Update();
             UpdateLocalPreview();
             _statsSender.Update();
             _videoAudioSyncBenchmark?.Update();
@@ -487,6 +490,7 @@ namespace StreamVideo.Core.LowLevelClient
                     try
                     {
                         _lastJoinCallCredentials = null;
+                        StoreJoinCallData(joinCallData);
                         await JoinAttemptAsync(joinCallData, cancellationToken);
                         _joinCallData = _joinCallData.WithoutMigration();
                         return;
@@ -507,10 +511,11 @@ namespace StreamVideo.Core.LowLevelClient
                             throw;
                         }
 
+                        // Stored data has ring and notify removed once a coordinator join in the attempt succeeded
                         joinCallData = ApplySfuJoinFailure(
                             joinFailsPerSfu,
                             seenSfuIds,
-                            joinCallData,
+                            CurrentJoinCallData,
                             LastJoinedSfuEdgeName,
                             IsImmediateSfuExclusion(exception));
 
@@ -711,6 +716,11 @@ namespace StreamVideo.Core.LowLevelClient
                     {
                         _logs.WarningIfDebug($"{nameof(DoJoin)} - Execute join call API request.");
                         call = await ExecuteJoinRequest(joinCallData, joinCallToken);
+
+                        // Ring and notify are one-time actions. Join retries and recoveries must not repeat them.
+                        joinCallData = joinCallData.WithoutRingAndNotify();
+                        StoreJoinCallData(joinCallData);
+
                         joinCallToken.ThrowIfCancellationRequested();
                         if (_stopRequestedDuringJoin ||
                             CallState == CallingState.Leaving ||
@@ -935,10 +945,6 @@ namespace StreamVideo.Core.LowLevelClient
                     ClosePreviousSfuWebSocketAsync(previousSfuWebSocket, closeReason, sendLeaveCallRequest: !isFast)
                         .LogIfFailed();
                 }
-
-                //StreamTODO: JS client deletes here ring and notify data because these are one-time actions
-                //delete this.joinCallData?.ring;
-                //delete this.joinCallData?.notify;
 
                 _reconnectStrategy = WebsocketReconnectStrategy.Unspecified;
                 _reconnectReason = string.Empty;
@@ -1353,7 +1359,7 @@ namespace StreamVideo.Core.LowLevelClient
         {
             if (!AssertMainThread())
             {
-                _pendingReconnectRequest = new ValueTuple<WebsocketReconnectStrategy, string>(strategy, reason);
+                QueuePendingReconnectRequest(strategy, reason);
                 return;
             }
 
@@ -2342,6 +2348,24 @@ namespace StreamVideo.Core.LowLevelClient
 
         private (WebsocketReconnectStrategy strategy, string reason)? _pendingReconnectRequest;
 
+        /// <summary>
+        /// Stores a reconnect requested off the main thread. <see cref="Update"/> runs it. A FAST request
+        /// does not replace a pending REJOIN or MIGRATE, because FAST cannot recover what those were requested for.
+        /// </summary>
+        internal void QueuePendingReconnectRequest(WebsocketReconnectStrategy strategy, string reason)
+        {
+            var pending = _pendingReconnectRequest;
+            var pendingNeedsNewSession = pending.HasValue &&
+                                         (pending.Value.strategy == WebsocketReconnectStrategy.Rejoin ||
+                                          pending.Value.strategy == WebsocketReconnectStrategy.Migrate);
+            if (pendingNeedsNewSession && strategy == WebsocketReconnectStrategy.Fast)
+            {
+                return;
+            }
+
+            _pendingReconnectRequest = (strategy, reason);
+        }
+
         private void TryExecutePendingReconnectRequest()
         {
             var pendingRequest = _pendingReconnectRequest;
@@ -2379,7 +2403,7 @@ namespace StreamVideo.Core.LowLevelClient
             CallState = CallingState.Reconnecting;
             await DoJoin(_joinCallData, GetCurrentCancellationTokenOrDefault());
 
-            RestorePublishedTracks();
+            // Don't re-enable published tracks here. That would undo a mute made while the rejoin was in flight.
             RestoreSubscribedTracks();
         }
 
@@ -2391,37 +2415,6 @@ namespace StreamVideo.Core.LowLevelClient
         {
             CallState = CallingState.Migrating;
             throw new NotImplementedException("Sfu migration is not yet implemented.");
-        }
-
-        private void RestorePublishedTracks()
-        {
-            // the tracks need to be restored in their original order of publishing
-            // otherwise, we might get `m-lines order mismatch` errors
-
-            foreach (var type in Publisher.PublishedTrackOrder)
-            {
-                switch (type)
-                {
-                    case SfuTrackType.Unspecified:
-                        break;
-                    case SfuTrackType.Audio:
-                        TrySetPublisherAudioTrackEnabled(true);
-                        break;
-                    case SfuTrackType.Video:
-                        TrySetPublisherVideoTrackEnabled(true);
-                        break;
-                    case SfuTrackType.ScreenShare:
-                        // Skipped, not supported yet
-                        break;
-                    case SfuTrackType.ScreenShareAudio:
-                        // Skipped, not supported yet
-                        break;
-                    default:
-                        throw new ArgumentOutOfRangeException();
-                }
-            }
-
-            //StreamTODO: revise this, the JS client executes this a bit differently
         }
 
         private void RestoreSubscribedTracks()

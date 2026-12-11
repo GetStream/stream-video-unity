@@ -15,6 +15,9 @@ Unreleased:
 - `ConnectUserAsync` fails with `StreamApiException` when the server rejects the connection, for example because of an invalid token. Previously it was cancelled or waited indefinitely
 - Cancelling the token passed to `ConnectUserAsync` now also cancels it while it waits for the server to accept the connection
 - An automatic reconnect to the Stream server that never completes no longer stalls. The next attempt is scheduled after 10 seconds, while a connection rejected by the server stops retrying and leaves the client disconnected
+- Joining with `ring` or `notify` rings and notifies the call members once. Previously every rejoin during reconnection, and some join retries, rang and notified them again
+- A microphone or camera turned off while the call is rejoining stays off. Previously the rejoin could turn it back on
+- A short network interruption no longer restarts the media connection. The SDK now waits 2.5 seconds for the connection to recover before restarting it
 
 0.11.0:
 

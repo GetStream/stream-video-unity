@@ -195,6 +195,32 @@ namespace StreamVideo.Core.LowLevelClient
             }
         }
 
+        internal override void Detach()
+        {
+            base.Detach();
+            UnsubscribeFromMediaInputs();
+        }
+
+        /// <summary>
+        /// Keeps sending camera frames while detached. Nothing else runs, so the publisher cannot negotiate.
+        /// The background filter keeps per-frame state for the active publisher, so with a filter on, the
+        /// detached publisher keeps its last filtered frame instead.
+        /// </summary>
+        internal void UpdateDetached()
+        {
+            if (!IsDetached || _publisherVideoTrackTexture == null || _mediaInputProvider.VideoInput == null)
+            {
+                return;
+            }
+
+            if (_backgroundFilterController != null && _backgroundFilterController.ActiveFilter != null)
+            {
+                return;
+            }
+
+            BlitPublisherVideoFrame();
+        }
+
         private void BlitPublisherVideoFrame()
         {
             // The track is usually created before the camera delivers its first frame, so its size is only a guess
@@ -408,6 +434,12 @@ namespace StreamVideo.Core.LowLevelClient
 
         private async Task Negotiate(bool iceRestart = false)
         {
+            if (IsDetached)
+            {
+                Logs.WarningIfDebug($"[{PeerType}][Negotiate] Skipped because the publisher is detached");
+                return;
+            }
+
             if (_isNegotiating)
             {
                 _negotiateRequested = true;
@@ -779,12 +811,7 @@ namespace StreamVideo.Core.LowLevelClient
 
         protected override void OnDisposing()
         {
-            _mediaInputProvider.AudioInputChanged -= OnAudioInputChanged;
-            _mediaInputProvider.VideoSceneInputChanged -= OnVideoSceneInputChanged;
-            _mediaInputProvider.VideoInputChanged -= OnVideoInputChanged;
-
-            _mediaInputProvider.PublisherAudioTrackIsEnabledChanged -= OnPublisherAudioTrackIsEnabledChanged;
-            _mediaInputProvider.PublisherVideoTrackIsEnabledChanged -= OnPublisherVideoTrackIsEnabledChanged;
+            UnsubscribeFromMediaInputs();
 
             TryClearPublisherAudioTrack();
             TryClearVideoTrack();
@@ -793,6 +820,16 @@ namespace StreamVideo.Core.LowLevelClient
             _videoRotator?.Dispose();
             
             base.OnDisposing();
+        }
+
+        private void UnsubscribeFromMediaInputs()
+        {
+            _mediaInputProvider.AudioInputChanged -= OnAudioInputChanged;
+            _mediaInputProvider.VideoSceneInputChanged -= OnVideoSceneInputChanged;
+            _mediaInputProvider.VideoInputChanged -= OnVideoInputChanged;
+
+            _mediaInputProvider.PublisherAudioTrackIsEnabledChanged -= OnPublisherAudioTrackIsEnabledChanged;
+            _mediaInputProvider.PublisherVideoTrackIsEnabledChanged -= OnPublisherVideoTrackIsEnabledChanged;
         }
 
         private bool IsPublisherVideoUprightPassActive

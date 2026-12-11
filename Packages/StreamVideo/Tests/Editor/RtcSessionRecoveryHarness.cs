@@ -338,12 +338,12 @@ namespace StreamVideo.Tests.Editor
             });
         }
 
-        public void SendParticipantMigrationComplete()
+        public void SendParticipantMigrationComplete(FakeSfuSocketClient socket = null)
         {
             EnqueueEvent(new SfuEvent
             {
                 ParticipantMigrationComplete = new ParticipantMigrationComplete()
-            });
+            }, socket);
         }
 
         public void SendIceRestart(PeerType peerType)
@@ -370,9 +370,10 @@ namespace StreamVideo.Tests.Editor
             });
         }
 
-        public void EnqueueEvent(SfuEvent sfuEvent)
+        /// <param name="socket">Socket that receives the event. Defaults to <see cref="CurrentSocket"/>.</param>
+        public void EnqueueEvent(SfuEvent sfuEvent, FakeSfuSocketClient socket = null)
         {
-            CurrentSocket?.EnqueueInbound(sfuEvent.ToByteArray());
+            (socket ?? CurrentSocket)?.EnqueueInbound(sfuEvent.ToByteArray());
             _schedulePump?.Invoke();
         }
 
@@ -448,6 +449,7 @@ namespace StreamVideo.Tests.Editor
 
                 case SfuRequest.RequestPayloadOneofCase.LeaveCallRequest:
                     LeaveRequests.Add(request.LeaveCallRequest);
+                    socket.LeaveRequestCount++;
                     break;
 
                 case SfuRequest.RequestPayloadOneofCase.HealthCheckRequest:
@@ -482,6 +484,7 @@ namespace StreamVideo.Tests.Editor
             public int SendQueueCount => 0;
             public bool WasCleanlyDisconnected { get; private set; }
             public string LastCloseReason { get; private set; }
+            public int LeaveRequestCount { get; set; }
 
             public FakeSfuSocketClient(FakeSfu owner)
             {

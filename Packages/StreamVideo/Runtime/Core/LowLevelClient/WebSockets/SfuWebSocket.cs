@@ -224,7 +224,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
                 _tracer?.Trace(PeerConnectionTraceKey.SignalWsOpen, null);
                 WebsocketClient.Send(sfuJoinRequestEncoded);
 
-                //StreamTODO: implement timeout
+                // No timeout here. The caller bounds the join by cancelling the token (RtcSession.ConnectSfuWithTimeoutAsync).
                 return await joinEventReceivedCompletionSource.Task;
             }
             catch (OperationCanceledException)

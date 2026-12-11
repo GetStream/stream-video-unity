@@ -23,8 +23,6 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         public event Action Connected;
         public event Action Disconnected;
 
-        public const int ConnectTimeoutMs = 1000;
-        
         public bool IsLeaving { get; private set; }
         public bool IsClosingClean { get; private set; }
 

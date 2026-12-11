@@ -5,6 +5,13 @@ Unreleased:
 - iOS player builds warn when Camera Usage Description or Microphone Usage Description is empty. The build continues, and those Player Settings are left unchanged
 - Added `HasCapturePermission` and `RequestCapturePermissionAsync` on `IStreamVideoDeviceManager` and `IStreamAudioDeviceManager`. The Editor and desktop players report granted and do not show a permission dialog, including when the active build target is Android or iOS. Denial is a returned status. Disposing the client cancels an iOS permission request that is still waiting, and that cancellation is not reported as denied. These additive members break implementers and mocks only.
 
+### Bug Fixes
+
+- `ConnectUserAsync` fails with `TimeoutException` when the connection is not established within 10 seconds. Previously it could wait indefinitely
+- `ConnectUserAsync` fails with `StreamApiException` when the server rejects the connection, for example because of an invalid token. Previously it was cancelled or waited indefinitely
+- Cancelling the token passed to `ConnectUserAsync` now also cancels it while it waits for the server to accept the connection
+- An automatic reconnect to the Stream server that never completes no longer stalls. The next attempt is scheduled after 10 seconds
+
 0.11.0:
 
 ### Improvements

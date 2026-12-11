@@ -4,6 +4,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using StreamVideo.Core.Auth;
+using StreamVideo.Core.Exceptions;
 using StreamVideo.Core.InternalDTO.Events;
 using StreamVideo.Core.InternalDTO.Models;
 using StreamVideo.Core.InternalDTO.Requests;
@@ -36,8 +37,16 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             
         }
         
+        public const float DefaultConnectTimeoutSeconds = 10f;
+
         public string ConnectionId { get; private set; }
         public OwnUserResponseInternalDTO LocalUserDto { get; private set; }
+
+        /// <summary>
+        /// Budget for opening the socket and receiving `connection.ok`. Measured with <see cref="ITimeService"/>
+        /// and checked on <see cref="BasePersistentWebSocket{TConnectRequest,TConnectResponse}.Update"/>.
+        /// </summary>
+        public float ConnectTimeoutSeconds { get; set; } = DefaultConnectTimeoutSeconds;
 
         public CoordinatorWebSocket(IWebsocketClient websocketClient, IReconnectScheduler reconnectScheduler,
             IAuthProvider authProvider,
@@ -76,50 +85,82 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
                 HandleNewWebsocketMessage(decodedMessage);
             }
+
+            // After draining, so a queued connection.ok wins over a deadline that passed in the same frame.
+            TryTimeOutPendingConnect();
         }
 
         protected override async Task<ConnectResponse> ExecuteConnectAsync(ConnectRequest request, CancellationToken cancellationToken = default)
         {
-            //StreamTodo: 2. timeout
             //StreamTodo: 3. multiple attempts (should be covered by reconnect scheduler)
-            //StreamTodo: 4. terminate _connectUserTaskSource on errors
 
             _connectUserTaskSource?.TrySetCanceled();
-            var connectUserTaskSource = new TaskCompletionSource<bool>(cancellationToken);
+            var connectUserTaskSource = new TaskCompletionSource<bool>();
             _connectUserTaskSource = connectUserTaskSource;
 
-            var uri = UriFactory.CreateCoordinatorConnectionUri();
+            var timeoutCts = new CancellationTokenSource();
+            _connectTimeoutCts = timeoutCts;
+            _connectDeadline = TimeService.Time + ConnectTimeoutSeconds;
 
-            //StreamTodo: Add cancel token support to WS
-            await WebsocketClient.ConnectAsync(uri, cancellationToken);
-
-#if STREAM_DEBUG_ENABLED
-            Logs.Info("Coordinator connected! Let's send the connect message");
-#endif
-
-            //StreamTodo: handle TokenProvider
-            var authMessage = new WSAuthMessageInternalDTO()
+            try
             {
-                Token = AuthProvider.UserToken,
-                UserDetails = new ConnectUserDetailsRequestInternalDTO
+                using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token))
+                using (connectCts.Token.Register(() => connectUserTaskSource.TrySetCanceled()))
                 {
-                    //StreamTodo: handle Image & Name
-                    Id = AuthProvider.UserId,
-                    //Image = null,
-                    //Name = null
-                }
-            };
+                    var uri = UriFactory.CreateCoordinatorConnectionUri();
 
-            var serializedAuthMsg = Serializer.Serialize(authMessage);
+                    await WebsocketClient.ConnectAsync(uri, connectCts.Token);
 
 #if STREAM_DEBUG_ENABLED
-            Logs.Info($"Coordinator auth message: {serializedAuthMsg}");
+                    Logs.Info("Coordinator connected! Let's send the connect message");
 #endif
-            
-            WebsocketClient.Send(serializedAuthMsg);
 
-            await connectUserTaskSource.Task;
-            return default;
+                    //StreamTodo: handle TokenProvider
+                    var authMessage = new WSAuthMessageInternalDTO()
+                    {
+                        Token = AuthProvider.UserToken,
+                        UserDetails = new ConnectUserDetailsRequestInternalDTO
+                        {
+                            //StreamTodo: handle Image & Name
+                            Id = AuthProvider.UserId,
+                            //Image = null,
+                            //Name = null
+                        }
+                    };
+
+                    var serializedAuthMsg = Serializer.Serialize(authMessage);
+
+#if STREAM_DEBUG_ENABLED
+                    Logs.Info($"Coordinator auth message: {serializedAuthMsg}");
+#endif
+
+                    WebsocketClient.Send(serializedAuthMsg);
+
+                    await connectUserTaskSource.Task;
+                }
+
+                return default;
+            }
+            catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested &&
+                                                      !cancellationToken.IsCancellationRequested)
+            {
+                throw new TimeoutException(
+                    $"Coordinator connect timed out after {ConnectTimeoutSeconds:0.##}s.");
+            }
+            finally
+            {
+                if (_connectUserTaskSource == connectUserTaskSource)
+                {
+                    _connectUserTaskSource = null;
+                }
+
+                if (_connectTimeoutCts == timeoutCts)
+                {
+                    _connectTimeoutCts = null;
+                }
+
+                timeoutCts.Dispose();
+            }
         }
 
         protected override async Task OnDisconnectingAsync(string closeMessage)
@@ -157,6 +198,21 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
         private readonly StringBuilder _errorSb = new StringBuilder();
         private TaskCompletionSource<bool> _connectUserTaskSource;
+        private CancellationTokenSource _connectTimeoutCts;
+        private float _connectDeadline;
+
+        private void TryTimeOutPendingConnect()
+        {
+            var timeoutCts = _connectTimeoutCts;
+            if (timeoutCts == null || ConnectTimeoutSeconds <= 0 || TimeService.Time < _connectDeadline)
+            {
+                return;
+            }
+
+            _connectTimeoutCts = null;
+            Logs.Warning($"{LogsPrefix} Connect timed out after {ConnectTimeoutSeconds:0.##}s.");
+            timeoutCts.Cancel();
+        }
 
         private void HandleHealthCheckEvent(HealthCheckEventInternalDTO healthCheckEvent) => OnHealthCheckReceived(healthCheckEvent.ConnectionId);
 
@@ -188,12 +244,21 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             const string errorKey = "error";
             const string typeKey = "type";
 
-            if (Serializer.TryPeekValue<APIError>(msg, errorKey, out var apiError))
+            if (Serializer.TryPeekValue<APIErrorInternalDTO>(msg, errorKey, out var apiErrorDto))
             {
                 _errorSb.Length = 0;
-                apiError.AppendFullLog(_errorSb);
+                new APIError().TryCreateOrLoadFromDto(apiErrorDto)?.AppendFullLog(_errorSb);
 
                 Logs.Error($"{nameof(APIError)} returned: {_errorSb}");
+
+                // Before connection.ok, an error means the server rejected the connect (e.g. an invalid token).
+                var connectUserTaskSource = _connectUserTaskSource;
+                if (connectUserTaskSource != null && apiErrorDto != null)
+                {
+                    _connectUserTaskSource = null;
+                    connectUserTaskSource.TrySetException(new StreamApiException(apiErrorDto));
+                }
+
                 return;
             }
 

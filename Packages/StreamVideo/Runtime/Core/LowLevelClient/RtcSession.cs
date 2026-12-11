@@ -1215,6 +1215,10 @@ namespace StreamVideo.Core.LowLevelClient
             }
             finally
             {
+                // Before Left: a CallStateChanged subscriber may start a new join synchronously
+                _rejoinAttemptTimes.Clear();
+                ResetReconnectState();
+
                 // Set Left before clearing ActiveCall so that CallStateChanged subscribers
                 // can still access the call reference
                 CallState = CallingState.Left;
@@ -1374,12 +1378,27 @@ namespace StreamVideo.Core.LowLevelClient
 
                 var attempt = 0;
                 var reconnectStartTime = _timeService.UtcNow;
+                var reconnectTimeoutSeconds = _config?.ReconnectTimeoutSeconds ?? 0;
 
                 //StreamTODO: we should handle cancellation token between each await
 
                 do
                 {
-                    // StreamTODO: consider give up timeout. JS has it
+                    if (reconnectTimeoutSeconds > 0 &&
+                        (_timeService.UtcNow - reconnectStartTime).TotalSeconds > reconnectTimeoutSeconds)
+                    {
+                        await GiveUpReconnectAsync($"reconnect timed out after {reconnectTimeoutSeconds}s");
+                        return;
+                    }
+
+                    var isRejoinOrMigrate = _reconnectStrategy == WebsocketReconnectStrategy.Rejoin ||
+                                            _reconnectStrategy == WebsocketReconnectStrategy.Migrate;
+                    if (isRejoinOrMigrate && !TryRegisterRejoinAttempt())
+                    {
+                        await GiveUpReconnectAsync(
+                            $"more than {MaxRejoinAttemptsPerWindow} rejoin attempts within {RejoinAttemptWindow.TotalSeconds}s");
+                        return;
+                    }
 
                     // Only increment attempts if the strategy is not FAST
                     if (_reconnectStrategy != WebsocketReconnectStrategy.Fast)
@@ -1436,11 +1455,11 @@ namespace StreamVideo.Core.LowLevelClient
                         if (e is StreamApiException apiException && apiException.Unrecoverable)
                         {
                             _logs.Error("Can't reconnect due to coordinator unrecoverable error: " + apiException);
-                            CallState = CallingState.ReconnectingFailed;
-                            throw;
+                            await GiveUpReconnectAsync("coordinator unrecoverable error");
+                            return;
                         }
 
-                        await ReconnectRetryDelay();
+                        await ReconnectRetryDelay(attempt);
 
                         if (CallState == CallingState.Leaving || CallState == CallingState.Left)
                         {
@@ -1480,19 +1499,73 @@ namespace StreamVideo.Core.LowLevelClient
                         //StreamTODO: handle cancellation token
                     }
                 } while (finishedStates.All(s => s != CallState));
-
-                _reconnectAttempts = 0;
             }
             finally
             {
+                ResetReconnectState();
                 _reconnectGuard.EndReconnection();
             }
+        }
+
+        private async Task GiveUpReconnectAsync(string reason)
+        {
+            if (CallState == CallingState.Leaving || CallState == CallingState.Left)
+            {
+                return;
+            }
+
+            _logs.Warning($"[Reconnect] Giving up: {reason}. Leaving the call.");
+            CallState = CallingState.ReconnectingFailed;
+
+            try
+            {
+                await StopAsync("Reconnect failed: " + reason);
+            }
+            catch (Exception e)
+            {
+                _logs.Warning($"[Reconnect] Leaving the call after giving up failed: {e}");
+            }
+        }
+
+        private bool TryRegisterRejoinAttempt()
+        {
+            var now = _timeService.UtcNow;
+            while (_rejoinAttemptTimes.Count > 0 && now - _rejoinAttemptTimes.Peek() >= RejoinAttemptWindow)
+            {
+                _rejoinAttemptTimes.Dequeue();
+            }
+
+            if (_rejoinAttemptTimes.Count >= MaxRejoinAttemptsPerWindow)
+            {
+                return false;
+            }
+
+            _rejoinAttemptTimes.Enqueue(now);
+            return true;
+        }
+
+        private void ResetReconnectState()
+        {
+            _reconnectStrategy = WebsocketReconnectStrategy.Unspecified;
+            _reconnectReason = string.Empty;
+            _reconnectAttempts = 0;
+        }
+
+        internal static TimeSpan GetReconnectRetryInterval(int failedAttempts, double randomSample)
+        {
+            var maxMs = Math.Min(500 + failedAttempts * 2000, MaxReconnectRetryIntervalMs);
+            var minMs = Math.Min(Math.Max(250, (failedAttempts - 1) * 2000), MaxReconnectRetryIntervalMs);
+            var sample = Math.Min(1.0, Math.Max(0.0, randomSample));
+            return TimeSpan.FromMilliseconds(minMs + sample * (maxMs - minMs));
         }
 
         private const float TrackSubscriptionDebounceTime = 0.1f;
         internal const int CallJoinMaxRetries = 3;
         internal const int SfuFailuresBeforeExclusion = 2;
         internal const int CallRejoinMaxFastAttempts = 3;
+        internal const int MaxRejoinAttemptsPerWindow = 10;
+        internal const int MaxReconnectRetryIntervalMs = 5000;
+        internal static readonly TimeSpan RejoinAttemptWindow = TimeSpan.FromSeconds(120);
 
         private readonly ISfuWebSocketFactory _sfuWebSocketFactory;
         private ISfuWebSocket _sfuWebSocket;
@@ -1565,6 +1638,8 @@ namespace StreamVideo.Core.LowLevelClient
         private WebsocketReconnectStrategy _reconnectStrategy = WebsocketReconnectStrategy.Unspecified;
         private string _reconnectReason;
         private int _reconnectAttempts;
+        private readonly Queue<DateTime> _rejoinAttemptTimes = new Queue<DateTime>();
+        private readonly System.Random _reconnectRetryRandom = new System.Random();
         private JoinCallData _joinCallData;
 
         private Credentials _lastJoinCallCredentials;
@@ -2304,9 +2379,9 @@ namespace StreamVideo.Core.LowLevelClient
             RestoreSubscribedTracks();
         }
 
-        // Separated to skip in tests. StreamTODO: better change to configurable delay
-        protected virtual Task ReconnectRetryDelay()
-            => DelayAsync(TimeSpan.FromMilliseconds(500), GetCurrentCancellationTokenOrDefault());
+        protected virtual Task ReconnectRetryDelay(int failedAttempts)
+            => DelayAsync(GetReconnectRetryInterval(failedAttempts, _reconnectRetryRandom.NextDouble()),
+                GetCurrentCancellationTokenOrDefault());
 
         protected virtual Task ReconnectMigrate()
         {

@@ -232,6 +232,30 @@ namespace StreamVideo.Tests.Editor
             => When_fast_reconnect_after_sfu_error_expect_no_leave_request_for_resumed_session_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
+        // S-12 (network reported online): recovery keeps failing -> backoff, rejoin limit, then the call is left
+        [UnityTest]
+        public IEnumerator When_recovery_keeps_failing_while_network_reported_online_expect_bounded_rejoins_then_call_left()
+            => When_recovery_keeps_failing_while_network_reported_online_expect_bounded_rejoins_then_call_left_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        // S-12 (configured timeout): recovery keeps failing -> ReconnectingFailed and leave once the timeout elapses
+        [UnityTest]
+        public IEnumerator When_reconnect_timeout_elapses_expect_reconnecting_failed_then_call_left()
+            => When_reconnect_timeout_elapses_expect_reconnecting_failed_then_call_left_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        // A join after giving up must not carry the abandoned recovery's reconnect details
+        [UnityTest]
+        public IEnumerator When_joining_after_reconnect_gave_up_expect_fresh_join_without_reconnect_details()
+            => When_joining_after_reconnect_gave_up_expect_fresh_join_without_reconnect_details_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        // S-13: flapping network -> one recovery at a time, ends Joined
+        [UnityTest]
+        public IEnumerator When_network_flaps_expect_single_recovery_at_a_time_and_joined()
+            => When_network_flaps_expect_single_recovery_at_a_time_and_joined_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
         private async Task When_r01_sfu_ws_closes_unexpectedly_with_healthy_pcs_expect_fast_reconnect_keeps_session_and_pcs_Async()
         {
             await _harness.ConnectAndJoinAsync();
@@ -581,7 +605,7 @@ namespace StreamVideo.Tests.Editor
             var coordinatorJoinsBeforeReconnect = _harness.Coordinator.JoinRequests.Count;
             _harness.Sfu.FailNextSocketConnects(RtcSession.CallRejoinMaxFastAttempts + 1);
             _harness.Sfu.SimulateUnexpectedDisconnect();
-            await _harness.SettleAsync(32);
+            await _harness.AdvanceSecondsAsync(15);
 
             Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
                 "R-14: After the FAST attempts are exhausted, RtcSession must escalate to REJOIN and recover to Joined.");
@@ -609,7 +633,7 @@ namespace StreamVideo.Tests.Editor
             // Fail 2 REJOIN coordinator requests transiently, then succeed on the 3rd REJOIN
             _harness.Coordinator.FailNextJoinRequests(2, code: 500, unrecoverable: false, message: "Temporary outage");
             _harness.Sfu.SendError(ErrorCode.ParticipantNotFound, WebsocketReconnectStrategy.Rejoin);
-            await _harness.SettleAsync(24);
+            await _harness.AdvanceSecondsAsync(10);
 
             Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
                 "R-15: Transient REJOIN failures must keep retrying until recovery succeeds.");
@@ -619,13 +643,12 @@ namespace StreamVideo.Tests.Editor
             Assert.That(recoveredJoin.ReconnectDetails.PreviousSessionId, Is.EqualTo(initialSessionId),
                 "R-15: Subsequent REJOIN retries must still carry the last joined SessionId as PreviousSessionId.");
 
-            // Unrecoverable coordinator error during REJOIN transitions to ReconnectingFailed
+            // Unrecoverable coordinator error during REJOIN transitions to ReconnectingFailed, then leaves the call
             _harness.Coordinator.FailNextJoinRequests(1, code: 403, unrecoverable: true, message: "Call permanently forbidden");
             _harness.Sfu.SendError(ErrorCode.ParticipantNotFound, WebsocketReconnectStrategy.Rejoin);
             await _harness.SettleAsync(16);
 
-            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.ReconnectingFailed),
-                "R-15: Unrecoverable coordinator error during REJOIN must transition CallState to ReconnectingFailed.");
+            AssertGaveUpAndLeft("R-15: An unrecoverable coordinator error during REJOIN");
         }
 
         private async Task When_r16_fast_join_answered_with_reconnected_false_expect_immediate_escalation_to_rejoin_Async()
@@ -863,7 +886,7 @@ namespace StreamVideo.Tests.Editor
             // Fail as many FAST attempts as R-14 does, then allow the next attempt to succeed
             _harness.Sfu.FailNextSocketConnects(RtcSession.CallRejoinMaxFastAttempts + 1);
             _harness.Sfu.SimulateUnexpectedDisconnect();
-            await _harness.SettleAsync(32);
+            await _harness.AdvanceSecondsAsync(15);
 
             var escalatedToRejoin = _harness.Sfu.JoinRequests
                 .Skip(1)
@@ -1057,6 +1080,142 @@ namespace StreamVideo.Tests.Editor
                 "R-03b: FAST recovery must keep SessionId.");
             Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
                 "R-03b: FAST recovery must return to Joined.");
+        }
+
+        private async Task When_recovery_keeps_failing_while_network_reported_online_expect_bounded_rejoins_then_call_left_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var callEndedCount = 0;
+            _harness.Client.CallEnded += _ => callEndedCount++;
+            var coordinatorJoinsBefore = _harness.Coordinator.JoinRequests.Count;
+
+            // The network monitor keeps reporting online while every SFU connect fails (e.g. upstream outage)
+            _harness.Sfu.FailNextSocketConnects(1000);
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.AdvanceSecondsAsync(60);
+
+            Assert.That(_harness.Coordinator.JoinRequests.Count - coordinatorJoinsBefore, Is.LessThanOrEqualTo(15),
+                "S-12: Coordinator join requests during a 60 s outage must stay at 15 or fewer.");
+
+            await _harness.AdvanceSecondsAsync(70);
+
+            Assert.That(_harness.Coordinator.JoinRequests.Count - coordinatorJoinsBefore,
+                Is.EqualTo(RtcSession.MaxRejoinAttemptsPerWindow),
+                "Each REJOIN sends one coordinator join, and REJOIN must stop at the limit of 10 per 120 s.");
+            AssertGaveUpAndLeft("Exceeding the rejoin attempt limit");
+            Assert.That(callEndedCount, Is.EqualTo(1),
+                "Giving up must raise CallEnded exactly once so the app learns the call is over.");
+        }
+
+        private async Task When_reconnect_timeout_elapses_expect_reconnecting_failed_then_call_left_Async()
+        {
+            const float timeoutSeconds = 20;
+            _harness.Config.ReconnectTimeoutSeconds = timeoutSeconds;
+            await _harness.ConnectAndJoinAsync();
+            var callEndedCount = 0;
+            _harness.Client.CallEnded += _ => callEndedCount++;
+            DateTime? gaveUpAt = null;
+            _harness.Session.CallStateChanged += (_, current) =>
+            {
+                if (current == CallingState.ReconnectingFailed)
+                {
+                    gaveUpAt = _harness.Clock.UtcNow;
+                }
+            };
+
+            _harness.Sfu.FailNextSocketConnects(1000);
+            var reconnectStart = _harness.Clock.UtcNow;
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.AdvanceSecondsAsync(timeoutSeconds - 1);
+
+            Assert.That(gaveUpAt, Is.Null,
+                "Recovery must keep retrying until the configured reconnect timeout elapses.");
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.True,
+                "Recovery must still be running before the configured reconnect timeout elapses.");
+            Assert.That(callEndedCount, Is.Zero,
+                "CallEnded must not be raised before the configured reconnect timeout elapses.");
+
+            await _harness.AdvanceSecondsAsync(10);
+
+            AssertGaveUpAndLeft("Reaching the reconnect timeout");
+            Assert.That(callEndedCount, Is.EqualTo(1),
+                "Reaching the reconnect timeout must raise CallEnded exactly once.");
+            var maxDelaySeconds = RtcSession.MaxReconnectRetryIntervalMs / 1000.0;
+            Assert.That((gaveUpAt.Value - reconnectStart).TotalSeconds,
+                Is.InRange(timeoutSeconds, timeoutSeconds + maxDelaySeconds + 0.5),
+                "The timeout is checked before each attempt, so giving up happens at most one retry delay after it.");
+        }
+
+        private async Task When_joining_after_reconnect_gave_up_expect_fresh_join_without_reconnect_details_Async()
+        {
+            await _harness.ConnectAndJoinAsync("call-first");
+
+            _harness.Coordinator.FailNextJoinRequests(1, code: 403, unrecoverable: true, message: "Call permanently forbidden");
+            _harness.Sfu.SendError(ErrorCode.ParticipantNotFound, WebsocketReconnectStrategy.Rejoin);
+            await _harness.SettleAsync(16);
+
+            AssertGaveUpAndLeft("An unrecoverable coordinator error during REJOIN");
+
+            var sfuJoinsBefore = _harness.Sfu.JoinRequests.Count;
+            await _harness.Client.JoinCallAsync(StreamCallType.Default, "call-second", create: true, ring: false,
+                notify: false);
+
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
+                "Joining another call after giving up must succeed.");
+            Assert.That(_harness.Sfu.JoinRequests.Count, Is.EqualTo(sfuJoinsBefore + 1),
+                "Joining another call after giving up must send a single SFU join.");
+            var reconnectDetails = _harness.Sfu.JoinRequests.Last().ReconnectDetails;
+            Assert.That(reconnectDetails?.Strategy ?? WebsocketReconnectStrategy.Unspecified,
+                Is.EqualTo(WebsocketReconnectStrategy.Unspecified),
+                "A fresh join must not carry the REJOIN strategy of the abandoned recovery.");
+            Assert.That(reconnectDetails?.ReconnectAttempt ?? 0u, Is.EqualTo(0u),
+                "A fresh join must not carry the attempt count of the abandoned recovery.");
+            Assert.That(reconnectDetails?.PreviousSessionId ?? string.Empty, Is.Empty,
+                "A fresh join must not carry a previous session ID.");
+        }
+
+        private async Task When_network_flaps_expect_single_recovery_at_a_time_and_joined_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var callEndedCount = 0;
+            _harness.Client.CallEnded += _ => callEndedCount++;
+            var sfuJoinsBefore = _harness.Sfu.JoinRequests.Count;
+            const int flaps = 5;
+
+            for (var i = 0; i < flaps; i++)
+            {
+                _harness.Network.SetOnline(false);
+                await _harness.AdvanceSecondsAsync(1);
+                _harness.Network.SetOnline(true);
+                await _harness.SettleAsync(2);
+            }
+
+            await _harness.AdvanceSecondsAsync(10);
+
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
+                "S-13: A flapping network must end with the call Joined.");
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.False,
+                "S-13: No recovery may remain running after the network settles.");
+            Assert.That(_harness.Sfu.JoinRequests.Count - sfuJoinsBefore, Is.InRange(1, flaps),
+                "S-13: Each return online may start at most one recovery.");
+            Assert.That(_harness.StateTransitions.Select(t => t.current), Has.No.Member(CallingState.ReconnectingFailed),
+                "S-13: Short flaps must not give up the call.");
+            Assert.That(callEndedCount, Is.Zero,
+                "S-13: Short flaps must not end the call.");
+        }
+
+        private void AssertGaveUpAndLeft(string cause)
+        {
+            var states = _harness.StateTransitions.Select(t => t.current).ToList();
+            var failedIndex = states.LastIndexOf(CallingState.ReconnectingFailed);
+            Assert.That(failedIndex, Is.GreaterThanOrEqualTo(0),
+                $"{cause} must transition CallState to ReconnectingFailed.");
+            Assert.That(states.Skip(failedIndex + 1), Is.EqualTo(new[] { CallingState.Leaving, CallingState.Left }),
+                $"{cause} must leave the call right after ReconnectingFailed.");
+            Assert.That(_harness.Session.ActiveCall, Is.Null,
+                $"{cause} must clear ActiveCall.");
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.False,
+                $"{cause} must release the reconnect guard.");
         }
 
         private float _savedTimeScale;

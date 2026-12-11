@@ -1,6 +1,8 @@
 #if STREAM_TESTS_ENABLED
 using System;
 using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
 using System.Net.Http;
 using System.Threading.Tasks;
 using NSubstitute;
@@ -42,6 +44,8 @@ namespace StreamVideo.Tests.Editor
             var factory = Substitute.For<ISfuWebSocketFactory>();
             factory.Create().Returns(Substitute.For<ISfuWebSocket>());
 
+            _config = Substitute.For<IStreamClientConfig>();
+
             _session = new RetryTestableRtcSession(
                 sfuWebSocketFactory: factory,
                 httpClientFactory: _ => null,
@@ -49,9 +53,10 @@ namespace StreamVideo.Tests.Editor
                 serializer: Substitute.For<ISerializer>(),
                 timeService: _timeService,
                 lowLevelClient: null,
-                config: Substitute.For<IStreamClientConfig>(),
+                config: _config,
                 networkMonitor: _networkMonitor
             );
+            _session.CallStateChanged += (_, current) => _session.RecordedStates.Add(current);
         }
 
         [TearDown]
@@ -164,35 +169,144 @@ namespace StreamVideo.Tests.Editor
         }
 
         [UnityTest]
-        public IEnumerator When_unrecoverable_api_error_during_reconnect_expect_reconnecting_failed()
-            => When_unrecoverable_api_error_during_reconnect_expect_reconnecting_failed_Async().RunAsIEnumerator();
+        public IEnumerator When_unrecoverable_api_error_during_reconnect_expect_reconnecting_failed_then_left()
+            => When_unrecoverable_api_error_during_reconnect_expect_reconnecting_failed_then_left_Async().RunAsIEnumerator();
 
-        private async Task When_unrecoverable_api_error_during_reconnect_expect_reconnecting_failed_Async()
+        private async Task When_unrecoverable_api_error_during_reconnect_expect_reconnecting_failed_then_left_Async()
         {
             _session.CallState = CallingState.Joined;
             _session._fastReconnectDeadlineSeconds = 999;
             _session.FastReconnectException = new StreamApiException(
                 new APIErrorInternalDTO { Unrecoverable = true, Message = "Unrecoverable test error" });
 
-            try
-            {
-                await _session.CallReconnect(WebsocketReconnectStrategy.Fast, "test");
-                Assert.Fail("Expected StreamApiException to propagate from Reconnect.");
-            }
-            catch (StreamApiException)
-            {
-            }
+            await _session.CallReconnect(WebsocketReconnectStrategy.Fast, "test");
 
-            Assert.That(_session.CallState, Is.EqualTo(CallingState.ReconnectingFailed),
-                "An unrecoverable API error during reconnection should set CallState to ReconnectingFailed.");
+            AssertGaveUpAndLeft("An unrecoverable API error during reconnection");
             Assert.That(_session.FastReconnectCallCount, Is.EqualTo(1),
                 "Reconnection should stop after the first unrecoverable error without retrying.");
             Assert.That(_session.RejoinCallCount, Is.EqualTo(0),
                 "Unrecoverable errors should not escalate to REJOIN — there is no point retrying.");
         }
 
+        [UnityTest]
+        public IEnumerator When_rejoin_keeps_failing_expect_give_up_after_rejoin_attempt_limit()
+            => When_rejoin_keeps_failing_expect_give_up_after_rejoin_attempt_limit_Async().RunAsIEnumerator();
+
+        private async Task When_rejoin_keeps_failing_expect_give_up_after_rejoin_attempt_limit_Async()
+        {
+            _session.CallState = CallingState.Joined;
+            _session.RejoinException = new Exception("Simulated REJOIN failure");
+
+            await _session.CallReconnect(WebsocketReconnectStrategy.Rejoin, "test");
+
+            Assert.That(_session.RejoinCallCount, Is.EqualTo(RtcSession.MaxRejoinAttemptsPerWindow),
+                "REJOIN must be attempted exactly MaxRejoinAttemptsPerWindow times within the window before giving up.");
+            AssertGaveUpAndLeft("Exceeding the rejoin attempt limit");
+            Assert.That(_session.IsReconnectInProgress, Is.False,
+                "The reconnect guard must be released after giving up.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_fast_reconnect_keeps_failing_expect_no_rejoin_attempt_limit()
+            => When_fast_reconnect_keeps_failing_expect_no_rejoin_attempt_limit_Async().RunAsIEnumerator();
+
+        private async Task When_fast_reconnect_keeps_failing_expect_no_rejoin_attempt_limit_Async()
+        {
+            _session.CallState = CallingState.Joined;
+            _session.EnableFastToRejoinEscalation = false;
+            var fastAttemptsToFail = RtcSession.MaxRejoinAttemptsPerWindow * 2;
+            _session.OnFastReconnectCalled = session =>
+            {
+                if (session.FastReconnectCallCount > fastAttemptsToFail)
+                {
+                    session.FastReconnectException = null;
+                }
+            };
+
+            await _session.CallReconnect(WebsocketReconnectStrategy.Fast, "test");
+
+            Assert.That(_session.FastReconnectCallCount, Is.EqualTo(fastAttemptsToFail + 1),
+                "FAST attempts must not count toward the rejoin attempt limit.");
+            Assert.That(_session.CallState, Is.EqualTo(CallingState.Joined),
+                "FAST recovery must succeed after more failed FAST attempts than the rejoin attempt limit.");
+            Assert.That(_session.RecordedStates, Has.No.Member(CallingState.ReconnectingFailed),
+                "Failed FAST attempts alone must not trigger giving up.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_reconnect_timeout_elapses_expect_give_up_before_next_attempt()
+            => When_reconnect_timeout_elapses_expect_give_up_before_next_attempt_Async().RunAsIEnumerator();
+
+        private async Task When_reconnect_timeout_elapses_expect_give_up_before_next_attempt_Async()
+        {
+            var baseTime = new DateTime(2025, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            _config.ReconnectTimeoutSeconds.Returns(10f);
+            _session.CallState = CallingState.Joined;
+            _session._fastReconnectDeadlineSeconds = 999;
+            _session.OnFastReconnectCalled = _ => _timeService.UtcNow.Returns(baseTime.AddSeconds(11));
+
+            await _session.CallReconnect(WebsocketReconnectStrategy.Fast, "test");
+
+            Assert.That(_session.FastReconnectCallCount, Is.EqualTo(1),
+                "No further attempt may start once the reconnect timeout has elapsed.");
+            Assert.That(_session.RejoinCallCount, Is.EqualTo(0),
+                "No REJOIN may start once the reconnect timeout has elapsed.");
+            AssertGaveUpAndLeft("Reaching the reconnect timeout");
+        }
+
+        [UnityTest]
+        public IEnumerator When_reconnect_timeout_is_zero_expect_no_give_up_on_elapsed_time()
+            => When_reconnect_timeout_is_zero_expect_no_give_up_on_elapsed_time_Async().RunAsIEnumerator();
+
+        private async Task When_reconnect_timeout_is_zero_expect_no_give_up_on_elapsed_time_Async()
+        {
+            var baseTime = new DateTime(2025, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            _config.ReconnectTimeoutSeconds.Returns(0f);
+            _session.CallState = CallingState.Joined;
+            _session._fastReconnectDeadlineSeconds = 999;
+            _session.OnFastReconnectCalled = _ => _timeService.UtcNow.Returns(baseTime.AddHours(1));
+
+            await _session.CallReconnect(WebsocketReconnectStrategy.Fast, "test");
+
+            Assert.That(_session.RejoinCallCount, Is.EqualTo(1),
+                "With a timeout of 0, elapsed time alone must not stop the reconnect.");
+            Assert.That(_session.CallState, Is.EqualTo(CallingState.Joined),
+                "With a timeout of 0, the reconnect must complete.");
+        }
+
+        [TestCase(0, 250, 500)]
+        [TestCase(1, 250, 2500)]
+        [TestCase(2, 2000, 4500)]
+        [TestCase(3, 4000, 5000)]
+        [TestCase(4, 5000, 5000)]
+        [TestCase(50, 5000, 5000)]
+        public void When_computing_reconnect_retry_interval_expect_jittered_backoff_capped_at_5_seconds(
+            int failedAttempts, int expectedMinMs, int expectedMaxMs)
+        {
+            Assert.That(RtcSession.GetReconnectRetryInterval(failedAttempts, 0).TotalMilliseconds,
+                Is.EqualTo(expectedMinMs).Within(0.001),
+                $"Lowest retry interval after {failedAttempts} failed attempts.");
+            Assert.That(RtcSession.GetReconnectRetryInterval(failedAttempts, 1).TotalMilliseconds,
+                Is.EqualTo(expectedMaxMs).Within(0.001),
+                $"Highest retry interval after {failedAttempts} failed attempts.");
+            Assert.That(RtcSession.GetReconnectRetryInterval(failedAttempts, 0.5).TotalMilliseconds,
+                Is.InRange(expectedMinMs, expectedMaxMs),
+                $"Retry interval after {failedAttempts} failed attempts must stay within its bounds.");
+        }
+
+        private void AssertGaveUpAndLeft(string cause)
+        {
+            var failedIndex = _session.RecordedStates.IndexOf(CallingState.ReconnectingFailed);
+            Assert.That(failedIndex, Is.GreaterThanOrEqualTo(0),
+                $"{cause} must transition CallState to ReconnectingFailed.");
+            Assert.That(_session.RecordedStates.Skip(failedIndex + 1),
+                Is.EqualTo(new[] { CallingState.Leaving, CallingState.Left }),
+                $"{cause} must leave the call right after ReconnectingFailed.");
+        }
+
         private ITimeService _timeService;
         private INetworkMonitor _networkMonitor;
+        private IStreamClientConfig _config;
         private RetryTestableRtcSession _session;
 
         /// <summary>
@@ -210,6 +324,8 @@ namespace StreamVideo.Tests.Editor
             public int MigrateCallCount { get; private set; }
             public Action<RetryTestableRtcSession> OnFastReconnectCalled { get; set; }
             public Exception FastReconnectException { get; set; } = new Exception("Simulated FAST reconnect failure");
+            public Exception RejoinException { get; set; }
+            public List<CallingState> RecordedStates { get; } = new List<CallingState>();
 
             public RetryTestableRtcSession(ISfuWebSocketFactory sfuWebSocketFactory,
                 Func<IStreamCall, HttpClient> httpClientFactory,
@@ -226,19 +342,31 @@ namespace StreamVideo.Tests.Editor
 
             protected override bool ArePeerConnectionsHealthy() => PeerConnectionsHealthy;
 
-            protected override Task ReconnectRetryDelay() => Task.CompletedTask;
+            protected override Task ReconnectRetryDelay(int failedAttempts) => Task.CompletedTask;
 
             protected override Task ReconnectFast()
             {
                 FastReconnectCallCount++;
                 CallState = CallingState.Reconnecting;
                 OnFastReconnectCalled?.Invoke(this);
-                throw FastReconnectException;
+                if (FastReconnectException != null)
+                {
+                    throw FastReconnectException;
+                }
+
+                CallState = CallingState.Joined;
+                return Task.CompletedTask;
             }
 
             protected override Task ReconnectRejoin()
             {
                 RejoinCallCount++;
+                CallState = CallingState.Reconnecting;
+                if (RejoinException != null)
+                {
+                    throw RejoinException;
+                }
+
                 CallState = CallingState.Joined;
                 return Task.CompletedTask;
             }

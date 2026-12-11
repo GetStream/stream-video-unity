@@ -303,8 +303,8 @@ namespace StreamVideo.Core.DeviceManagers
 #endif
             };
 
-            // Do not mute this source or set its volume to 0. Unity applies both before OnAudioFilterRead, so WebRTC would capture silence.
-            // The publisher track's AudioCustomFilter clears the buffer after capture, so the listener only receives silence.
+            // Desktop/Editor (no native audio): do not mute this source or set its volume to 0. Unity applies both before OnAudioFilterRead, so WebRTC would capture silence.
+            // Once the publisher AudioStreamTrack exists, its AudioCustomFilter clears the buffer after capture, so the listener only receives silence.
             _targetAudioSource = _targetAudioSourceContainer.AddComponent<AudioSource>();
             Client.SetAudioInputSource(_targetAudioSource);
             return _targetAudioSource;

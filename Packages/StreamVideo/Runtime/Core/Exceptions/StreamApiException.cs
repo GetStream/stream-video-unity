@@ -16,6 +16,8 @@ namespace StreamVideo.Core.Exceptions
         public const int NotFoundHttpStatusCode = 404;
         public const int NotFoundStreamCode = 16;
 
+        internal const int TokenExpiredStreamCode = 40;
+
         //StreamTODO: change StatusCode and Code to enums
         public int? StatusCode { get; }
         public int? Code { get; }

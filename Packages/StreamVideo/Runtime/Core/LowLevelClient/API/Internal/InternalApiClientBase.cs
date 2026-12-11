@@ -51,8 +51,6 @@ namespace StreamVideo.Core.LowLevelClient.API.Internal
         protected Task<TResponse> Delete<TResponse>(string endpoint, QueryParameters parameters = null)
             => HttpRequest<TResponse>(HttpMethodType.Delete, endpoint, queryParameters: parameters);
 
-        private const int InvalidAuthTokenErrorCode = 40;
-
         private readonly IHttpClient _httpClient;
         private readonly ISerializer _serializer;
         private readonly ILogs _logs;
@@ -100,44 +98,30 @@ namespace StreamVideo.Core.LowLevelClient.API.Internal
 
             LogFutureRequestIfDebug(uri, endpoint, httpMethod, logContent);
 
+            var sentToken = _lowLevelClient.UserToken;
             var httpResponse = await _httpClient.SendHttpRequestAsync(httpMethod, uri, httpContent, cancellationToken);
             var responseContent = httpResponse.Result;
 
             if (!httpResponse.IsSuccessStatusCode)
             {
-                APIErrorInternalDTO apiError;
-                try
-                {
-                    apiError = _serializer.Deserialize<APIErrorInternalDTO>(responseContent);
-                }
-                catch (Exception e)
-                {
-                    LogRestCall(uri, endpoint, httpMethod, responseContent, success: false, logContent);
-                    throw new StreamDeserializationException(responseContent, typeof(APIErrorInternalDTO), e);
-                }
-
-                if (apiError == null)
-                {
-                    LogRestCall(uri, endpoint, httpMethod, responseContent, success: false, logContent);
-                    throw new StreamDeserializationException(responseContent, typeof(APIErrorInternalDTO),
-                        new InvalidOperationException("Deserializer returned null"));
-                }
+                var apiError = DeserializeApiError(uri, endpoint, httpMethod, responseContent, logContent);
                 
-                if (apiError.Code != InvalidAuthTokenErrorCode)
+                if (apiError.Code != StreamApiException.TokenExpiredStreamCode)
                 {
                     LogRestCall(uri, endpoint, httpMethod, responseContent, success: false, logContent);
                     throw new StreamApiException(apiError);
                 }
 
                 if (_lowLevelClient is StreamVideoLowLevelClient concreteLowLevelClient &&
-                    await concreteLowLevelClient.TryRefreshAuthTokenAsync(cancellationToken))
+                    await concreteLowLevelClient.TryRefreshAuthTokenAsync(sentToken, cancellationToken))
                 {
                     uri = _requestUriFactory.CreateEndpointUri(endpoint, queryParameters);
                     httpResponse = await _httpClient.SendHttpRequestAsync(httpMethod, uri, httpContent, cancellationToken);
                     responseContent = httpResponse.Result;
                     if (!httpResponse.IsSuccessStatusCode)
                     {
-                        var retryError = _serializer.Deserialize<APIErrorInternalDTO>(responseContent);
+                        var retryError = DeserializeApiError(uri, endpoint, httpMethod, responseContent, logContent);
+                        LogRestCall(uri, endpoint, httpMethod, responseContent, success: false, logContent);
                         throw new StreamApiException(retryError);
                     }
                 }
@@ -202,6 +186,30 @@ namespace StreamVideo.Core.LowLevelClient.API.Internal
                 LogRestCall(uri, endpoint, httpMethod, responseContent, success: false, logContent);
                 throw new StreamDeserializationException(responseContent, typeof(TResponse), e);
             }
+        }
+
+        private APIErrorInternalDTO DeserializeApiError(Uri uri, string endpoint, HttpMethodType httpMethod,
+            string responseContent, string logContent)
+        {
+            APIErrorInternalDTO apiError;
+            try
+            {
+                apiError = _serializer.Deserialize<APIErrorInternalDTO>(responseContent);
+            }
+            catch (Exception e)
+            {
+                LogRestCall(uri, endpoint, httpMethod, responseContent, success: false, logContent);
+                throw new StreamDeserializationException(responseContent, typeof(APIErrorInternalDTO), e);
+            }
+
+            if (apiError == null)
+            {
+                LogRestCall(uri, endpoint, httpMethod, responseContent, success: false, logContent);
+                throw new StreamDeserializationException(responseContent, typeof(APIErrorInternalDTO),
+                    new InvalidOperationException("Deserializer returned null"));
+            }
+
+            return apiError;
         }
 
         private static bool IsRequestBodyRequiredByHttpMethod(HttpMethodType httpMethod)

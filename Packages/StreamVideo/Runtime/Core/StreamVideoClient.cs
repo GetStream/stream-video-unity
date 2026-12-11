@@ -210,13 +210,17 @@ namespace StreamVideo.Core
             CancellationToken cancellationToken)
         {
             await InternalLowLevelClient.ConnectUserAsync(credentials, cancellationToken);
+            return OnUserConnected();
+        }
 
-#if STREAM_DEBUG_ENABLED
-            _logs.Warning("StreamVideoClient - CONNECTION - Trigger Connected event.");
-#endif
+        public Task<IStreamVideoUser> ConnectUserAsync(string apiKey, string userId, ITokenProvider tokenProvider)
+            => ConnectUserAsync(apiKey, userId, tokenProvider, CancellationToken.None);
 
-            Connected.SafeInvoke(LocalUser, _logs);
-            return LocalUser;
+        public async Task<IStreamVideoUser> ConnectUserAsync(string apiKey, string userId,
+            ITokenProvider tokenProvider, CancellationToken cancellationToken)
+        {
+            await InternalLowLevelClient.ConnectUserAsync(apiKey, userId, tokenProvider, cancellationToken);
+            return OnUserConnected();
         }
 
         //StreamTodo: change public to explicit interface
@@ -240,6 +244,16 @@ namespace StreamVideo.Core
             var suspendAudio = pauseStatus && _config.Audio.SuspendAudioOnBackground;
             rtcSession.SetPublisherAudioSuspended(suspendAudio);
             rtcSession.SetAudioPlaybackSuspended(suspendAudio);
+        }
+
+        private IStreamVideoUser OnUserConnected()
+        {
+#if STREAM_DEBUG_ENABLED
+            _logs.Warning("StreamVideoClient - CONNECTION - Trigger Connected event.");
+#endif
+
+            Connected.SafeInvoke(LocalUser, _logs);
+            return LocalUser;
         }
 
         private static bool IsMobilePlayer

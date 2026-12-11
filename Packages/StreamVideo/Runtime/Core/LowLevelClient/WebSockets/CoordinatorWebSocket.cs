@@ -50,9 +50,12 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
         public CoordinatorWebSocket(IWebsocketClient websocketClient, IReconnectScheduler reconnectScheduler,
             IAuthProvider authProvider,
-            IRequestUriFactory requestUriFactory, ISerializer serializer, ITimeService timeService, ILogs logs)
+            IRequestUriFactory requestUriFactory, ISerializer serializer, ITimeService timeService, ILogs logs,
+            IAuthTokenRefresher tokenRefresher = null)
             : base(websocketClient, reconnectScheduler, authProvider, requestUriFactory, serializer, timeService, logs)
         {
+            _tokenRefresher = tokenRefresher;
+
             RegisterEventType<HealthCheckEventInternalDTO>(CoordinatorEventType.HealthCheck,
                 HandleHealthCheckEvent);
 
@@ -107,6 +110,8 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
                 using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token))
                 using (connectCts.Token.Register(() => connectUserTaskSource.TrySetCanceled()))
                 {
+                    await RefreshRejectedTokenAsync(connectUserTaskSource.Task, connectCts.Token);
+
                     var uri = UriFactory.CreateCoordinatorConnectionUri();
 
                     await WebsocketClient.ConnectAsync(uri, connectCts.Token);
@@ -115,10 +120,10 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
                     Logs.Info("Coordinator connected! Let's send the connect message");
 #endif
 
-                    //StreamTodo: handle TokenProvider
+                    _sentToken = AuthProvider.UserToken;
                     var authMessage = new WSAuthMessageInternalDTO()
                     {
-                        Token = AuthProvider.UserToken,
+                        Token = _sentToken,
                         UserDetails = new ConnectUserDetailsRequestInternalDTO
                         {
                             //StreamTodo: handle Image & Name
@@ -199,9 +204,43 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         }
 
         private readonly StringBuilder _errorSb = new StringBuilder();
+        private readonly IAuthTokenRefresher _tokenRefresher;
         private TaskCompletionSource<bool> _connectUserTaskSource;
         private CancellationTokenSource _connectTimeoutCts;
         private float _connectDeadline;
+        private string _sentToken;
+        private string _rejectedToken;
+
+        private bool CanRefreshToken => _tokenRefresher != null && _tokenRefresher.CanRefreshToken;
+
+        /// <summary>
+        /// Replaces the token the server rejected as expired before the next connect sends it again.
+        /// A provider failure fails this attempt, and the reconnect scheduler retries it with backoff.
+        /// </summary>
+        private async Task RefreshRejectedTokenAsync(Task connectUserTask, CancellationToken cancellationToken)
+        {
+            var rejectedToken = _rejectedToken;
+            if (rejectedToken == null || !CanRefreshToken)
+            {
+                return;
+            }
+
+            var refreshTask = _tokenRefresher.RefreshTokenAsync(rejectedToken, cancellationToken);
+
+            // A disconnect cancels the pending connect without cancelling the token
+            if (await Task.WhenAny(refreshTask, connectUserTask) != refreshTask)
+            {
+                await connectUserTask;
+                throw new OperationCanceledException("Coordinator connect was superseded during token refresh.");
+            }
+
+            await refreshTask;
+
+            if (_rejectedToken == rejectedToken)
+            {
+                _rejectedToken = null;
+            }
+        }
 
         private void TryTimeOutPendingConnect()
         {
@@ -230,6 +269,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             ConnectionId = connectedEvent.ConnectionId;
             // Assign before ConnectionState. Setting Connected raises ConnectionStateChanged synchronously.
             LocalUserDto = connectedEvent.Me;
+            _rejectedToken = null;
 
             ConnectionState = ConnectionState.Connected;
 
@@ -255,18 +295,32 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
                 Logs.Error($"{nameof(APIError)} returned: {_errorSb}");
 
+                var isRefreshableTokenError = apiErrorDto != null &&
+                                              apiErrorDto.Code == StreamApiException.TokenExpiredStreamCode &&
+                                              CanRefreshToken;
+
                 // Before connection.ok, an error means the server rejected the connect (e.g. an invalid token).
                 var connectUserTaskSource = _connectUserTaskSource;
                 if (connectUserTaskSource != null && apiErrorDto != null)
                 {
                     _connectUserTaskSource = null;
                     _connectTimeoutCts = null;
-                    if (ShouldStopReconnecting(apiErrorDto))
+                    if (isRefreshableTokenError)
+                    {
+                        // Keep the reconnect scheduler running. The next attempt refreshes the token first.
+                        _rejectedToken = _sentToken;
+                    }
+                    else if (ShouldStopReconnecting(apiErrorDto))
                     {
                         StopReconnectScheduler();
                     }
 
                     connectUserTaskSource.TrySetException(new StreamApiException(apiErrorDto));
+                }
+                else if (isRefreshableTokenError && ConnectionState == ConnectionState.Connected)
+                {
+                    _rejectedToken = _sentToken;
+                    DropConnection($"{LogsPrefix} Token expired. Reconnect with a refreshed token.");
                 }
 
                 return;

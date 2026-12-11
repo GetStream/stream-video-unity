@@ -2,6 +2,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net.WebSockets;
 using System.Text;
 using System.Threading;
@@ -21,6 +22,7 @@ using StreamVideo.Core.State;
 using StreamVideo.Core.State.Caches;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Libs.AppInfo;
+using StreamVideo.Libs.Auth;
 using StreamVideo.Libs.Http;
 using StreamVideo.Libs.Logs;
 using StreamVideo.Libs.NetworkMonitors;
@@ -221,6 +223,26 @@ namespace StreamVideo.Tests.Editor
         [UnityTest]
         public IEnumerator When_background_reconnect_receives_rate_limit_error_expect_retries_and_recovers()
             => When_background_reconnect_receives_rate_limit_error_expect_retries_and_recovers_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_background_reconnect_is_rejected_with_expired_token_and_token_provider_set_expect_token_refreshed_and_reconnected()
+            => When_background_reconnect_is_rejected_with_expired_token_and_token_provider_set_expect_token_refreshed_and_reconnected_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_token_provider_fails_during_background_reconnect_expect_next_attempt_scheduled_and_recovers()
+            => When_token_provider_fails_during_background_reconnect_expect_next_attempt_scheduled_and_recovers_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_expired_token_error_arrives_after_connected_with_token_provider_expect_reconnect_with_refreshed_token()
+            => When_expired_token_error_arrives_after_connected_with_token_provider_expect_reconnect_with_refreshed_token_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_expired_token_error_arrives_after_connected_without_token_provider_expect_connection_kept()
+            => When_expired_token_error_arrives_after_connected_without_token_provider_expect_connection_kept_Async()
                 .RunAsIEnumerator();
 
         private async Task When_connection_ok_never_arrives_expect_timeout_and_no_background_reconnect_Async()
@@ -499,6 +521,129 @@ namespace StreamVideo.Tests.Editor
                 "The coordinator must recover on the retry after transient errors.");
         }
 
+        private async Task When_background_reconnect_is_rejected_with_expired_token_and_token_provider_set_expect_token_refreshed_and_reconnected_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            var tokenProvider = new FakeTokenProvider();
+            await harness.ConnectUserAsync("conn-1", tokenProvider);
+            harness.Client.RtcSession.ActiveCall = harness.CreateActiveCall("default", "call-1");
+            harness.Client.RtcSession.CallState = CallingState.Joined;
+
+            harness.AutoRespondWithConnectionOk = false;
+            harness.SimulateUnexpectedCoordinatorDrop();
+            harness.Client.Update();
+
+            _currentTime += 1.0f;
+            harness.Client.Update();
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connecting),
+                "The scheduled reconnect must start connecting.");
+
+            harness.EnqueueConnectionError(ExpiredTokenError);
+            harness.Client.Update();
+            await Task.Yield();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.WaitToReconnect),
+                "An expired token during background reconnect with a token provider must schedule the next attempt.");
+            Assert.That(tokenProvider.CallCount, Is.EqualTo(1),
+                "The token must be refreshed right before the next attempt, not when it is rejected.");
+
+            harness.AutoRespondWithConnectionOk = true;
+            harness.NextConnectionId = "conn-2";
+            _currentTime += 6.0f;
+            harness.Client.Update();
+            harness.Client.Update();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "The coordinator must reconnect with the refreshed token.");
+            Assert.That(tokenProvider.CallCount, Is.EqualTo(2),
+                "The token provider must be called once for the rejected token.");
+            Assert.That(harness.SentAuthTokens.Last(), Is.EqualTo("token-2"),
+                "The reconnect must authenticate with the refreshed token.");
+            Assert.That(harness.Client.RtcSession.CallState, Is.EqualTo(CallingState.Joined),
+                "Refreshing the coordinator token must not disturb the active call.");
+        }
+
+        private async Task When_token_provider_fails_during_background_reconnect_expect_next_attempt_scheduled_and_recovers_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            var tokenProvider = new FakeTokenProvider(callNumber => callNumber == 2
+                ? Task.FromException<string>(new InvalidOperationException("Token backend unavailable"))
+                : Task.FromResult($"token-{callNumber}"));
+            await harness.ConnectUserAsync("conn-1", tokenProvider);
+
+            harness.AutoRespondWithConnectionOk = false;
+            harness.SimulateUnexpectedCoordinatorDrop();
+            harness.Client.Update();
+
+            _currentTime += 1.0f;
+            harness.Client.Update();
+            harness.EnqueueConnectionError(ExpiredTokenError);
+            harness.Client.Update();
+            await Task.Yield();
+
+            harness.AutoRespondWithConnectionOk = true;
+            harness.NextConnectionId = "conn-2";
+            _currentTime += 6.0f;
+            harness.Client.Update();
+            await Task.Yield();
+
+            Assert.That(tokenProvider.CallCount, Is.EqualTo(2),
+                "The next reconnect attempt must ask the token provider for a new token.");
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.WaitToReconnect),
+                "A token provider failure during background reconnect must schedule another attempt instead of giving up.");
+            Assert.That(harness.SentAuthTokens.Count, Is.EqualTo(2),
+                "An attempt whose token refresh failed must not authenticate with the rejected token.");
+
+            _currentTime += 6.0f;
+            harness.Client.Update();
+            harness.Client.Update();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "The coordinator must recover once the token provider succeeds.");
+            Assert.That(harness.SentAuthTokens.Last(), Is.EqualTo("token-3"),
+                "The recovered connection must use the token from the successful provider call.");
+        }
+
+        private async Task When_expired_token_error_arrives_after_connected_with_token_provider_expect_reconnect_with_refreshed_token_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            var tokenProvider = new FakeTokenProvider();
+            await harness.ConnectUserAsync("conn-1", tokenProvider);
+
+            harness.NextConnectionId = "conn-2";
+            harness.EnqueueConnectionError(ExpiredTokenError);
+            harness.Client.Update();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.WaitToReconnect),
+                "An expired token error after connect must drop the coordinator socket and schedule a reconnect.");
+
+            _currentTime += 1.0f;
+            harness.Client.Update();
+            harness.Client.Update();
+            await Task.Yield();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "The coordinator must reconnect after the expired token error.");
+            Assert.That(tokenProvider.CallCount, Is.EqualTo(2),
+                "The token provider must be called once for the expired token.");
+            Assert.That(harness.SentAuthTokens.Last(), Is.EqualTo("token-2"),
+                "The reconnect must authenticate with the refreshed token.");
+            Assert.That(((IConnectionProvider)harness.Client).ConnectionId, Is.EqualTo("conn-2"),
+                "The client must use the connection id of the new socket.");
+        }
+
+        private async Task When_expired_token_error_arrives_after_connected_without_token_provider_expect_connection_kept_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            await harness.ConnectUserAsync("conn-1");
+
+            harness.EnqueueConnectionError(ExpiredTokenError);
+            harness.Client.Update();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "Without a token provider an expired token error after connect must keep the connection.");
+        }
+
         private async Task When_reconnect_attempt_fails_in_websocket_connect_expect_stays_in_wait_to_reconnect_and_recovers_Async()
         {
             using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
@@ -733,6 +878,13 @@ namespace StreamVideo.Tests.Editor
                 "Refreshing the active call on coordinator reconnect must leave RtcSession CallState Joined.");
         }
 
+        private static APIErrorInternalDTO ExpiredTokenError => new APIErrorInternalDTO
+        {
+            Code = 40,
+            StatusCode = 401,
+            Message = "Token is expired",
+        };
+
         private float _currentTime;
         private ITimeService _timeService;
         private INetworkMonitor _networkMonitor;
@@ -762,6 +914,7 @@ namespace StreamVideo.Tests.Editor
             public GetCallResponseInternalDTO RefreshedCallResponse { get; set; }
             public int GetCallRequestCount { get; private set; }
             public Uri LastGetCallUri { get; private set; }
+            public List<string> SentAuthTokens { get; } = new List<string>();
 
             public CoordinatorClientHarness(
                 ITimeService timeService,
@@ -854,6 +1007,8 @@ namespace StreamVideo.Tests.Editor
 
                 _serializer = Substitute.For<ISerializer>();
                 _serializer.Serialize(Arg.Any<object>()).Returns("{}");
+                _serializer.When(x => x.Serialize(Arg.Any<WSAuthMessageInternalDTO>()))
+                    .Do(call => SentAuthTokens.Add(call.Arg<WSAuthMessageInternalDTO>().Token));
                 _serializer.TryPeekValue(Arg.Any<string>(), "error", out Arg.Any<APIErrorInternalDTO>())
                     .Returns(call =>
                     {
@@ -906,6 +1061,14 @@ namespace StreamVideo.Tests.Editor
             {
                 NextConnectionId = connectionId;
                 var connectTask = Client.ConnectUserAsync("api-key", "user-1", "dev-token");
+                Client.Update();
+                await connectTask;
+            }
+
+            public async Task ConnectUserAsync(string connectionId, ITokenProvider tokenProvider)
+            {
+                NextConnectionId = connectionId;
+                var connectTask = Client.ConnectUserAsync("api-key", "user-1", tokenProvider);
                 Client.Update();
                 await connectTask;
             }

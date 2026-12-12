@@ -65,6 +65,11 @@ namespace StreamVideo.Tests.Editor
             => When_connecting_with_credentials_after_token_provider_expect_token_provider_not_used_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
+        [UnityTest]
+        public IEnumerator When_connecting_with_credentials_while_already_connected_with_token_provider_expect_invalid_operation_and_token_provider_kept()
+            => When_connecting_with_credentials_while_already_connected_with_token_provider_expect_invalid_operation_and_token_provider_kept_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
         private async Task When_connecting_with_token_provider_expect_provider_token_used_and_connected_raised_Async()
         {
             var tokenProvider = new FakeTokenProvider();
@@ -212,6 +217,31 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(tokenProvider.CallCount, Is.EqualTo(1),
                 "A token provider from an earlier connect must not be used after connecting with credentials.");
+        }
+
+        private async Task When_connecting_with_credentials_while_already_connected_with_token_provider_expect_invalid_operation_and_token_provider_kept_Async()
+        {
+            var tokenProvider = new FakeTokenProvider();
+            await _harness.ConnectWithTokenProviderAndJoinAsync(tokenProvider);
+
+            try
+            {
+                await _harness.Client.ConnectUserAsync(new AuthCredentials("test-api-key", "user-1", "static-token"));
+                Assert.Fail("Connecting with credentials while already connected must fail.");
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            _harness.Coordinator.FailNextRequestWithExpiredToken();
+            var refreshedCall = await _harness.Client.GetCallAsync(StreamCallType.Default, "call-1");
+
+            Assert.That(refreshedCall, Is.Not.Null,
+                "A rejected ConnectUserAsync on a connected client must keep the active token provider for subsequent refreshes.");
+            Assert.That(tokenProvider.CallCount, Is.EqualTo(2),
+                "The live session's token provider must still be called when the token expires.");
+            Assert.That(_harness.Coordinator.LastAuthToken, Is.EqualTo("token-2"),
+                "The retried request must use the refreshed token from the original provider.");
         }
 
         private bool _savedIgnoreFailingMessages;

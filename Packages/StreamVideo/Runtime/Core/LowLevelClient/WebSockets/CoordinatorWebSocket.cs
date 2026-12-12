@@ -104,13 +104,14 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             var timeoutCts = new CancellationTokenSource();
             _connectTimeoutCts = timeoutCts;
             _connectDeadline = TimeService.Time + ConnectTimeoutSeconds;
+            _refreshedTokenInAttempt = false;
 
             try
             {
                 using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token))
                 using (connectCts.Token.Register(() => connectUserTaskSource.TrySetCanceled()))
                 {
-                    await RefreshRejectedTokenAsync(connectUserTaskSource.Task, connectCts.Token);
+                    _refreshedTokenInAttempt = await RefreshRejectedTokenAsync(connectUserTaskSource.Task, connectCts.Token);
 
                     var uri = UriFactory.CreateCoordinatorConnectionUri();
 
@@ -203,6 +204,12 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             }
         }
 
+        protected override void StopReconnectScheduler()
+        {
+            _rejectedToken = null;
+            base.StopReconnectScheduler();
+        }
+
         private readonly StringBuilder _errorSb = new StringBuilder();
         private readonly IAuthTokenRefresher _tokenRefresher;
         private TaskCompletionSource<bool> _connectUserTaskSource;
@@ -210,6 +217,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         private float _connectDeadline;
         private string _sentToken;
         private string _rejectedToken;
+        private bool _refreshedTokenInAttempt;
 
         private bool CanRefreshToken => _tokenRefresher != null && _tokenRefresher.CanRefreshToken;
 
@@ -217,12 +225,12 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         /// Replaces the token the server rejected as expired before the next connect sends it again.
         /// A provider failure fails this attempt, and the reconnect scheduler retries it with backoff.
         /// </summary>
-        private async Task RefreshRejectedTokenAsync(Task connectUserTask, CancellationToken cancellationToken)
+        private async Task<bool> RefreshRejectedTokenAsync(Task connectUserTask, CancellationToken cancellationToken)
         {
             var rejectedToken = _rejectedToken;
             if (rejectedToken == null || !CanRefreshToken)
             {
-                return;
+                return false;
             }
 
             var refreshTask = _tokenRefresher.RefreshTokenAsync(rejectedToken, cancellationToken);
@@ -240,6 +248,15 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             {
                 _rejectedToken = null;
             }
+
+            if (AuthProvider.UserToken == rejectedToken)
+            {
+                StopReconnectScheduler();
+                throw new InvalidOperationException(
+                    $"{LogsPrefix} Token provider returned the already-rejected token.");
+            }
+
+            return true;
         }
 
         private void TryTimeOutPendingConnect()
@@ -305,7 +322,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
                 {
                     _connectUserTaskSource = null;
                     _connectTimeoutCts = null;
-                    if (isRefreshableTokenError)
+                    if (isRefreshableTokenError && !_refreshedTokenInAttempt)
                     {
                         // Keep the reconnect scheduler running. The next attempt refreshes the token first.
                         _rejectedToken = _sentToken;

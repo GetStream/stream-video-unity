@@ -245,6 +245,16 @@ namespace StreamVideo.Tests.Editor
             => When_expired_token_error_arrives_after_connected_without_token_provider_expect_connection_kept_Async()
                 .RunAsIEnumerator();
 
+        [UnityTest]
+        public IEnumerator When_token_provider_returns_same_rejected_token_during_reconnect_expect_reconnect_stopped()
+            => When_token_provider_returns_same_rejected_token_during_reconnect_expect_reconnect_stopped_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_refreshed_token_is_rejected_with_expired_token_during_reconnect_expect_reconnect_stopped()
+            => When_refreshed_token_is_rejected_with_expired_token_during_reconnect_expect_reconnect_stopped_Async()
+                .RunAsIEnumerator();
+
         private async Task When_connection_ok_never_arrives_expect_timeout_and_no_background_reconnect_Async()
         {
             using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
@@ -642,6 +652,81 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Connected),
                 "Without a token provider an expired token error after connect must keep the connection.");
+        }
+
+        private async Task When_token_provider_returns_same_rejected_token_during_reconnect_expect_reconnect_stopped_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            var tokenProvider = new FakeTokenProvider(_ => Task.FromResult("token-1"));
+            await harness.ConnectUserAsync("conn-1", tokenProvider);
+
+            harness.AutoRespondWithConnectionOk = false;
+            harness.SimulateUnexpectedCoordinatorDrop();
+            harness.Client.Update();
+
+            _currentTime += 1.0f;
+            harness.Client.Update();
+            harness.EnqueueConnectionError(ExpiredTokenError);
+            harness.Client.Update();
+            await Task.Yield();
+
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.WaitToReconnect),
+                "The first expired token error must schedule a reconnect to refresh the token.");
+
+            _currentTime += 6.0f;
+            harness.Client.Update();
+            await Task.Yield();
+
+            Assert.That(tokenProvider.CallCount, Is.EqualTo(2),
+                "The reconnect attempt must query the token provider once.");
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                "Returning the same rejected token must stop the reconnect scheduler and leave the client Disconnected.");
+            Assert.That(harness.SentAuthTokens.Count, Is.EqualTo(2),
+                "The already-rejected token must not be sent again after the refresh returns it unchanged.");
+
+            _currentTime += 10.0f;
+            harness.Client.Update();
+            await Task.Yield();
+
+            Assert.That(tokenProvider.CallCount, Is.EqualTo(2),
+                "No further provider calls may be made after the reconnect scheduler stops.");
+        }
+
+        private async Task When_refreshed_token_is_rejected_with_expired_token_during_reconnect_expect_reconnect_stopped_Async()
+        {
+            using var harness = new CoordinatorClientHarness(_timeService, _networkMonitor, () => _currentTime);
+            var tokenProvider = new FakeTokenProvider();
+            await harness.ConnectUserAsync("conn-1", tokenProvider);
+
+            harness.AutoRespondWithConnectionOk = false;
+            harness.SimulateUnexpectedCoordinatorDrop();
+            harness.Client.Update();
+
+            _currentTime += 1.0f;
+            harness.Client.Update();
+            harness.EnqueueConnectionError(ExpiredTokenError);
+            harness.Client.Update();
+            await Task.Yield();
+
+            _currentTime += 6.0f;
+            harness.Client.Update();
+            harness.EnqueueConnectionError(ExpiredTokenError);
+            harness.Client.Update();
+            await Task.Yield();
+
+            Assert.That(tokenProvider.CallCount, Is.EqualTo(2),
+                "The reconnect attempt must refresh the token once before sending it.");
+            Assert.That(harness.SentAuthTokens.Last(), Is.EqualTo("token-2"),
+                "The reconnect attempt must send the refreshed token.");
+            Assert.That(harness.Client.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                "When the freshly refreshed token is also rejected with code 40, the reconnect scheduler must stop.");
+
+            _currentTime += 10.0f;
+            harness.Client.Update();
+            await Task.Yield();
+
+            Assert.That(tokenProvider.CallCount, Is.EqualTo(2),
+                "No further provider calls may be made after a refreshed token is rejected.");
         }
 
         private async Task When_reconnect_attempt_fails_in_websocket_connect_expect_stays_in_wait_to_reconnect_and_recovers_Async()

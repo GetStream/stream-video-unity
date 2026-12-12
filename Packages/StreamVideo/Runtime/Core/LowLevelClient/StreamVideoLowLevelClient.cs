@@ -187,8 +187,9 @@ namespace StreamVideo.Core.LowLevelClient
         public async Task ConnectUserAsync(string apiKey, string userId, string userToken,
             CancellationToken cancellationToken = default)
         {
-            _tokenProvider = null;
+            EnsureValidToConnect();
             SetConnectionCredentials(new AuthCredentials(apiKey, userId, userToken));
+            _tokenProvider = null;
             await ConnectCoordinatorAsync(cancellationToken);
         }
 
@@ -196,9 +197,14 @@ namespace StreamVideo.Core.LowLevelClient
         public async Task ConnectUserAsync(string apiKey, string userId, ITokenProvider tokenProvider,
             CancellationToken cancellationToken = default)
         {
-            _tokenProvider = tokenProvider ?? throw new ArgumentNullException(nameof(tokenProvider));
+            if (tokenProvider == null)
+            {
+                throw new ArgumentNullException(nameof(tokenProvider));
+            }
 
+            EnsureValidToConnect();
             SetPartialConnectionCredentials(apiKey, userId);
+            _tokenProvider = tokenProvider;
 
             await RefreshAuthTokenFromProviderAsync(tokenProvider, cancellationToken);
             await ConnectCoordinatorAsync(cancellationToken);
@@ -449,12 +455,7 @@ namespace StreamVideo.Core.LowLevelClient
 
         private async Task ConnectCoordinatorAsync(CancellationToken cancellationToken)
         {
-            if (!ConnectionState.IsValidToConnect())
-            {
-                throw new InvalidOperationException(
-                    "Attempted to connect, but client is in a state invalid to connect. Current state: " +
-                    ConnectionState);
-            }
+            EnsureValidToConnect();
 
 #if STREAM_DEBUG_ENABLED
             var connectUri = _requestUriFactory.CreateCoordinatorConnectionUri();
@@ -464,6 +465,16 @@ namespace StreamVideo.Core.LowLevelClient
             await _coordinatorWS.ConnectAsync(default, cancellationToken);
             await UpdateLocationHintAsync(cancellationToken);
             Connected?.Invoke();
+        }
+
+        private void EnsureValidToConnect()
+        {
+            if (!ConnectionState.IsValidToConnect())
+            {
+                throw new InvalidOperationException(
+                    "Attempted to connect, but client is in a state invalid to connect. Current state: " +
+                    ConnectionState);
+            }
         }
 
         private async Task UpdateLocationHintAsync(CancellationToken cancellationToken)

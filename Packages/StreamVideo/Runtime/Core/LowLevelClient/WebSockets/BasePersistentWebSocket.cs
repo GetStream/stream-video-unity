@@ -126,7 +126,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         {
             // Keep auto-reconnect disabled until this caller-initiated connect reaches Connected,
             // so a handshake failure does not schedule a background reconnect behind the caller's back.
-            _reconnectScheduler.Stop();
+            StopReconnectScheduler();
             return ConnectInternalAsync(request, cancellationToken);
         }
 
@@ -320,7 +320,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         {
         }
 
-        protected void StopReconnectScheduler() => _reconnectScheduler.Stop();
+        protected virtual void StopReconnectScheduler() => _reconnectScheduler.Stop();
 
         private readonly object _websocketConnectionFailedFlagLock = new object();
         private readonly IReconnectScheduler _reconnectScheduler;

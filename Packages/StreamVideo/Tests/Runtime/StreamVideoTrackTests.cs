@@ -224,8 +224,8 @@ namespace StreamVideo.Tests.Runtime
 
         private static string DescribeMediaTrack(StreamVideoTrack streamTrack)
         {
-            var mediaTrack = typeof(StreamVideoTrack).BaseType
-                ?.GetProperty("Track", BindingFlags.Instance | BindingFlags.NonPublic)
+            var mediaTrack = typeof(StreamVideoTrack)
+                .GetField("_track", BindingFlags.Instance | BindingFlags.NonPublic)
                 ?.GetValue(streamTrack);
             if (mediaTrack == null)
             {

@@ -470,6 +470,13 @@ namespace StreamVideo.Core.LowLevelClient
                 // 2. Set local description
                 await PeerConnection.SetLocalDescriptionAsync(ref offer, GetCurrentCancellationTokenOrDefault());
 
+                if (IsDetached || SfuClient.SessionVersion != sessionVersionAtStart)
+                {
+                    Logs.InfoIfDebug(
+                        $"[{PeerType}][Negotiate] Aborted before SetPublisher - detached ({IsDetached}) or session version changed from {sessionVersionAtStart} to {SfuClient.SessionVersion}");
+                    return;
+                }
+
                 var tracks = GetAnnouncedTracks(offer.sdp);
                 var request = new SetPublisherRequest
                 {
@@ -492,10 +499,10 @@ namespace StreamVideo.Core.LowLevelClient
                     GetCurrentCancellationTokenOrDefault(), response => response.Error);
 
                 // Check if session changed during the RPC call - if so, result is stale
-                if (SfuClient.SessionVersion != sessionVersionAtStart)
+                if (IsDetached || SfuClient.SessionVersion != sessionVersionAtStart)
                 {
                     Logs.InfoIfDebug(
-                        $"[{PeerType}][Negotiate] Negotiate result is stale - session version changed from {sessionVersionAtStart} to {SfuClient.SessionVersion}");
+                        $"[{PeerType}][Negotiate] Negotiate result is stale - detached ({IsDetached}) or session version changed from {sessionVersionAtStart} to {SfuClient.SessionVersion}");
                     return;
                 }
 

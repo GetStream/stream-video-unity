@@ -1100,7 +1100,9 @@ namespace StreamVideo.Tests.Editor
             return Task.CompletedTask;
         }
 
-        public override IEnumerable<TrackInfo> GetAnnouncedTracksForReconnect() => AnnouncedTracks;
+        // A new PublisherPeerConnection has no transceivers or local SDP until InitPublisherTracksAsync runs
+        public override IEnumerable<TrackInfo> GetAnnouncedTracksForReconnect()
+            => InitTracksCount > 0 ? AnnouncedTracks : Enumerable.Empty<TrackInfo>();
 
         public override Task RestartIce()
         {

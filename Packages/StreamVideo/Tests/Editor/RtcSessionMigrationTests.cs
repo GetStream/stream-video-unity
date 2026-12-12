@@ -109,6 +109,9 @@ namespace StreamVideo.Tests.Editor
                 "The new SFU join must send FromSfuId = sfu-a.");
             Assert.That(joinRequest.ReconnectDetails.PreviousSessionId, Is.Empty,
                 "Migration keeps the session id, so PreviousSessionId must be empty.");
+            Assert.That(joinRequest.ReconnectDetails.AnnouncedTracks.Select(t => t.TrackId),
+                Is.EqualTo(new[] { "audio-1", "video-1" }),
+                "Migration must announce the tracks published on the old publisher.");
 
             Assert.That(_harness.Sfu.CurrentSocket, Is.Not.SameAs(oldSocket),
                 "Migration must open a new SFU socket.");
@@ -231,9 +234,13 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
                 "A failed migration join must recover to Joined through REJOIN.");
-            Assert.That(_harness.Sfu.JoinRequests.Last().ReconnectDetails.Strategy,
+            var lastJoin = _harness.Sfu.JoinRequests.Last();
+            Assert.That(lastJoin.ReconnectDetails.Strategy,
                 Is.EqualTo(WebsocketReconnectStrategy.Rejoin),
                 "The fallback must use Strategy = Rejoin.");
+            Assert.That(lastJoin.ReconnectDetails.AnnouncedTracks.Select(t => t.TrackId),
+                Is.EqualTo(new[] { "audio-1", "video-1" }),
+                "The fallback REJOIN must still announce the tracks published before the failed migration.");
             Assert.That(oldPublisher.IsDisposed && oldSubscriber.IsDisposed, Is.True,
                 "The old peer connections must be released after a failed migration.");
             Assert.That(oldSocket.WasCleanlyDisconnected, Is.True,
@@ -283,12 +290,21 @@ namespace StreamVideo.Tests.Editor
             _harness.Sfu.SendGoAway();
             await _harness.SettleAsync();
             var sfuJoins = _harness.Sfu.JoinRequests.Count;
+            _harness.StateTransitions.Clear();
+
+            // Complete the migration on the socket right before StopAsync so the async continuation
+            // of WaitForMigrationCompleteAsync resumes while the call is Leaving.
+            _harness.Sfu.SendParticipantMigrationComplete();
+            _harness.Session.Update();
 
             await _harness.Session.StopAsync("User left during migration");
             await _harness.AdvanceSecondsAsync(RtcSession.MigrationCompleteTimeout.TotalSeconds + 3);
 
             Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Left),
                 "Leaving during migration must end in Left.");
+            Assert.That(_harness.StateTransitions.Select(t => t.current),
+                Is.EqualTo(new[] { CallingState.Leaving, CallingState.Left }),
+                "Leaving during migration must not overwrite Leaving with Migrating or Joined.");
             Assert.That(_harness.Sfu.JoinRequests.Count, Is.EqualTo(sfuJoins),
                 "Leaving during migration must not start another recovery.");
             Assert.That(oldPublisher.IsDisposed, Is.True,

@@ -699,6 +699,11 @@ namespace StreamVideo.Core.LowLevelClient
 
             try
             {
+                if (isRejoin || isMigration || isFast)
+                {
+                    CaptureAnnouncedTracksForReconnect();
+                }
+
                 if (isMigration)
                 {
                     joinCallData = WithMigrationSource(joinCallData, CurrentSfuEdgeName);
@@ -810,7 +815,8 @@ namespace StreamVideo.Core.LowLevelClient
                     {
                         _logs.WarningIfDebug($"{nameof(DoJoin)} - Create new Publisher and Subscriber");
                         
-                        // REJOIN/MIGRATE: Create new Publisher/Subscriber
+                        // REJOIN/MIGRATE: Create new Publisher and Subscriber after capturing old announced tracks
+                        CaptureAnnouncedTracksForReconnect();
                         CreatePublisher(call.Credentials.IceServers);
                         CreateSubscriber(call.Credentials.IceServers);
                     }
@@ -837,8 +843,8 @@ namespace StreamVideo.Core.LowLevelClient
                         Reason = _reconnectReason ?? string.Empty,
                     };
 
-                    var announcedTracks = Publisher.GetAnnouncedTracksForReconnect();
-                    if (announcedTracks?.Any() ?? false)
+                    var announcedTracks = GetAnnouncedTracksForReconnect();
+                    if (announcedTracks.Count > 0)
                     {
 #if STREAM_DEBUG_ENABLED
                         _logs.WarningIfDebug("DoJoin - announcedTracks " + string.Join(", ", announcedTracks.Select(t => t.TrackType.ToString())));
@@ -919,6 +925,13 @@ namespace StreamVideo.Core.LowLevelClient
                     throw new Exception("SFU WebSocket disconnected before the join completed");
                 }
 
+                if (_stopRequestedDuringJoin ||
+                    CallState == CallingState.Leaving ||
+                    CallState == CallingState.Left)
+                {
+                    throw new OperationCanceledException(joinCallToken);
+                }
+
                 if (!isMigration)
                 {
                     // in MIGRATION, `JOINED` state is set in `this.reconnectMigrate()`
@@ -954,6 +967,7 @@ namespace StreamVideo.Core.LowLevelClient
                 if (!isMigration)
                 {
                     StoreJoinCallData(_joinCallData.WithoutMigration());
+                    _reconnectAnnouncedTracks.Clear();
                 }
 
                 _reconnectStrategy = WebsocketReconnectStrategy.Unspecified;
@@ -1145,6 +1159,11 @@ namespace StreamVideo.Core.LowLevelClient
                     Publisher.PublisherAudioTrack.StopLocalAudioCapture();
                 }
 
+                if (_migratingFromPublisher?.PublisherAudioTrack != null)
+                {
+                    _migratingFromPublisher.PublisherAudioTrack.StopLocalAudioCapture();
+                }
+
                 Libs.iOSAudioManagers.IOSAudioManager.DeconfigureAudioSession();
 #endif
 #endif
@@ -1185,6 +1204,8 @@ namespace StreamVideo.Core.LowLevelClient
                 {
                     _activeCallCts.Cancel();
                 }
+
+                _migrationCompleteTcs?.TrySetCanceled();
 
                 if (ActiveCall != null)
                 {
@@ -1568,6 +1589,7 @@ namespace StreamVideo.Core.LowLevelClient
             _reconnectStrategy = WebsocketReconnectStrategy.Unspecified;
             _reconnectReason = string.Empty;
             _reconnectAttempts = 0;
+            _reconnectAnnouncedTracks.Clear();
         }
 
         internal static TimeSpan GetReconnectRetryInterval(int failedAttempts, double randomSample)
@@ -1661,6 +1683,7 @@ namespace StreamVideo.Core.LowLevelClient
         private int _reconnectAttempts;
         private readonly Queue<DateTime> _rejoinAttemptTimes = new Queue<DateTime>();
         private readonly System.Random _reconnectRetryRandom = new System.Random();
+        private readonly List<TrackInfo> _reconnectAnnouncedTracks = new List<TrackInfo>();
         private JoinCallData _joinCallData;
 
         private ISfuWebSocket _migratingFromSfuWebSocket;
@@ -1715,6 +1738,7 @@ namespace StreamVideo.Core.LowLevelClient
 
             _pendingIceTrickleRequests.Clear();
             _pendingTracks.Clear();
+            _reconnectAnnouncedTracks.Clear();
             _videoResolutionByParticipantSessionId.Clear();
             _incomingVideoRequestedByParticipantSessionId.Clear();
             _incomingAudioRequestedByParticipantSessionId.Clear();
@@ -2444,6 +2468,11 @@ namespace StreamVideo.Core.LowLevelClient
             {
                 await DoJoin(_joinCallData, GetCurrentCancellationTokenOrDefault());
 
+                if (_stopRequestedDuringJoin || CallState == CallingState.Leaving || CallState == CallingState.Left)
+                {
+                    return;
+                }
+
                 // DoJoin clears the strategy. A failed wait must still be treated as a failed migration.
                 _reconnectStrategy = WebsocketReconnectStrategy.Migrate;
                 CallState = CallingState.Migrating;
@@ -2451,8 +2480,14 @@ namespace StreamVideo.Core.LowLevelClient
 
                 await WaitForMigrationCompleteAsync(migrationComplete);
 
+                if (_stopRequestedDuringJoin || CallState == CallingState.Leaving || CallState == CallingState.Left)
+                {
+                    return;
+                }
+
                 completed = true;
                 StoreJoinCallData(_joinCallData.WithoutMigration());
+                _reconnectAnnouncedTracks.Clear();
                 CallState = CallingState.Joined;
             }
             finally
@@ -2473,6 +2508,7 @@ namespace StreamVideo.Core.LowLevelClient
         /// </summary>
         private Task BeginMigration()
         {
+            CaptureAnnouncedTracksForReconnect();
             EndMigration(completed: false);
 
             _migrationCompleteTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2495,6 +2531,27 @@ namespace StreamVideo.Core.LowLevelClient
             _migratingFromSubscriber?.Detach();
 
             return _migrationCompleteTcs.Task;
+        }
+
+        private void CaptureAnnouncedTracksForReconnect()
+        {
+            var tracks = (Publisher ?? _migratingFromPublisher)?.GetAnnouncedTracksForReconnect()?.ToList();
+            if (tracks != null && tracks.Count > 0)
+            {
+                _reconnectAnnouncedTracks.Clear();
+                _reconnectAnnouncedTracks.AddRange(tracks);
+            }
+        }
+
+        private IReadOnlyList<TrackInfo> GetAnnouncedTracksForReconnect()
+        {
+            if (_reconnectStrategy == WebsocketReconnectStrategy.Unspecified)
+            {
+                return Array.Empty<TrackInfo>();
+            }
+
+            CaptureAnnouncedTracksForReconnect();
+            return _reconnectAnnouncedTracks;
         }
 
         private async Task WaitForMigrationCompleteAsync(Task migrationComplete)

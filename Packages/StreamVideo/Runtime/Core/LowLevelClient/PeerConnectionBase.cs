@@ -292,7 +292,19 @@ namespace StreamVideo.Core.LowLevelClient
 
         protected bool IsIceRestarting { get; set; }
 
+        /// <summary>
+        /// Set on the peer connection an SFU migration moves away from. Its media keeps flowing until the
+        /// migration completes, but it must not signal, because <see cref="SfuClient"/> now targets the new SFU.
+        /// </summary>
+        internal bool IsDetached { get; private set; }
+
         public void ResetIceRestart() => IsIceRestarting = false;
+
+        internal virtual void Detach()
+        {
+            IsDetached = true;
+            _scheduledIceRestartTime = null;
+        }
 
         protected virtual void OnDisposing()
         {
@@ -403,6 +415,11 @@ namespace StreamVideo.Core.LowLevelClient
 
         private bool CanRestartIceOnStateChange()
         {
+            if (IsDetached)
+            {
+                return false;
+            }
+
             if (SfuClient.CallState == CallingState.Reconnecting || SfuClient.CallState == CallingState.Offline)
             {
                 return false;

@@ -28,6 +28,12 @@ namespace StreamVideo.Core.LowLevelClient
 
         public override async Task RestartIce()
         {
+            if (IsDetached)
+            {
+                Logs.InfoIfDebug($"[{PeerType}] Skipping ICE restart because the subscriber is detached");
+                return;
+            }
+
             if (SignalingState == RTCSignalingState.HaveRemoteOffer)
             {
                 Logs.InfoIfDebug("ICE restart is already in progress");

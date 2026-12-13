@@ -164,7 +164,7 @@ namespace StreamVideo.Tests.Editor
             Assert.That(_session.FastReconnectCallCount, Is.EqualTo(0),
                 "Migration failure should escalate directly to REJOIN, never to FAST.");
             Assert.That(_session.RejoinCallCount, Is.EqualTo(1),
-                "When Migrate reconnect fails (NotImplementedException), wasMigrating=true " +
+                "When Migrate reconnect fails, wasMigrating=true " +
                 "should cause immediate escalation to REJOIN.");
         }
 

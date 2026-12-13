@@ -372,9 +372,17 @@ namespace StreamVideo.Tests.Editor
 
             _harness.Sfu.SendError(ErrorCode.SfuFull, WebsocketReconnectStrategy.Migrate);
             await _harness.SettleAsync();
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Migrating),
+                "R-04: SFU Error with Migrate strategy must start a migration.");
+
+            // The new SFU never confirms the migration
+            await _harness.AdvanceSecondsAsync(RtcSession.MigrationCompleteTimeout.TotalSeconds + 1);
 
             Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
                 "R-04: SFU Error with Migrate strategy must recover to Joined via fallback Rejoin.");
+            Assert.That(_harness.Sfu.JoinRequests.Last().ReconnectDetails.Strategy,
+                Is.EqualTo(WebsocketReconnectStrategy.Rejoin),
+                "R-04: An unconfirmed migration must fall back to Rejoin.");
             Assert.That(_harness.Coordinator.JoinRequests.Last().MigratingFrom, Is.EqualTo("sfu-a"),
                 "R-04: Fallback Rejoin after Migrate must exclude the old SFU via migrating_from.");
             Assert.That(_harness.Coordinator.AssignedEdges.Last(), Is.EqualTo("sfu-b"),
@@ -402,9 +410,14 @@ namespace StreamVideo.Tests.Editor
 
             _harness.Sfu.SendGoAway(GoAwayReason.ShuttingDown);
             await _harness.SettleAsync();
+            _harness.Sfu.SendParticipantMigrationComplete();
+            await _harness.SettleAsync();
 
             Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
-                "R-06: GoAway must recover the call to Joined.");
+                "R-06: GoAway must migrate the call and return to Joined.");
+            Assert.That(_harness.Sfu.JoinRequests.Last().ReconnectDetails.Strategy,
+                Is.EqualTo(WebsocketReconnectStrategy.Migrate),
+                "R-06: GoAway must recover with Strategy = Migrate.");
             Assert.That(_harness.Coordinator.JoinRequests.Last().MigratingFrom, Is.EqualTo("sfu-a"),
                 "R-06: GoAway recovery must send migrating_from = sfu-a so the client does not land back on the draining SFU.");
             Assert.That(_harness.Session.SfuHost, Does.Contain("sfu-b"),

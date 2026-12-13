@@ -215,8 +215,7 @@ namespace StreamVideo.Core.DeviceManagers
         {
             _microphone = microphone ?? throw new ArgumentNullException(nameof(microphone));
             _getTime = getTime ?? (() => Time.realtimeSinceStartup);
-            _hasActiveAudioTrack = hasActiveAudioTrack
-                                   ?? (() => RtcSession.Publisher != null && RtcSession.Publisher.PublisherAudioTrack != null);
+            _hasActiveAudioTrack = hasActiveAudioTrack ?? (() => RtcSession.HasPublisherAudioTrack);
 
             RtcSession.PublisherAudioTrackIsEnabledChanged += OnPublisherAudioTrackIsEnabledChanged;
             RtcSession.PublisherAudioTrackChanged += OnPublisherAudioTrackChanged;

@@ -138,6 +138,13 @@ namespace StreamVideo.Core.LowLevelClient
             => _publisherVideoTrackIsEnabled && !_publisherVideoSuspended;
 
         /// <summary>
+        /// Also true for the publisher an SFU migration moves away from, which keeps sending audio until the
+        /// migration completes. The new publisher only creates its track after joining the new SFU.
+        /// </summary>
+        internal bool HasPublisherAudioTrack
+            => Publisher?.PublisherAudioTrack != null || _migratingFromPublisher?.PublisherAudioTrack != null;
+
+        /// <summary>
         /// Temporarily stops publishing audio without changing <see cref="PublisherAudioTrackIsEnabled"/>.
         /// </summary>
         internal void SetPublisherAudioSuspended(bool suspended)
@@ -357,6 +364,7 @@ namespace StreamVideo.Core.LowLevelClient
             BackgroundFilterController?.Dispose();
             LocalPreview.Dispose();
 
+            EndMigration(completed: false);
             DisposeSfuWebSocket();
 
             DisposeSubscriber();
@@ -373,7 +381,9 @@ namespace StreamVideo.Core.LowLevelClient
             UpdateBackgroundFilterApplicationFocus();
             _networkMonitor.Update();
             _sfuWebSocket?.Update();
+            _migratingFromSfuWebSocket?.Update();
             Publisher?.Update();
+            _migratingFromPublisher?.UpdateDetached();
             Subscriber?.Update();
             UpdateLocalPreview();
             _statsSender.Update();
@@ -696,6 +706,11 @@ namespace StreamVideo.Core.LowLevelClient
 
             try
             {
+                if (isRejoin || isMigration || isFast)
+                {
+                    CaptureAnnouncedTracksForReconnect();
+                }
+
                 if (isMigration)
                 {
                     joinCallData = WithMigrationSource(joinCallData, CurrentSfuEdgeName);
@@ -807,7 +822,8 @@ namespace StreamVideo.Core.LowLevelClient
                     {
                         _logs.WarningIfDebug($"{nameof(DoJoin)} - Create new Publisher and Subscriber");
                         
-                        // REJOIN/MIGRATE: Create new Publisher/Subscriber
+                        // REJOIN/MIGRATE: Create new Publisher and Subscriber after capturing old announced tracks
+                        CaptureAnnouncedTracksForReconnect();
                         CreatePublisher(call.Credentials.IceServers);
                         CreateSubscriber(call.Credentials.IceServers);
                     }
@@ -834,8 +850,8 @@ namespace StreamVideo.Core.LowLevelClient
                         Reason = _reconnectReason ?? string.Empty,
                     };
 
-                    var announcedTracks = Publisher.GetAnnouncedTracksForReconnect();
-                    if (announcedTracks?.Any() ?? false)
+                    var announcedTracks = GetAnnouncedTracksForReconnect();
+                    if (announcedTracks.Count > 0)
                     {
 #if STREAM_DEBUG_ENABLED
                         _logs.WarningIfDebug("DoJoin - announcedTracks " + string.Join(", ", announcedTracks.Select(t => t.TrackType.ToString())));
@@ -916,6 +932,13 @@ namespace StreamVideo.Core.LowLevelClient
                     throw new Exception("SFU WebSocket disconnected before the join completed");
                 }
 
+                if (_stopRequestedDuringJoin ||
+                    CallState == CallingState.Leaving ||
+                    CallState == CallingState.Left)
+                {
+                    throw new OperationCanceledException(joinCallToken);
+                }
+
                 if (!isMigration)
                 {
                     // in MIGRATION, `JOINED` state is set in `this.reconnectMigrate()`
@@ -944,6 +967,14 @@ namespace StreamVideo.Core.LowLevelClient
                     _logs.WarningIfDebug($"{nameof(DoJoin)} - Close previous SFU WS - " + closeReason);
                     ClosePreviousSfuWebSocketAsync(previousSfuWebSocket, closeReason, sendLeaveCallRequest: !isFast)
                         .LogIfFailed();
+                }
+
+                // An excluded SFU applies to this join only, or every later recovery would keep avoiding it.
+                // MIGRATE keeps it until the migration completes, so a fallback REJOIN still avoids the old SFU.
+                if (!isMigration)
+                {
+                    StoreJoinCallData(_joinCallData.WithoutMigration());
+                    _reconnectAnnouncedTracks.Clear();
                 }
 
                 _reconnectStrategy = WebsocketReconnectStrategy.Unspecified;
@@ -1135,6 +1166,11 @@ namespace StreamVideo.Core.LowLevelClient
                     Publisher.PublisherAudioTrack.StopLocalAudioCapture();
                 }
 
+                if (_migratingFromPublisher?.PublisherAudioTrack != null)
+                {
+                    _migratingFromPublisher.PublisherAudioTrack.StopLocalAudioCapture();
+                }
+
                 Libs.iOSAudioManagers.IOSAudioManager.DeconfigureAudioSession();
 #endif
 #endif
@@ -1175,6 +1211,8 @@ namespace StreamVideo.Core.LowLevelClient
                 {
                     _activeCallCts.Cancel();
                 }
+
+                _migrationCompleteTcs?.TrySetCanceled();
 
                 if (ActiveCall != null)
                 {
@@ -1226,6 +1264,7 @@ namespace StreamVideo.Core.LowLevelClient
             {
                 // Before Left: a CallStateChanged subscriber may start a new join synchronously
                 _rejoinAttemptTimes.Clear();
+                _reconnectAnnouncedTracks.Clear();
                 ResetReconnectState();
 
                 // Set Left before clearing ActiveCall so that CallStateChanged subscribers
@@ -1575,6 +1614,7 @@ namespace StreamVideo.Core.LowLevelClient
         internal const int MaxRejoinAttemptsPerWindow = 10;
         internal const int MaxReconnectRetryIntervalMs = 5000;
         internal static readonly TimeSpan RejoinAttemptWindow = TimeSpan.FromSeconds(120);
+        internal static readonly TimeSpan MigrationCompleteTimeout = TimeSpan.FromSeconds(7);
         private const int FinalStatsOnLeaveTimeoutMs = 800;
 
         private readonly ISfuWebSocketFactory _sfuWebSocketFactory;
@@ -1650,7 +1690,15 @@ namespace StreamVideo.Core.LowLevelClient
         private int _reconnectAttempts;
         private readonly Queue<DateTime> _rejoinAttemptTimes = new Queue<DateTime>();
         private readonly System.Random _reconnectRetryRandom = new System.Random();
+        // Kept until a join succeeds or the call ends, not per Reconnect call. A reconnect stopped by going offline
+        // may have replaced the publisher with one that has no tracks yet, and the next one must still announce them.
+        private readonly List<TrackInfo> _reconnectAnnouncedTracks = new List<TrackInfo>();
         private JoinCallData _joinCallData;
+
+        private ISfuWebSocket _migratingFromSfuWebSocket;
+        private PublisherPeerConnection _migratingFromPublisher;
+        private SubscriberPeerConnection _migratingFromSubscriber;
+        private TaskCompletionSource<bool> _migrationCompleteTcs;
 
         private Credentials _lastJoinCallCredentials;
         private string _lastJoinedSessionId;
@@ -1687,6 +1735,8 @@ namespace StreamVideo.Core.LowLevelClient
 
         private async Task ClearSessionAsync()
         {
+            EndMigration(completed: false);
+
             if (_sfuWebSocket != null)
             {
                 UnsubscribeFromSfuEvents(_sfuWebSocket);
@@ -1697,6 +1747,7 @@ namespace StreamVideo.Core.LowLevelClient
 
             _pendingIceTrickleRequests.Clear();
             _pendingTracks.Clear();
+            _reconnectAnnouncedTracks.Clear();
             _videoResolutionByParticipantSessionId.Clear();
             _incomingVideoRequestedByParticipantSessionId.Clear();
             _incomingAudioRequestedByParticipantSessionId.Clear();
@@ -1971,20 +2022,30 @@ namespace StreamVideo.Core.LowLevelClient
                     SessionId = SessionId.ToString(),
                 };
 
-                if (_callState == CallingState.Joined)
-                {
-                    var cancellationToken = GetCurrentCancellationTokenOrDefault();
-                    await RpcCallAsync(iceTrickle, GeneratedAPI.IceTrickle, nameof(GeneratedAPI.IceTrickle),
-                        cancellationToken, response => response.Error);
-                }
-                else
-                {
-                    _pendingIceTrickleRequests.Add(iceTrickle);
-                }
+                await SendIceTrickleAsync(iceTrickle);
             }
             catch (Exception e)
             {
                 _logs.Exception(e);
+            }
+        }
+
+        /// <summary>
+        /// Sent while Joined, or once the current SFU socket has received its join response, because candidates
+        /// also arrive while Joining or Migrating. Earlier ones are buffered for <see cref="OnSfuJoinResponse"/>.
+        /// The RPC goes over HTTP, so a Joined call still sends while its socket is down.
+        /// </summary>
+        internal async Task SendIceTrickleAsync(SfuICETrickle iceTrickle)
+        {
+            if (_callState == CallingState.Joined || (_sfuWebSocket != null && _sfuWebSocket.IsHealthy))
+            {
+                var cancellationToken = GetCurrentCancellationTokenOrDefault();
+                await RpcCallAsync(iceTrickle, GeneratedAPI.IceTrickle, nameof(GeneratedAPI.IceTrickle),
+                    cancellationToken, response => response.Error);
+            }
+            else
+            {
+                _pendingIceTrickleRequests.Add(iceTrickle);
             }
         }
 
@@ -2068,7 +2129,7 @@ namespace StreamVideo.Core.LowLevelClient
                 TryAssignAllPendingTracks();
             }
 
-            // Not sure if still needed but as a safe net we flush any pending ice candidates
+            // Candidates gathered before the join response were buffered by SendIceTrickleAsync
             var cancellationToken = GetCurrentCancellationTokenOrDefault();
             foreach (var iceTrickle in _pendingIceTrickleRequests)
             {
@@ -2411,10 +2472,154 @@ namespace StreamVideo.Core.LowLevelClient
             => DelayAsync(GetReconnectRetryInterval(failedAttempts, _reconnectRetryRandom.NextDouble()),
                 GetCurrentCancellationTokenOrDefault());
 
-        protected virtual Task ReconnectMigrate()
+        /// <summary>
+        /// Moves the session to a new SFU. The old SFU keeps media flowing until the new SFU sends
+        /// <see cref="ParticipantMigrationComplete"/>. Throwing hands over to <see cref="Reconnect"/>, which falls back to REJOIN.
+        /// </summary>
+        protected virtual async Task ReconnectMigrate()
         {
+            _reconnectStrategy = WebsocketReconnectStrategy.Migrate;
             CallState = CallingState.Migrating;
-            throw new NotImplementedException("Sfu migration is not yet implemented.");
+
+            var migrationComplete = BeginMigration();
+            var completed = false;
+            try
+            {
+                await DoJoin(_joinCallData, GetCurrentCancellationTokenOrDefault());
+
+                if (_stopRequestedDuringJoin || CallState == CallingState.Leaving || CallState == CallingState.Left)
+                {
+                    return;
+                }
+
+                // DoJoin clears the strategy. A failed wait must still be treated as a failed migration.
+                _reconnectStrategy = WebsocketReconnectStrategy.Migrate;
+                CallState = CallingState.Migrating;
+                RestoreSubscribedTracks();
+
+                await WaitForMigrationCompleteAsync(migrationComplete);
+
+                if (_stopRequestedDuringJoin || CallState == CallingState.Leaving || CallState == CallingState.Left)
+                {
+                    return;
+                }
+
+                completed = true;
+                StoreJoinCallData(_joinCallData.WithoutMigration());
+                _reconnectAnnouncedTracks.Clear();
+                CallState = CallingState.Joined;
+            }
+            finally
+            {
+                EndMigration(completed);
+
+                // Disposing the old publisher stops its native capture, which the device may share with the new track.
+                // A failed migration can leave this publisher in use, e.g. when going offline is followed by FAST.
+                if (Publisher != null && !_stopRequestedDuringJoin &&
+                    CallState != CallingState.Leaving && CallState != CallingState.Left)
+                {
+                    UpdateAudioRecording();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Takes the current SFU socket and peer connections aside. They stay up for the migration, but only the
+        /// completion event is read from the old socket, and the old peer connections no longer signal.
+        /// </summary>
+        private Task BeginMigration()
+        {
+            CaptureAnnouncedTracksForReconnect();
+            EndMigration(completed: false);
+
+            _migrationCompleteTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var previousSfuWebSocket = _sfuWebSocket;
+            if (previousSfuWebSocket != null)
+            {
+                UnsubscribeFromSfuEvents(previousSfuWebSocket);
+                previousSfuWebSocket.DebugMarkAsOld();
+                previousSfuWebSocket.ParticipantMigrationComplete += OnSfuWebSocketOnParticipantMigrationComplete;
+                _sfuWebSocket = null;
+            }
+
+            _migratingFromSfuWebSocket = previousSfuWebSocket;
+
+            _migratingFromPublisher = UnbindPublisher();
+            _migratingFromPublisher?.Detach();
+
+            _migratingFromSubscriber = UnbindSubscriber();
+            _migratingFromSubscriber?.Detach();
+
+            return _migrationCompleteTcs.Task;
+        }
+
+        private void CaptureAnnouncedTracksForReconnect()
+        {
+            var tracks = (Publisher ?? _migratingFromPublisher)?.GetAnnouncedTracksForReconnect()?.ToList();
+            if (tracks != null && tracks.Count > 0)
+            {
+                _reconnectAnnouncedTracks.Clear();
+                _reconnectAnnouncedTracks.AddRange(tracks);
+            }
+        }
+
+        private IReadOnlyList<TrackInfo> GetAnnouncedTracksForReconnect()
+        {
+            if (_reconnectStrategy == WebsocketReconnectStrategy.Unspecified)
+            {
+                return Array.Empty<TrackInfo>();
+            }
+
+            CaptureAnnouncedTracksForReconnect();
+            return _reconnectAnnouncedTracks;
+        }
+
+        private async Task WaitForMigrationCompleteAsync(Task migrationComplete)
+        {
+            using var delayCts = new CancellationTokenSource();
+            var timeoutTask = DelayAsync(MigrationCompleteTimeout, delayCts.Token);
+            var completedTask = await Task.WhenAny(migrationComplete, timeoutTask);
+            delayCts.Cancel();
+
+            if (completedTask != migrationComplete)
+            {
+                throw new TimeoutException(
+                    $"SFU migration did not complete within {MigrationCompleteTimeout.TotalSeconds:0.##}s.");
+            }
+
+            await migrationComplete;
+        }
+
+        /// <summary>
+        /// Releases what <see cref="BeginMigration"/> set aside. After a completed migration the old socket closes
+        /// without a leave request, because the session id now lives on the new SFU. Otherwise the old session leaves.
+        /// </summary>
+        private void EndMigration(bool completed)
+        {
+            _migrationCompleteTcs?.TrySetCanceled();
+            _migrationCompleteTcs = null;
+
+            if (_migratingFromPublisher != null)
+            {
+                _migratingFromPublisher.Dispose();
+                _migratingFromPublisher = null;
+            }
+
+            if (_migratingFromSubscriber != null)
+            {
+                _migratingFromSubscriber.Dispose();
+                _migratingFromSubscriber = null;
+            }
+
+            var previousSfuWebSocket = _migratingFromSfuWebSocket;
+            _migratingFromSfuWebSocket = null;
+            if (previousSfuWebSocket != null)
+            {
+                var reason = completed ? "Migrated to a new SFU" : "Migration did not complete";
+                ClosePreviousSfuWebSocketAsync(previousSfuWebSocket, reason, sendLeaveCallRequest: !completed)
+                    .LogIfFailed();
+            }
         }
 
         private void RestoreSubscribedTracks()
@@ -2511,6 +2716,12 @@ namespace StreamVideo.Core.LowLevelClient
 
         private void ApplyPublisherAudioOutputState()
         {
+            // The old SFU still receives this track until the migration completes
+            if (_migratingFromPublisher?.PublisherAudioTrack != null)
+            {
+                _migratingFromPublisher.PublisherAudioTrack.Enabled = IsPublisherAudioPublished;
+            }
+
             if (Publisher?.PublisherAudioTrack == null)
             {
                 _logs.WarningIfDebug("[Audio] ApplyPublisherAudioOutputState -> track not available yet");
@@ -2527,6 +2738,11 @@ namespace StreamVideo.Core.LowLevelClient
 
         private void ApplyPublisherVideoOutputState()
         {
+            if (_migratingFromPublisher?.PublisherVideoTrack != null)
+            {
+                _migratingFromPublisher.PublisherVideoTrack.Enabled = IsPublisherVideoPublished;
+            }
+
             if (Publisher?.PublisherVideoTrack == null)
             {
                 return;
@@ -2734,10 +2950,13 @@ namespace StreamVideo.Core.LowLevelClient
             }
         }
 
+        /// <summary>
+        /// Accepted from the old and the new SFU socket, and ignored when no migration is in progress.
+        /// </summary>
         private void OnSfuWebSocketOnParticipantMigrationComplete()
         {
             _sfuTracer?.Trace("participantMigrationComplete", null);
-            // StreamTODO: Implement OnSfuWebSocketOnParticipantMigrationComplete
+            _migrationCompleteTcs?.TrySetResult(true);
         }
 
         private void OnSfuWebSocketOnParticipantUpdated(ParticipantUpdated participantUpdated)
@@ -3114,16 +3333,21 @@ namespace StreamVideo.Core.LowLevelClient
             Subscriber.ReconnectionNeeded += OnReconnectionNeeded;
         }
 
-        private void DisposeSubscriber()
+        private void DisposeSubscriber() => UnbindSubscriber()?.Dispose();
+
+        private SubscriberPeerConnection UnbindSubscriber()
         {
-            if (Subscriber != null)
+            var subscriber = Subscriber;
+            if (subscriber == null)
             {
-                Subscriber.IceTrickled -= OnIceTrickled;
-                Subscriber.StreamAdded -= OnSubscriberStreamAdded;
-                Subscriber.ReconnectionNeeded -= OnReconnectionNeeded;
-                Subscriber.Dispose();
-                Subscriber = null;
+                return null;
             }
+
+            subscriber.IceTrickled -= OnIceTrickled;
+            subscriber.StreamAdded -= OnSubscriberStreamAdded;
+            subscriber.ReconnectionNeeded -= OnReconnectionNeeded;
+            Subscriber = null;
+            return subscriber;
         }
 
         /// <summary>
@@ -3133,14 +3357,11 @@ namespace StreamVideo.Core.LowLevelClient
         {
             //StreamTodo: Handle default settings -> speaker off, mic off, cam off. From call.Settings
 
-            //StreamTODO: solve this differently. We probably need to keep old WS client live when migrating
-            //But we don't want to create a leak
             if (Publisher != null)
             {
                 DisposePublisher();
             }
 
-            //StreamTODO: pass factory for WS creation. We may need two WS clients for migration so we can't rely on the same one
             var factory = PeerConnectionFactory ?? DefaultPeerConnectionFactory.Instance;
             Publisher = factory.CreatePublisher(_logs, iceServers, this, _config.Audio, _publisherVideoSettings,
                 sfuClient: this, _publisherTracer, _serializer, BackgroundFilterController);
@@ -3188,18 +3409,23 @@ namespace StreamVideo.Core.LowLevelClient
             // iOS can stay unfocused after resume, so losing focus must not pause the filter.
         }
 
-        private void DisposePublisher()
+        private void DisposePublisher() => UnbindPublisher()?.Dispose();
+
+        private PublisherPeerConnection UnbindPublisher()
         {
-            if (Publisher != null)
+            var publisher = Publisher;
+            if (publisher == null)
             {
-                Publisher.IceTrickled -= OnIceTrickled;
-                Publisher.PublisherAudioTrackChanged -= OnPublisherAudioTrackChanged;
-                Publisher.PublisherVideoTrackChanged -= OnPublisherVideoTrackChanged;
-                Publisher.ReconnectionNeeded -= OnReconnectionNeeded;
-                Publisher.Disconnected -= PublisherOnDisconnected;
-                Publisher.Dispose();
-                Publisher = null;
+                return null;
             }
+
+            publisher.IceTrickled -= OnIceTrickled;
+            publisher.PublisherAudioTrackChanged -= OnPublisherAudioTrackChanged;
+            publisher.PublisherVideoTrackChanged -= OnPublisherVideoTrackChanged;
+            publisher.ReconnectionNeeded -= OnReconnectionNeeded;
+            publisher.Disconnected -= PublisherOnDisconnected;
+            Publisher = null;
+            return publisher;
         }
 
         /// <summary>
@@ -3280,6 +3506,13 @@ namespace StreamVideo.Core.LowLevelClient
 
         private void OnPublisherAudioTrackChanged(AudioStreamTrack audioTrack)
         {
+            // Both publishers capture the same AudioSource. A sending filter clears the samples after reading them,
+            // and the old filter runs first, so it must pass them on or the new track only sends silence.
+            if (_migratingFromPublisher?.PublisherAudioTrack != null)
+            {
+                _migratingFromPublisher.PublisherAudioTrack.Loopback = audioTrack != null;
+            }
+
             if (audioTrack != null && _publisherAudioTrackIsEnabled)
             {
                 var published = IsPublisherAudioPublished;
@@ -3331,6 +3564,13 @@ namespace StreamVideo.Core.LowLevelClient
                     _logs.Info(
                         $"[RtcSession] OnSfuWebSocketDisconnected - ignored in state: " + CallState);
 #endif
+                    return;
+
+                // The new SFU socket dropped while waiting for the migration to complete. The reconnect
+                // in progress ignores new requests, so fail its wait to fall back to REJOIN now.
+                case CallingState.Migrating:
+                    _migrationCompleteTcs?.TrySetException(
+                        new Exception("SFU WebSocket disconnected before the migration completed"));
                     return;
             }
 

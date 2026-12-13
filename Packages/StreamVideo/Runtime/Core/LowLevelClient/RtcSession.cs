@@ -138,6 +138,13 @@ namespace StreamVideo.Core.LowLevelClient
             => _publisherVideoTrackIsEnabled && !_publisherVideoSuspended;
 
         /// <summary>
+        /// Also true for the publisher an SFU migration moves away from, which keeps sending audio until the
+        /// migration completes. The new publisher only creates its track after joining the new SFU.
+        /// </summary>
+        internal bool HasPublisherAudioTrack
+            => Publisher?.PublisherAudioTrack != null || _migratingFromPublisher?.PublisherAudioTrack != null;
+
+        /// <summary>
         /// Temporarily stops publishing audio without changing <see cref="PublisherAudioTrackIsEnabled"/>.
         /// </summary>
         internal void SetPublisherAudioSuspended(bool suspended)
@@ -2013,20 +2020,29 @@ namespace StreamVideo.Core.LowLevelClient
                     SessionId = SessionId.ToString(),
                 };
 
-                if (_callState == CallingState.Joined)
-                {
-                    var cancellationToken = GetCurrentCancellationTokenOrDefault();
-                    await RpcCallAsync(iceTrickle, GeneratedAPI.IceTrickle, nameof(GeneratedAPI.IceTrickle),
-                        cancellationToken, response => response.Error);
-                }
-                else
-                {
-                    _pendingIceTrickleRequests.Add(iceTrickle);
-                }
+                await SendIceTrickleAsync(iceTrickle);
             }
             catch (Exception e)
             {
                 _logs.Exception(e);
+            }
+        }
+
+        /// <summary>
+        /// Sent once the current SFU socket has received its join response, whatever the call state, because
+        /// candidates also arrive while Joining or Migrating. Earlier ones are buffered for <see cref="OnSfuJoinResponse"/>.
+        /// </summary>
+        internal async Task SendIceTrickleAsync(SfuICETrickle iceTrickle)
+        {
+            if (_sfuWebSocket != null && _sfuWebSocket.IsHealthy)
+            {
+                var cancellationToken = GetCurrentCancellationTokenOrDefault();
+                await RpcCallAsync(iceTrickle, GeneratedAPI.IceTrickle, nameof(GeneratedAPI.IceTrickle),
+                    cancellationToken, response => response.Error);
+            }
+            else
+            {
+                _pendingIceTrickleRequests.Add(iceTrickle);
             }
         }
 
@@ -2110,7 +2126,7 @@ namespace StreamVideo.Core.LowLevelClient
                 TryAssignAllPendingTracks();
             }
 
-            // Not sure if still needed but as a safe net we flush any pending ice candidates
+            // Candidates gathered before the join response were buffered by SendIceTrickleAsync
             var cancellationToken = GetCurrentCancellationTokenOrDefault();
             foreach (var iceTrickle in _pendingIceTrickleRequests)
             {
@@ -2495,9 +2511,10 @@ namespace StreamVideo.Core.LowLevelClient
                 EndMigration(completed);
             }
 
-            if (CallState == CallingState.Joined)
+            // Disposing the old publisher stops its native capture, which the device may share with the new track.
+            // A failed migration can leave this publisher in use, e.g. when going offline is followed by FAST.
+            if (Publisher != null && CallState != CallingState.Leaving && CallState != CallingState.Left)
             {
-                // Disposing the old publisher stops its native capture, which the device may share with the new track
                 UpdateAudioRecording();
             }
         }
@@ -3485,6 +3502,13 @@ namespace StreamVideo.Core.LowLevelClient
 
         private void OnPublisherAudioTrackChanged(AudioStreamTrack audioTrack)
         {
+            // Both publishers capture the same AudioSource. A sending filter clears the samples after reading them,
+            // and the old filter runs first, so it must pass them on or the new track only sends silence.
+            if (_migratingFromPublisher?.PublisherAudioTrack != null)
+            {
+                _migratingFromPublisher.PublisherAudioTrack.Loopback = audioTrack != null;
+            }
+
             if (audioTrack != null && _publisherAudioTrackIsEnabled)
             {
                 var published = IsPublisherAudioPublished;

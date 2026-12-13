@@ -9,6 +9,7 @@ using StreamVideo.Tests.Shared;
 using StreamVideo.v1.Sfu.Events;
 using StreamVideo.v1.Sfu.Models;
 using UnityEngine.TestTools;
+using SfuICETrickle = StreamVideo.v1.Sfu.Models.ICETrickle;
 using SfuParticipant = StreamVideo.v1.Sfu.Models.Participant;
 
 namespace StreamVideo.Tests.Editor
@@ -78,6 +79,11 @@ namespace StreamVideo.Tests.Editor
         [UnityTest]
         public IEnumerator When_recovered_after_failed_migration_expect_next_fast_reconnect_skips_coordinator()
             => When_recovered_after_failed_migration_expect_next_fast_reconnect_skips_coordinator_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_ice_candidates_gathered_during_migration_expect_sent_to_new_sfu()
+            => When_ice_candidates_gathered_during_migration_expect_sent_to_new_sfu_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         private async Task When_go_away_received_expect_migration_keeps_session_and_old_sfu_until_complete_Async()
@@ -369,6 +375,37 @@ namespace StreamVideo.Tests.Editor
             Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
                 "FAST must recover the call.");
         }
+
+        private async Task When_ice_candidates_gathered_during_migration_expect_sent_to_new_sfu_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var duringPublisherInit = IceTrickle("candidate:1 1 udp 1 10.0.0.1 5000 typ host");
+            var whileWaitingForCompletion = IceTrickle("candidate:2 1 udp 1 10.0.0.1 5001 typ host");
+            _harness.PeerConnections.PublisherInitTracksHook
+                = () => _harness.Session.SendIceTrickleAsync(duringPublisherInit);
+
+            _harness.Sfu.SendGoAway();
+            await _harness.SettleAsync();
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Migrating),
+                "Precondition: the migration is waiting for completion.");
+
+            await _harness.Session.SendIceTrickleAsync(whileWaitingForCompletion);
+            await _harness.SettleAsync();
+
+            var sentCandidates = _harness.Sfu.IceTrickleRequests.Select(r => r.IceCandidate).ToList();
+            Assert.That(sentCandidates, Does.Contain(duringPublisherInit.IceCandidate),
+                "A candidate gathered after the new SFU join response, while the new publisher starts, must be sent.");
+            Assert.That(sentCandidates, Does.Contain(whileWaitingForCompletion.IceCandidate),
+                "A candidate gathered while waiting for ParticipantMigrationComplete must be sent.");
+        }
+
+        private SfuICETrickle IceTrickle(string candidate)
+            => new SfuICETrickle
+            {
+                PeerType = PeerType.PublisherUnspecified,
+                IceCandidate = "{\"candidate\":\"" + candidate + "\",\"sdpMid\":\"0\",\"sdpMLineIndex\":0}",
+                SessionId = _harness.Session.SessionId.ToString()
+            };
 
         private static SfuParticipant RemoteParticipant()
             => new SfuParticipant

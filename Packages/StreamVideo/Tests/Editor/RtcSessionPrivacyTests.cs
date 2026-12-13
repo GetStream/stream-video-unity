@@ -43,6 +43,11 @@ namespace StreamVideo.Tests.Editor
             => When_coordinator_disables_rtc_stats_expect_tracers_disabled_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
+        [UnityTest]
+        public IEnumerator When_join_response_has_no_stats_options_expect_tracers_disabled()
+            => When_join_response_has_no_stats_options_expect_tracers_disabled_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
         private async Task When_joining_expect_sfu_join_request_sends_device_model_instead_of_device_name_Async()
         {
             await _harness.ConnectAndJoinAsync();
@@ -85,6 +90,19 @@ namespace StreamVideo.Tests.Editor
                 "With enable_rtc_stats off, no publisher SDP or ICE trace may be buffered for upload.");
             Assert.That(subscriberTracer.Take().Snapshot, Is.Empty,
                 "With enable_rtc_stats off, no subscriber SDP or ICE trace may be buffered for upload.");
+        }
+
+        private async Task When_join_response_has_no_stats_options_expect_tracers_disabled_Async()
+        {
+            _harness.Coordinator.SendStatsOptions = false;
+
+            await _harness.ConnectAndJoinAsync();
+
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined), "Precondition: the call must be joined.");
+            Assert.That(_harness.PeerConnections.CurrentPublisher.PeerTracer.IsEnabled, Is.False,
+                "Without stats_options, the publisher must not record traces.");
+            Assert.That(_harness.PeerConnections.CurrentSubscriber.PeerTracer.IsEnabled, Is.False,
+                "Without stats_options, the subscriber must not record traces.");
         }
 
         private RtcSessionRecoveryHarness _harness;

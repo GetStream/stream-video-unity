@@ -679,6 +679,7 @@ namespace StreamVideo.Tests.Editor
         public string FallbackEdgeName { get; set; } = "sfu-b";
         public Func<JoinCallRequestInternalDTO, int, string> EdgeSelector { get; set; }
         public bool EnableRtcStats { get; set; } = true;
+        public bool SendStatsOptions { get; set; } = true;
         public List<CallParticipantResponseInternalDTO> InitialCallParticipants { get; }
             = new List<CallParticipantResponseInternalDTO>();
 
@@ -941,11 +942,13 @@ namespace StreamVideo.Tests.Editor
                 },
                 Members = new List<MemberResponseInternalDTO>(),
                 OwnCapabilities = new List<OwnCapabilityInternalEnumDTO>(),
-                StatsOptions = new StatsOptionsInternalDTO
-                {
-                    EnableRtcStats = EnableRtcStats,
-                    ReportingIntervalMs = 10000
-                }
+                StatsOptions = SendStatsOptions
+                    ? new StatsOptionsInternalDTO
+                    {
+                        EnableRtcStats = EnableRtcStats,
+                        ReportingIntervalMs = 10000
+                    }
+                    : null
             };
         }
 

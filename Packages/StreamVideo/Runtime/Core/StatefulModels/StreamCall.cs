@@ -625,10 +625,7 @@ namespace StreamVideo.Core.StatefulModels
 
             Created = dto.Created;
             Credentials = cache.TryUpdateOrCreateFromDto(Credentials, dto.Credentials);
-            if (dto.StatsOptions != null)
-            {
-                IsRtcTracingEnabled = dto.StatsOptions.EnableRtcStats;
-            }
+            IsRtcTracingEnabled = dto.StatsOptions?.EnableRtcStats ?? false;
 
             _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache);
             Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership);
@@ -657,8 +654,9 @@ namespace StreamVideo.Core.StatefulModels
         /// <summary>
         /// Whether peer connection and SFU traces are sent with the WebRTC stats. Set by the coordinator's
         /// stats_options.enable_rtc_stats in the join call response, a server-side app setting.
+        /// Traces carry SDP, ICE candidates and IP addresses, so they stay off when the response doesn't enable them.
         /// </summary>
-        internal bool IsRtcTracingEnabled { get; private set; } = true;
+        internal bool IsRtcTracingEnabled { get; private set; }
 
         internal StreamCall(string uniqueId, ICacheRepository<StreamCall> repository,
             IStatefulModelContext context)

@@ -27,12 +27,12 @@ namespace StreamVideo.Core.Configs
         IStreamVideoConfig Video { get; }
 
         /// <summary>
-        /// How long, in seconds, the SDK keeps retrying to reconnect a call after the connection is lost.
-        /// When the time runs out, the call is left and <see cref="IStreamVideoClient.CallEnded"/> is raised.
-        /// The time is checked before each reconnect attempt, so the call can end up to a few seconds later.
-        /// While the device is offline, no attempts are made and the time restarts when the network is back.
-        /// 0 or less (default) keeps retrying. Independently of this value, the call is left after 10 rejoin
-        /// attempts within 120 seconds.
+        /// How long, in seconds, the SDK keeps trying to recover a call after the connection is lost, including
+        /// time spent offline. When the time runs out, the call is left and <see cref="IStreamVideoClient.CallEnded"/>
+        /// is raised. While reconnecting, the time is checked before each attempt, so the call can end up to a few
+        /// seconds later. The time restarts once the call is recovered.
+        /// 0 or less (default) keeps retrying, and an offline call waits for the network indefinitely.
+        /// Independently of this value, the call is left after 10 rejoin attempts within 120 seconds.
         /// </summary>
         float ReconnectTimeoutSeconds { get; set; }
     }

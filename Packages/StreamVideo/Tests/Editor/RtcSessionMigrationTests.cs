@@ -86,6 +86,16 @@ namespace StreamVideo.Tests.Editor
             => When_ice_candidates_gathered_during_migration_expect_sent_to_new_sfu_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
+        [UnityTest]
+        public IEnumerator When_ice_candidate_gathered_while_joined_and_sfu_socket_down_expect_sent()
+            => When_ice_candidate_gathered_while_joined_and_sfu_socket_down_expect_sent_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_failed_migration_stops_offline_expect_next_reconnect_announces_old_tracks()
+            => When_failed_migration_stops_offline_expect_next_reconnect_announces_old_tracks_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
         private async Task When_go_away_received_expect_migration_keeps_session_and_old_sfu_until_complete_Async()
         {
             await _harness.ConnectAndJoinAsync();
@@ -397,6 +407,61 @@ namespace StreamVideo.Tests.Editor
                 "A candidate gathered after the new SFU join response, while the new publisher starts, must be sent.");
             Assert.That(sentCandidates, Does.Contain(whileWaitingForCompletion.IceCandidate),
                 "A candidate gathered while waiting for ParticipantMigrationComplete must be sent.");
+        }
+
+        private async Task When_ice_candidate_gathered_while_joined_and_sfu_socket_down_expect_sent_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var candidate = IceTrickle("candidate:3 1 udp 1 10.0.0.1 5002 typ host");
+            var callStateWhenSent = CallingState.Unknown;
+
+            // Raised while the call is still Joined and the dropped socket is no longer healthy
+            _harness.Session.SfuDisconnected += () =>
+            {
+                callStateWhenSent = _harness.Session.CallState;
+                _ = _harness.Session.SendIceTrickleAsync(candidate);
+            };
+
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+
+            Assert.That(callStateWhenSent, Is.EqualTo(CallingState.Joined),
+                "Precondition: the candidate is gathered while the call is Joined.");
+            Assert.That(_harness.Sfu.IceTrickleRequests.Select(r => r.IceCandidate),
+                Does.Contain(candidate.IceCandidate),
+                "A candidate gathered while Joined must be sent over HTTP even if the SFU socket is down.");
+        }
+
+        private async Task When_failed_migration_stops_offline_expect_next_reconnect_announces_old_tracks_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+
+            _harness.Sfu.StallNextJoinResponses(1);
+            _harness.Sfu.SendGoAway();
+            await _harness.SettleAsync();
+            Assert.That(_harness.Sfu.JoinRequests.Last().ReconnectDetails.Strategy,
+                Is.EqualTo(WebsocketReconnectStrategy.Migrate),
+                "Precondition: the migration sent its join to the new SFU.");
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.True,
+                "Precondition: the migration is waiting for the new SFU join response.");
+
+            _harness.Network.SetOnline(false);
+            await _harness.AdvanceSecondsAsync(_harness.Session.SfuJoinTimeoutSeconds + 1);
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Offline),
+                "Precondition: the failed migration stopped the reconnect because the network is down.");
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.False,
+                "Precondition: the reconnect loop exited.");
+            Assert.That(_harness.PeerConnections.CurrentPublisher.InitTracksCount, Is.Zero,
+                "Precondition: the publisher created for the new SFU has no tracks yet.");
+
+            _harness.Network.SetOnline(true);
+            await _harness.SettleAsync();
+
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
+                "Going back online must recover the call.");
+            Assert.That(_harness.Sfu.JoinRequests.Last().ReconnectDetails.AnnouncedTracks.Select(t => t.TrackId),
+                Is.EqualTo(new[] { "audio-1", "video-1" }),
+                "The reconnect after going back online must still announce the tracks published before the migration.");
         }
 
         private SfuICETrickle IceTrickle(string candidate)

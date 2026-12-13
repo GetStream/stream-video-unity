@@ -1264,6 +1264,7 @@ namespace StreamVideo.Core.LowLevelClient
             {
                 // Before Left: a CallStateChanged subscriber may start a new join synchronously
                 _rejoinAttemptTimes.Clear();
+                _reconnectAnnouncedTracks.Clear();
                 ResetReconnectState();
 
                 // Set Left before clearing ActiveCall so that CallStateChanged subscribers
@@ -1596,7 +1597,6 @@ namespace StreamVideo.Core.LowLevelClient
             _reconnectStrategy = WebsocketReconnectStrategy.Unspecified;
             _reconnectReason = string.Empty;
             _reconnectAttempts = 0;
-            _reconnectAnnouncedTracks.Clear();
         }
 
         internal static TimeSpan GetReconnectRetryInterval(int failedAttempts, double randomSample)
@@ -1690,6 +1690,8 @@ namespace StreamVideo.Core.LowLevelClient
         private int _reconnectAttempts;
         private readonly Queue<DateTime> _rejoinAttemptTimes = new Queue<DateTime>();
         private readonly System.Random _reconnectRetryRandom = new System.Random();
+        // Kept until a join succeeds or the call ends, not per Reconnect call. A reconnect stopped by going offline
+        // may have replaced the publisher with one that has no tracks yet, and the next one must still announce them.
         private readonly List<TrackInfo> _reconnectAnnouncedTracks = new List<TrackInfo>();
         private JoinCallData _joinCallData;
 
@@ -2029,12 +2031,13 @@ namespace StreamVideo.Core.LowLevelClient
         }
 
         /// <summary>
-        /// Sent once the current SFU socket has received its join response, whatever the call state, because
-        /// candidates also arrive while Joining or Migrating. Earlier ones are buffered for <see cref="OnSfuJoinResponse"/>.
+        /// Sent while Joined, or once the current SFU socket has received its join response, because candidates
+        /// also arrive while Joining or Migrating. Earlier ones are buffered for <see cref="OnSfuJoinResponse"/>.
+        /// The RPC goes over HTTP, so a Joined call still sends while its socket is down.
         /// </summary>
         internal async Task SendIceTrickleAsync(SfuICETrickle iceTrickle)
         {
-            if (_sfuWebSocket != null && _sfuWebSocket.IsHealthy)
+            if (_callState == CallingState.Joined || (_sfuWebSocket != null && _sfuWebSocket.IsHealthy))
             {
                 var cancellationToken = GetCurrentCancellationTokenOrDefault();
                 await RpcCallAsync(iceTrickle, GeneratedAPI.IceTrickle, nameof(GeneratedAPI.IceTrickle),
@@ -2509,13 +2512,14 @@ namespace StreamVideo.Core.LowLevelClient
             finally
             {
                 EndMigration(completed);
-            }
 
-            // Disposing the old publisher stops its native capture, which the device may share with the new track.
-            // A failed migration can leave this publisher in use, e.g. when going offline is followed by FAST.
-            if (Publisher != null && CallState != CallingState.Leaving && CallState != CallingState.Left)
-            {
-                UpdateAudioRecording();
+                // Disposing the old publisher stops its native capture, which the device may share with the new track.
+                // A failed migration can leave this publisher in use, e.g. when going offline is followed by FAST.
+                if (Publisher != null && !_stopRequestedDuringJoin &&
+                    CallState != CallingState.Leaving && CallState != CallingState.Left)
+                {
+                    UpdateAudioRecording();
+                }
             }
         }
 

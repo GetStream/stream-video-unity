@@ -22,7 +22,6 @@ namespace StreamVideo.Libs.AppInfo
 
         public string ScreenSize => Screen.width + "x" + Screen.height;
 
-        //StreamTodo: solve this, the deviceName is just a local name so perhaps not something we want 
         public string DeviceName => SystemInfo.deviceName;
 
         public string DeviceModel => SystemInfo.deviceModel;

@@ -196,7 +196,8 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
                         },
                         Device = new Device
                         {
-                            Name = _applicationInfo.DeviceName,
+                            // The user-assigned device name is personal data, so only the model is sent
+                            Name = _applicationInfo.DeviceModel,
                             Version = _applicationInfo.DeviceModel
                         }
                     },

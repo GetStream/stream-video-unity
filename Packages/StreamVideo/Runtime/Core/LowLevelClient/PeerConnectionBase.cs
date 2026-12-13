@@ -167,7 +167,7 @@ namespace StreamVideo.Core.LowLevelClient
                     {
                         { "urls", ice.Urls.ToArray() },
                         { "username", ice.Username },
-                        { "credential", ice.Password }
+                        // The TURN credential is a secret and is deliberately left out of traces
                     }).ToArray()
                 },
                 { "iceTransportPolicy", conf.iceTransportPolicy?.ToString().ToLowerInvariant() ?? "all" },

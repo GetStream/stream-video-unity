@@ -85,7 +85,7 @@ namespace StreamVideo.Core.DeviceManagers
             return null;
         }
 
-        public void Dispose() => OnDisposing();
+        internal void Dispose() => OnDisposing();
 
         internal DeviceManagerBase(RtcSession rtcSession, IInternalStreamVideoClient client, ILogs logs)
         {

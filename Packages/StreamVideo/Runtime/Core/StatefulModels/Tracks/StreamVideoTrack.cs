@@ -5,22 +5,12 @@ using UnityEngine.UI;
 
 namespace StreamVideo.Core.StatefulModels.Tracks
 {
-    public class StreamVideoTrack : BaseStreamTrack<VideoStreamTrack>
+    public sealed class StreamVideoTrack : BaseStreamTrack
     {
-        public StreamVideoTrack(MediaStreamTrack track)
+        internal StreamVideoTrack(VideoStreamTrack track)
             : base(track)
         {
-            //Track.OnVideoReceived += OnVideoReceived;
-        }
-
-        private void OnVideoReceived(Texture renderer)
-        {
-            if (_targetImage == null)
-            {
-                return;
-            }
-            
-            _targetImage.texture = renderer;
+            _track = track;
         }
 
         //StreamTodo: can we remove Unity dependency?
@@ -78,13 +68,13 @@ namespace StreamVideo.Core.StatefulModels.Tracks
 
             if (_targetImage != null)
             {
-                _targetImage.texture = Track.Texture;
+                _targetImage.texture = _track.Texture;
                 return;
             }
 
             if (_targetUIToolkitImage != null)
             {
-                var texture = Track.Texture;
+                var texture = _track.Texture;
                 if (!ReferenceEquals(_targetUIToolkitImage.image, texture))
                 {
                     _targetUIToolkitImage.image = texture;
@@ -92,17 +82,12 @@ namespace StreamVideo.Core.StatefulModels.Tracks
             }
         }
 
-        protected override void OnDisposing()
+        private protected override void OnDisposing()
         {
 #if STREAM_DEBUG_ENABLED
             UnityEngine.Debug.LogWarning("[Participant] Video track disposed.");
 #endif
-            // if (Track != null)
-            // {
-            //     Track.OnVideoReceived -= OnVideoReceived;
-            // }
-
-            if (_targetUIToolkitImage != null && ReferenceEquals(_targetUIToolkitImage.image, Track.Texture))
+            if (_targetUIToolkitImage != null && ReferenceEquals(_targetUIToolkitImage.image, _track.Texture))
             {
                 _targetUIToolkitImage.image = null;
             }
@@ -114,6 +99,8 @@ namespace StreamVideo.Core.StatefulModels.Tracks
         
         //StreamTodo: remove
         internal RenderTexture TargetTexture => throw new NotSupportedException("This property is deprecated");
+
+        private readonly VideoStreamTrack _track;
 
         private RawImage _targetImage;
         private UnityEngine.UIElements.Image _targetUIToolkitImage;

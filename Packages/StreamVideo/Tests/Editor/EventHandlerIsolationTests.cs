@@ -248,7 +248,6 @@ namespace StreamVideo.Tests.Editor
             var runner = _runnerGameObject.AddComponent<StreamMonoBehaviourWrapper.UnityStreamVideoClientRunner>();
 
             var listener = Substitute.For<IStreamVideoClientEventsListener>();
-            listener.WebRTCUpdateCoroutine().Returns((IEnumerator)null);
 
             runner.BindClient(listener, startCoroutines: true);
             Assert.That(runner.HasRunningUpdateCoroutine, Is.True,

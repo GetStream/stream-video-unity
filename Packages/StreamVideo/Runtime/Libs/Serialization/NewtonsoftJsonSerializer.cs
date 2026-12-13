@@ -8,7 +8,7 @@ namespace StreamVideo.Libs.Serialization
     /// <summary>
     /// https://www.newtonsoft.com/ Json implementation of <see cref="ISerializer"/>
     /// </summary>
-    public class NewtonsoftJsonSerializer : ISerializer
+    internal class NewtonsoftJsonSerializer : ISerializer
     {
         public string Serialize<TType>(TType obj)
             => JsonConvert.SerializeObject(obj, Formatting.None, _defaultSettings);

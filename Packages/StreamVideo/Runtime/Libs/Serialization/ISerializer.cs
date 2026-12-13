@@ -4,7 +4,7 @@
     /// <summary>
     /// Serializes objects to string and reverse
     /// </summary>
-    public interface ISerializer
+    internal interface ISerializer
     {
         string Serialize<TType>(TType obj);
 

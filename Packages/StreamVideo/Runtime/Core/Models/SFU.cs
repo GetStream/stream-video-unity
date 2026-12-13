@@ -4,7 +4,7 @@ using StreamVideo.Core.State.Caches;
 
 namespace StreamVideo.Core.Models
 {
-    public sealed class SFU : IStateLoadableFrom<SFUResponseInternalDTO, SFU>
+    internal sealed class SFU : IStateLoadableFrom<SFUResponseInternalDTO, SFU>
     {
         public string EdgeName { get; private set; }
 

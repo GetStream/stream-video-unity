@@ -3,7 +3,7 @@ namespace StreamVideo.Libs.Time
     /// <summary>
     /// Provides time information
     /// </summary>
-    public interface ITimeService
+    internal interface ITimeService
     {
         float Time { get; }
         float DeltaTime { get; }

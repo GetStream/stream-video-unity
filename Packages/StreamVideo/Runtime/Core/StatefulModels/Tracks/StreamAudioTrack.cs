@@ -4,14 +4,14 @@ using UnityEngine;
 
 namespace StreamVideo.Core.StatefulModels.Tracks
 {
-    public class StreamAudioTrack : BaseStreamTrack<AudioStreamTrack>
+    public sealed class StreamAudioTrack : BaseStreamTrack
     {
         internal AudioSource TargetAudioSource;
         
-        public StreamAudioTrack(AudioStreamTrack track) 
+        internal StreamAudioTrack(AudioStreamTrack track) 
             : base(track)
         {
-
+            _track = track;
         }
         
         /// <summary>
@@ -33,7 +33,7 @@ namespace StreamVideo.Core.StatefulModels.Tracks
         public void MuteLocally()
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
-            Track.MuteLocally();
+            _track.MuteLocally();
 #else
             throw new NotSupportedException($"The {nameof(MuteLocally)} method is currently only supported on Android platform.");
 #endif
@@ -56,7 +56,7 @@ namespace StreamVideo.Core.StatefulModels.Tracks
         public void UnmuteLocally()
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
-            Track.UnmuteLocally();
+            _track.UnmuteLocally();
 #else
             throw new NotSupportedException($"The {nameof(UnmuteLocally)} method is currently only supported on Android platform.");
 #endif
@@ -83,7 +83,7 @@ namespace StreamVideo.Core.StatefulModels.Tracks
         public bool IsLocallyMuted()
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
-            return Track.IsLocallyMuted();
+            return _track.IsLocallyMuted();
 #else
             throw new NotSupportedException($"The {nameof(IsLocallyMuted)} method is currently only supported on Android platform.");
 #endif
@@ -97,9 +97,11 @@ namespace StreamVideo.Core.StatefulModels.Tracks
             }
             
             TargetAudioSource = audioSource;
-            TargetAudioSource.SetTrack(Track);
+            TargetAudioSource.SetTrack(_track);
             TargetAudioSource.loop = true;
             TargetAudioSource.Play();
         }
+
+        private readonly AudioStreamTrack _track;
     }
 }

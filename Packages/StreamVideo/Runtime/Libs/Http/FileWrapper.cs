@@ -3,7 +3,7 @@
     /// <summary>
     /// Simple structure to wrap file name and byte content
     /// </summary>
-    public readonly struct FileWrapper
+    internal readonly struct FileWrapper
     {
         public readonly string FileName;
         public readonly byte[] FileContent;

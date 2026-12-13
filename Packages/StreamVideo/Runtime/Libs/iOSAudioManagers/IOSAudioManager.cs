@@ -17,7 +17,7 @@ namespace StreamVideo.Libs.iOSAudioManagers
     /// Use <see cref="IsSupported"/> to gate calls without <c>#if</c> directives.
     /// </para>
     /// </summary>
-    public static class IOSAudioManager
+    internal static class IOSAudioManager
     {
 #if UNITY_IOS && !UNITY_EDITOR
         [DllImport("__Internal")]

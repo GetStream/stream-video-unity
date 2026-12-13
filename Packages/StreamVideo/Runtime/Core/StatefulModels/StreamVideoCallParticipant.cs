@@ -19,7 +19,8 @@ namespace StreamVideo.Core.StatefulModels
     internal sealed class StreamVideoCallParticipant : StreamStatefulModelBase<StreamVideoCallParticipant>,
         IUpdateableFrom<CallParticipantResponseInternalDTO, StreamVideoCallParticipant>,
         IUpdateableFrom<Participant, StreamVideoCallParticipant>,
-        IStreamVideoCallParticipant
+        IStreamVideoCallParticipant,
+        IDisposable
     {
         public event ParticipantTrackChangedHandler TrackAdded;
         public event ParticipantTrackChangedHandler TrackIsEnabledChanged;

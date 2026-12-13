@@ -7,7 +7,7 @@ namespace StreamVideo.Libs.Http
     /// <summary>
     /// Response wrapper struct for an Http request
     /// </summary>
-    public readonly struct HttpResponse
+    internal readonly struct HttpResponse
     {
         public bool IsSuccessStatusCode { get; }
         public int StatusCode { get; }

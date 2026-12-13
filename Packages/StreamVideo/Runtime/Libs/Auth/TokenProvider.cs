@@ -13,7 +13,7 @@ namespace StreamVideo.Libs.Auth
     {
         public delegate Uri TokenUriHandler(string userId);
 
-        public TokenProvider(IHttpClient httpClient, TokenUriHandler urlFactory)
+        internal TokenProvider(IHttpClient httpClient, TokenUriHandler urlFactory)
         {
             _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
             _urlFactory = urlFactory ?? throw new ArgumentNullException(nameof(urlFactory));

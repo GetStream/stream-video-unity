@@ -8,9 +8,10 @@ using StreamVideo.Core.StatefulModels.Tracks;
 namespace StreamVideo.Core.StatefulModels
 {
     /// <summary>
-    /// A <see cref="IStreamVideoUser"/> that is actively connected to a <see cref="IStreamCall"/>
+    /// A <see cref="IStreamVideoUser"/> that is actively connected to a <see cref="IStreamCall"/>.
+    /// The SDK creates and disposes participants.
     /// </summary>
-    public interface IStreamVideoCallParticipant : IStreamStatefulModel, IHasCustomData, IDisposable
+    public interface IStreamVideoCallParticipant : IStreamStatefulModel, IHasCustomData
     {
         /// <summary>
         /// A track was added for this participant. Tracks represents streams of video, and audio. You can get all tracks via <see cref="GetTracks"/>

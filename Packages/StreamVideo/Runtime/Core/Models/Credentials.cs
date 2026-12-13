@@ -5,7 +5,7 @@ using StreamVideo.Core.State.Caches;
 
 namespace StreamVideo.Core.Models
 {
-    public sealed class Credentials : IStateLoadableFrom<CredentialsInternalDTO, Credentials>
+    internal sealed class Credentials : IStateLoadableFrom<CredentialsInternalDTO, Credentials>
     {
         public IReadOnlyList<ICEServer> IceServers => _iceServers;
 

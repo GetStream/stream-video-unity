@@ -5,7 +5,7 @@ namespace StreamVideo.Core.LowLevelClient
     /// <summary>
     /// Provides connection id
     /// </summary>
-    public interface IConnectionProvider
+    internal interface IConnectionProvider
     {
         Uri ServerUri { get; }
         string ConnectionId { get; }

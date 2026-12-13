@@ -76,8 +76,9 @@ namespace StreamVideo.Core.DeviceManagers
 
     /// <summary>
     /// Manages interactions with audio recording devices (Microphones).
+    /// Owned by <see cref="IStreamVideoClient"/> and disposed together with it.
     /// </summary>
-    public interface IStreamAudioDeviceManager : IDeviceManager<MicrophoneDeviceInfo>, IDisposable
+    public interface IStreamAudioDeviceManager : IDeviceManager<MicrophoneDeviceInfo>
     {
         /// <summary>
         /// Raised when the selected microphone fails to start or times out waiting for audio samples.

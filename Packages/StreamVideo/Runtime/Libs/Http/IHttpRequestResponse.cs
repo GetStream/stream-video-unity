@@ -3,7 +3,7 @@
     /// <summary>
     /// Http request response
     /// </summary>
-    public interface IHttpRequestResponse
+    internal interface IHttpRequestResponse
     {
         bool IsSuccessStatusCode { get; }
         string Result { get; }

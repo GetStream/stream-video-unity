@@ -1,5 +1,19 @@
 Unreleased:
 
+### Breaking Changes
+
+The public API is frozen for 1.0. See `docs/api-review-1.0.md` for the reasoning and the threading contract.
+
+- `IStreamCall.MuteSelf` and `MuteOthers` are replaced by `MuteSelfAsync` and `MuteOthersAsync`, which return `Task` and fail when the server rejects the request. Await them, or call `.LogIfFailed()` from `StreamVideo.Libs.Utils`
+- `IStreamCall.StartHLS` and `StopHLS` are renamed to `StartHLSAsync` and `StopHLSAsync`
+- `IStreamCall.Credentials` is removed. The SFU token and ICE servers are no longer public, and `Credentials`, `SFU` and `ICEServer` are internal
+- `StreamVideoTrack.VideoRotationAngle` is removed. Senders rotate video before encoding, so received video is upright and needs no rotation. Remove any code that rotated the view by this angle. Video from a rotated 0.11 sender appears sideways on 1.0 receivers; upgrade all clients
+- `IStreamTrack`, `IStreamVideoCallParticipant`, `IStreamVideoDeviceManager` and `IStreamAudioDeviceManager` no longer implement `IDisposable`. The SDK disposes them; dispose only `IStreamVideoClient`
+- `StreamVideoTrack` and `StreamAudioTrack` are sealed and have no public constructors. `BaseStreamTrack<TTrack>` is replaced by the non-generic `BaseStreamTrack`, and no public API exposes `Unity.WebRTC` types
+- `IStreamVideoClientEventsListener.WebRTCUpdateCoroutine` and `StreamVideoClient.WebRTCUpdateCoroutine` are removed. The SDK runs the WebRTC update loop; remove any coroutine the app started for it. `Update`, `OnApplicationPause` and `Destroy` stay public for clients created outside Play Mode
+- `StreamDependenciesFactory` is sealed, `IStreamDependenciesFactory` is removed, and only `CreateTokenProvider` and `CreateDemoCredentialsProvider` remain public. `TokenProvider` and `StreamDemoCredentialsProvider` are created through the factory
+- Internal plumbing is no longer public: HTTP, WebSocket, serialization, logging (`ILogs`, `LogLevel`, `UnityLogs`), time, network monitoring and application info types, `NativeAudioDeviceManager`, `IOSAudioManager`, `IStreamVideoClientRunner`, string and URI helpers, `IAuthProvider`, `IConnectionProvider`, `IStreamVideoLowLevelClient` and `ConnectionHandler`. Use `StreamLogLevel` in `IStreamClientConfig` to control logging
+
 ### Improvements
 
 - Android, iOS, macOS, and Windows native WebRTC libraries are M145, from fork `b621c65`. iOS requires 17.0. macOS is arm64 and requires 12.0. Linux is unchanged. `RTCInboundRTPStreamStats.interruptionCount` reads the 32-bit value M145 reports, or the 64-bit value the Linux library still reports.

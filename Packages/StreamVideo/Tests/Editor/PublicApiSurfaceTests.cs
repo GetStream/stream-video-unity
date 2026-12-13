@@ -1,0 +1,163 @@
+#if STREAM_TESTS_ENABLED
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using NUnit.Framework;
+using StreamVideo.Core;
+using StreamVideo.Core.DeviceManagers;
+using StreamVideo.Core.StatefulModels;
+using StreamVideo.Core.StatefulModels.Tracks;
+using StreamVideo.Libs;
+
+namespace StreamVideo.Tests.Editor
+{
+    /// <summary>
+    /// Guards the public surface of <see cref="IStreamVideoClient"/>'s assemblies against implementation types.
+    /// </summary>
+    internal sealed class PublicApiSurfaceTests
+    {
+        [Test]
+        public void When_inspecting_public_api_expect_no_webrtc_protobuf_or_dto_types()
+        {
+            var violations = new List<string>();
+            foreach (var type in PublicTypes())
+            {
+                foreach (var (member, referenced) in VisibleSignatureTypes(type))
+                {
+                    if (IsForbidden(referenced))
+                    {
+                        violations.Add($"{type.FullName}.{member} -> {referenced.FullName}");
+                    }
+                }
+            }
+
+            Assert.That(violations, Is.Empty,
+                "Public or protected signatures must not expose WebRTC, protobuf, or internal DTO types:\n" +
+                string.Join("\n", violations));
+        }
+
+        [TestCase(typeof(IStreamTrack))]
+        [TestCase(typeof(IStreamVideoCallParticipant))]
+        [TestCase(typeof(IStreamVideoDeviceManager))]
+        [TestCase(typeof(IStreamAudioDeviceManager))]
+        [TestCase(typeof(StreamVideoTrack))]
+        [TestCase(typeof(StreamAudioTrack))]
+        public void When_type_is_owned_by_the_sdk_expect_not_publicly_disposable(Type type)
+        {
+            Assert.That(typeof(IDisposable).IsAssignableFrom(type), Is.False,
+                $"{type.Name} is created and disposed by the SDK and must not expose IDisposable.");
+        }
+
+        [TestCase(typeof(StreamVideoTrack))]
+        [TestCase(typeof(StreamAudioTrack))]
+        public void When_track_type_inspected_expect_sealed_without_public_constructors(Type type)
+        {
+            Assert.That(type.IsSealed, Is.True, $"{type.Name} must be sealed.");
+            Assert.That(type.GetConstructors(BindingFlags.Instance | BindingFlags.Public), Is.Empty,
+                $"{type.Name} is created by the SDK and must not have public constructors.");
+        }
+
+        private static readonly string[] ForbiddenNamespacePrefixes =
+        {
+            "Unity.WebRTC",
+            "Google.Protobuf",
+            "StreamVideo.v1",
+            "StreamVideo.Core.InternalDTO",
+        };
+
+        private static IEnumerable<Type> PublicTypes()
+            => new[] { typeof(IStreamVideoClient).Assembly, typeof(StreamDependenciesFactory).Assembly }
+                .SelectMany(a => a.GetTypes())
+                .Where(t => t.IsVisible);
+
+        private static bool IsForbidden(Type type)
+        {
+            var ns = type.Namespace ?? string.Empty;
+            return ForbiddenNamespacePrefixes.Any(p => ns == p || ns.StartsWith(p + "."));
+        }
+
+        private static IEnumerable<(string member, Type referenced)> VisibleSignatureTypes(Type type)
+        {
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance |
+                                       BindingFlags.Static | BindingFlags.DeclaredOnly;
+            var includeProtected = !type.IsSealed;
+
+            bool IsVisible(MethodBase m)
+                => m != null && (m.IsPublic || (includeProtected && (m.IsFamily || m.IsFamilyOrAssembly)));
+
+            var references = new List<(string, Type)>();
+
+            void Add(string member, Type t)
+            {
+                foreach (var flattened in Flatten(t))
+                {
+                    references.Add((member, flattened));
+                }
+            }
+
+            if (type.BaseType != null)
+            {
+                Add("<base>", type.BaseType);
+            }
+
+            foreach (var i in type.GetInterfaces().Where(i => i.IsVisible))
+            {
+                Add("<interface>", i);
+            }
+
+            foreach (var c in type.GetConstructors(flags).Where(IsVisible))
+            {
+                foreach (var p in c.GetParameters())
+                {
+                    Add(".ctor", p.ParameterType);
+                }
+            }
+
+            foreach (var m in type.GetMethods(flags).Where(IsVisible))
+            {
+                Add(m.Name, m.ReturnType);
+                foreach (var p in m.GetParameters())
+                {
+                    Add(m.Name, p.ParameterType);
+                }
+            }
+
+            foreach (var f in type.GetFields(flags)
+                         .Where(f => f.IsPublic || (includeProtected && (f.IsFamily || f.IsFamilyOrAssembly))))
+            {
+                Add(f.Name, f.FieldType);
+            }
+
+            foreach (var p in type.GetProperties(flags)
+                         .Where(p => IsVisible(p.GetGetMethod(true)) || IsVisible(p.GetSetMethod(true))))
+            {
+                Add(p.Name, p.PropertyType);
+            }
+
+            foreach (var e in type.GetEvents(flags).Where(e => IsVisible(e.GetAddMethod(true))))
+            {
+                Add(e.Name, e.EventHandlerType);
+            }
+
+            return references;
+        }
+
+        private static IEnumerable<Type> Flatten(Type type)
+        {
+            if (type.HasElementType)
+            {
+                return Flatten(type.GetElementType());
+            }
+
+            if (type.IsGenericType)
+            {
+                return new[] { type.GetGenericTypeDefinition() }
+                    .Concat(type.GetGenericArguments().SelectMany(Flatten));
+            }
+
+            return type.IsGenericParameter ? Enumerable.Empty<Type>() : new[] { type };
+        }
+    }
+}
+#endif

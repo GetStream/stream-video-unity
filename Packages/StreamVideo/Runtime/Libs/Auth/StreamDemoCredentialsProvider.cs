@@ -13,7 +13,7 @@ namespace StreamVideo.Libs.Auth
     /// </summary>
     public class StreamDemoCredentialsProvider
     {
-        public StreamDemoCredentialsProvider(IHttpClient httpClient, ISerializer serializer)
+        internal StreamDemoCredentialsProvider(IHttpClient httpClient, ISerializer serializer)
         {
             _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
             _serializer = serializer ?? throw new ArgumentNullException(nameof(serializer));

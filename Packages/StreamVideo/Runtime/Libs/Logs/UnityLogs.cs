@@ -6,7 +6,7 @@ namespace StreamVideo.Libs.Logs
     /// <summary>
     /// Unity <see cref="ILogs"/>
     /// </summary>
-    public class UnityLogs : ILogs
+    internal class UnityLogs : ILogs
     {
         public UnityLogs(LogLevel logLevel = LogLevel.All)
         {

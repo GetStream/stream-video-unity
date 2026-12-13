@@ -2,5 +2,5 @@
 
 namespace StreamVideo.Libs.Serialization
 {
-    public delegate bool SerializerIgnorePropertyHandler(MemberInfo propertyInfo);
+    internal delegate bool SerializerIgnorePropertyHandler(MemberInfo propertyInfo);
 }

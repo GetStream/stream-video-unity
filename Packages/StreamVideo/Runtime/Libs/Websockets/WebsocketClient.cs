@@ -18,7 +18,7 @@ namespace StreamVideo.Libs.Websockets
     /// <summary>
     /// Implementation of <see cref="IWebsocketClient"/>
     /// </summary>
-    public class WebsocketClient : IWebsocketClient
+    internal class WebsocketClient : IWebsocketClient
     {
         public event Action Connected;
         public event Action Disconnected;

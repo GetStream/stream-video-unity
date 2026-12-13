@@ -701,7 +701,9 @@ namespace StreamVideo.Tests.Editor
             }
         }
 
-        public void FailNextRequestWithExpiredToken() => _failNextWithExpiredToken = true;
+        public void FailNextRequestWithExpiredToken() => FailNextRequestsWithExpiredToken(1);
+
+        public void FailNextRequestsWithExpiredToken(int count) => _expiredTokenFailuresLeft = count;
 
         public TaskCompletionSource<bool> BlockNextJoinRequest()
         {
@@ -832,9 +834,9 @@ namespace StreamVideo.Tests.Editor
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (_failNextWithExpiredToken)
+            if (_expiredTokenFailuresLeft > 0)
             {
-                _failNextWithExpiredToken = false;
+                _expiredTokenFailuresLeft--;
                 var expiredError = new APIErrorInternalDTO
                 {
                     Code = 40,
@@ -982,7 +984,7 @@ namespace StreamVideo.Tests.Editor
         private readonly Queue<byte[]> _wsInbound = new Queue<byte[]>();
         private readonly Queue<APIErrorInternalDTO> _joinFailures = new Queue<APIErrorInternalDTO>();
         private TaskCompletionSource<bool> _blockedJoinGate;
-        private bool _failNextWithExpiredToken;
+        private int _expiredTokenFailuresLeft;
         private int _connectionCount;
     }
 
@@ -1329,7 +1331,7 @@ namespace StreamVideo.Tests.Editor
             ITokenProvider tokenProvider,
             string callId = "call-1")
         {
-            await LowLevelClient.ConnectUserAsync("test-api-key", "user-1", tokenProvider);
+            await Client.ConnectUserAsync("test-api-key", "user-1", tokenProvider);
             await Client.JoinCallAsync(StreamCallType.Default, callId, create: true, ring: false, notify: false);
             await SettleAsync();
         }

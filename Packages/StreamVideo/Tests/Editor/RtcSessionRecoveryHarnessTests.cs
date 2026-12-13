@@ -735,12 +735,11 @@ namespace StreamVideo.Tests.Editor
 
         private async Task When_r19_auth_token_expires_mid_call_expect_token_refreshed_and_call_continues_Async()
         {
-            var tokenIndex = 0;
-            var tokenProvider = new DelegateTokenProvider(_ => Task.FromResult($"refreshed-token-{++tokenIndex}"));
+            var tokenProvider = new FakeTokenProvider();
 
             await _harness.ConnectWithTokenProviderAndJoinAsync(tokenProvider);
             var initialSessionId = _harness.Session.SessionId.ToString();
-            Assert.That(_harness.Coordinator.LastAuthToken, Is.EqualTo("refreshed-token-1"),
+            Assert.That(_harness.Coordinator.LastAuthToken, Is.EqualTo("token-1"),
                 "R-19: Initial login must use token 1 from the ITokenProvider.");
 
             // Next coordinator REST call returns code 40 (expired token) once
@@ -749,7 +748,7 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(refreshedCall, Is.Not.Null,
                 "R-19: REST request failing with code 40 must refresh the token and succeed on retry.");
-            Assert.That(_harness.Coordinator.LastAuthToken, Is.EqualTo("refreshed-token-2"),
+            Assert.That(_harness.Coordinator.LastAuthToken, Is.EqualTo("token-2"),
                 "R-19: ITokenProvider must be queried for a fresh token upon code 40.");
             Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
                 "R-19: Token refresh must not stop or disrupt the active RtcSession call.");
@@ -1224,19 +1223,6 @@ namespace StreamVideo.Tests.Editor
         private float _savedTimeScale;
         private bool _savedIgnoreFailingMessages;
         private RtcSessionRecoveryHarness _harness;
-
-        private sealed class DelegateTokenProvider : ITokenProvider
-        {
-            public DelegateTokenProvider(Func<string, Task<string>> factory)
-            {
-                _factory = factory;
-            }
-
-            public Task<string> GetTokenAsync(string userId, CancellationToken cancellationToken = default)
-                => _factory(userId);
-
-            private readonly Func<string, Task<string>> _factory;
-        }
     }
 }
 #endif

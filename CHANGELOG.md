@@ -8,6 +8,7 @@ Unreleased:
 - Call reconnection now waits longer between failed attempts, from about 0.25 s up to 5 s, instead of retrying every 500 ms
 - A call that cannot reconnect is now left and `IStreamVideoClient.CallEnded` is raised. This happens after 10 rejoin attempts within 120 seconds, or on an unrecoverable server error. Previously the call kept retrying indefinitely, or stayed in a failed state without notifying the app
 - Added `IStreamClientConfig.ReconnectTimeoutSeconds` to leave the call when reconnecting takes longer than the given time. The default of 0 keeps retrying until the rejoin attempt limit is reached. This additive member breaks implementers and mocks only
+- Added `IStreamVideoClient.ConnectUserAsync(apiKey, userId, ITokenProvider)` for short-lived tokens. The provider is called on connect and whenever the server rejects the token as expired. A failed request is retried once with the new token, and a rejected reconnect to the Stream server is retried with backoff. An active call keeps running during a refresh. A provider failure throws `TokenProviderException` to the caller of the failed connect or request. The `AuthCredentials` overloads behave as before. These additive members break implementers and mocks only
 
 ### Bug Fixes
 

@@ -77,6 +77,22 @@ namespace StreamVideo.Core
         Task<IStreamVideoUser> ConnectUserAsync(AuthCredentials credentials, CancellationToken cancellationToken);
 
         /// <summary>
+        /// Connect user to Stream server with tokens from <paramref name="tokenProvider"/>. Returns local user object of type <see cref="IStreamVideoUser"/>.
+        /// The provider is called once to connect, and again whenever the server rejects the token as expired. The
+        /// failed request or reconnect is then retried with the new token, and an active call keeps running.
+        /// If the provider fails, <see cref="Exceptions.TokenProviderException"/> is thrown to the caller of the failed operation.
+        /// A failure during an automatic reconnect is retried with the next reconnect attempt.
+        /// </summary>
+        /// <param name="apiKey">Your application API key</param>
+        /// <param name="userId">ID of the user to connect</param>
+        /// <param name="tokenProvider">Returns a fresh token for the user. You can use <see cref="TokenProvider"/> to request it from your backend</param>
+        Task<IStreamVideoUser> ConnectUserAsync(string apiKey, string userId, ITokenProvider tokenProvider);
+
+        /// <inheritdoc cref="ConnectUserAsync(string, string, ITokenProvider)"/>
+        Task<IStreamVideoUser> ConnectUserAsync(string apiKey, string userId, ITokenProvider tokenProvider,
+            CancellationToken cancellationToken);
+
+        /// <summary>
         /// Disconnect user from Stream server.
         /// </summary>
         Task DisconnectAsync();

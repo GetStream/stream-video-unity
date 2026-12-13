@@ -37,7 +37,7 @@ namespace StreamVideo.Core.LowLevelClient
     /// Stream Chat Client - maintains WebSockets connection, executes API calls and exposes Stream events to which you can subscribe.
     /// There should be only one instance of this client in your application.
     /// </summary>
-    internal sealed class StreamVideoLowLevelClient : IStreamVideoLowLevelClient
+    internal sealed class StreamVideoLowLevelClient : IStreamVideoLowLevelClient, IAuthTokenRefresher
     {
         public const string MenuPrefix = "Stream/";
 
@@ -157,7 +157,7 @@ namespace StreamVideo.Core.LowLevelClient
 
             //StreamTodo: move to factory
             _coordinatorWS = new CoordinatorWebSocket(coordinatorWebSocket, coordinatorReconnect, authProvider: this,
-                _requestUriFactory, _serializer, _timeService, _logs);
+                _requestUriFactory, _serializer, _timeService, _logs, tokenRefresher: this);
 
             _coordinatorWS.ConnectionStateChanged += OnCoordinatorConnectionStateChanged;
 
@@ -187,36 +187,27 @@ namespace StreamVideo.Core.LowLevelClient
         public async Task ConnectUserAsync(string apiKey, string userId, string userToken,
             CancellationToken cancellationToken = default)
         {
+            EnsureValidToConnect();
             SetConnectionCredentials(new AuthCredentials(apiKey, userId, userToken));
-
-            if (!ConnectionState.IsValidToConnect())
-            {
-                throw new InvalidOperationException(
-                    "Attempted to connect, but client is in a state invalid to connect. Current state: " +
-                    ConnectionState);
-            }
-
-#if STREAM_DEBUG_ENABLED
-            var connectUri = _requestUriFactory.CreateCoordinatorConnectionUri();
-            _logs.Info($"Connect to coordinator: {connectUri}");
-#endif
-
-            await _coordinatorWS.ConnectAsync(default, cancellationToken);
-            await UpdateLocationHintAsync(cancellationToken);
-            Connected?.Invoke();
+            _tokenProvider = null;
+            await ConnectCoordinatorAsync(cancellationToken);
         }
 
         // StreamTodo: Remove this overload and allow setting TokenProvider via CreateDefaultClient (config?)
         public async Task ConnectUserAsync(string apiKey, string userId, ITokenProvider tokenProvider,
             CancellationToken cancellationToken = default)
         {
-            _tokenProvider = tokenProvider ?? throw new ArgumentNullException(nameof(tokenProvider));
+            if (tokenProvider == null)
+            {
+                throw new ArgumentNullException(nameof(tokenProvider));
+            }
 
+            EnsureValidToConnect();
             SetPartialConnectionCredentials(apiKey, userId);
+            _tokenProvider = tokenProvider;
 
-            await RefreshAuthTokenFromProviderAsync(cancellationToken);
-            await ConnectUserAsync(_authCredentials.ApiKey, _authCredentials.UserId, _authCredentials.UserToken,
-                cancellationToken);
+            await RefreshAuthTokenFromProviderAsync(tokenProvider, cancellationToken);
+            await ConnectCoordinatorAsync(cancellationToken);
         }
 
         public async Task DisconnectAsync()
@@ -339,12 +330,15 @@ namespace StreamVideo.Core.LowLevelClient
         private readonly List<(string Key, string Value)> _defaultHttpRequestHeaders
             = new List<(string Key, string Value)>();
 
+        private readonly object _tokenRefreshLock = new object();
+
         private CancellationTokenSource _updateMonitorCts;
 
         private AuthCredentials _authCredentials;
         private string _connectionId;
         private bool _updateCallReceived;
         private ITokenProvider _tokenProvider;
+        private Task _tokenRefreshTask;
 
         private string _locationHint;
 
@@ -459,6 +453,30 @@ namespace StreamVideo.Core.LowLevelClient
             SfuDisconnected?.Invoke();
         }
 
+        private async Task ConnectCoordinatorAsync(CancellationToken cancellationToken)
+        {
+            EnsureValidToConnect();
+
+#if STREAM_DEBUG_ENABLED
+            var connectUri = _requestUriFactory.CreateCoordinatorConnectionUri();
+            _logs.Info($"Connect to coordinator: {connectUri}");
+#endif
+
+            await _coordinatorWS.ConnectAsync(default, cancellationToken);
+            await UpdateLocationHintAsync(cancellationToken);
+            Connected?.Invoke();
+        }
+
+        private void EnsureValidToConnect()
+        {
+            if (!ConnectionState.IsValidToConnect())
+            {
+                throw new InvalidOperationException(
+                    "Attempted to connect, but client is in a state invalid to connect. Current state: " +
+                    ConnectionState);
+            }
+        }
+
         private async Task UpdateLocationHintAsync(CancellationToken cancellationToken)
         {
             var headers = new List<KeyValuePair<string, IEnumerable<string>>>();
@@ -477,31 +495,81 @@ namespace StreamVideo.Core.LowLevelClient
 #endif
         }
 
-        internal async Task<bool> TryRefreshAuthTokenAsync(CancellationToken cancellationToken = default)
+        bool IAuthTokenRefresher.CanRefreshToken => _tokenProvider != null;
+
+        Task IAuthTokenRefresher.RefreshTokenAsync(string rejectedToken, CancellationToken cancellationToken)
+            => RefreshRejectedAuthTokenAsync(rejectedToken, cancellationToken);
+
+        /// <summary>
+        /// Returns false when there is no token provider to refresh <paramref name="rejectedToken"/> with.
+        /// </summary>
+        internal async Task<bool> TryRefreshAuthTokenAsync(string rejectedToken,
+            CancellationToken cancellationToken = default)
         {
             if (_tokenProvider == null)
             {
                 return false;
             }
 
-            await RefreshAuthTokenFromProviderAsync(cancellationToken);
+            await RefreshRejectedAuthTokenAsync(rejectedToken, cancellationToken);
             return true;
         }
 
-        private async Task RefreshAuthTokenFromProviderAsync(CancellationToken cancellationToken = default)
+        private async Task RefreshRejectedAuthTokenAsync(string rejectedToken, CancellationToken cancellationToken)
         {
+            Task refreshTask;
+            lock (_tokenRefreshLock)
+            {
+                if (_tokenProvider == null)
+                {
+                    throw new InvalidOperationException($"No {nameof(ITokenProvider)} to refresh the token with.");
+                }
+
+                // Another request or reconnect already replaced the rejected token
+                if (_authCredentials.UserToken != rejectedToken)
+                {
+                    return;
+                }
+
+                if (_tokenRefreshTask == null || _tokenRefreshTask.IsCompleted)
+                {
+                    // Shared by every caller, so one caller's cancellation must not cancel the provider call
+                    _tokenRefreshTask = RefreshAuthTokenFromProviderAsync(_tokenProvider, CancellationToken.None);
+                }
+
+                refreshTask = _tokenRefreshTask;
+            }
+
+            if (cancellationToken.CanBeCanceled && !refreshTask.IsCompleted)
+            {
+                var cancelled = new TaskCompletionSource<bool>();
+                using (cancellationToken.Register(() => cancelled.TrySetCanceled()))
+                {
+                    await Task.WhenAny(refreshTask, cancelled.Task);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            await refreshTask;
+        }
+
+        private async Task RefreshAuthTokenFromProviderAsync(ITokenProvider tokenProvider,
+            CancellationToken cancellationToken)
+        {
+            var userId = _authCredentials.UserId;
 #if STREAM_DEBUG_ENABLED
-            _logs.Info($"Request new auth token for user `{_authCredentials.UserId}`");
+            _logs.Info($"Request new auth token for user `{userId}`");
 #endif
+            string token;
             try
             {
-                var token = await _tokenProvider.GetTokenAsync(_authCredentials.UserId, cancellationToken);
-                var authCredentials = _authCredentials.CreateWithNewUserToken(token);
-                SetConnectionCredentials(authCredentials);
-
-#if STREAM_DEBUG_ENABLED
-                _logs.Info($"auth token received for user `{_authCredentials.UserId}`: " + token);
-#endif
+                token = await tokenProvider.GetTokenAsync(userId, cancellationToken);
+                if (string.IsNullOrEmpty(token))
+                {
+                    throw new StreamMissingAuthCredentialsException(
+                        $"{nameof(ITokenProvider)} returned an empty token");
+                }
             }
             catch (Exception e)
             {
@@ -509,6 +577,18 @@ namespace StreamVideo.Core.LowLevelClient
                     $"Failed to get token from the {nameof(ITokenProvider)}. Inspect {nameof(e.InnerException)} for more information. ",
                     e);
             }
+
+            // The user reconnected with other credentials while the provider was running
+            if (_tokenProvider != tokenProvider || _authCredentials.UserId != userId)
+            {
+                return;
+            }
+
+            SetConnectionCredentials(_authCredentials.CreateWithNewUserToken(token));
+
+#if STREAM_DEBUG_ENABLED
+            _logs.Info($"auth token received for user `{userId}`: " + token);
+#endif
         }
 
         private void RegisterCoordinatorEventHandlers()

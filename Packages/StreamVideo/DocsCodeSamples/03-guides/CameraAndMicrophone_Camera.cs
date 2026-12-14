@@ -2,7 +2,6 @@
 using StreamVideo.Core;
 using StreamVideo.Core.DeviceManagers;
 using UnityEngine;
-using UnityEngine.Android;
 using UnityEngine.UI;
 
 namespace StreamVideoDocsCodeSamples._03_guides
@@ -129,27 +128,15 @@ private void UpdateLocalParticipantPreview(CameraDeviceInfo previousDevice, Came
             _client.VideoDeviceManager.TryFindFirstWorkingDeviceAsync();
         }
 
-        public void CameraIOSPermissions()
+        public async void RequestCameraPermission()
         {
-            // Request permission to use the Camera
-            Application.RequestUserAuthorization(UserAuthorization.WebCam);
+            var status = _client.VideoDeviceManager.HasCapturePermission
+                ? CapturePermissionStatus.Granted
+                : await _client.VideoDeviceManager.RequestCapturePermissionAsync();
 
-            // Check if user granted camera permission
-            if (!Application.HasUserAuthorization(UserAuthorization.WebCam))
+            if (status != CapturePermissionStatus.Granted)
             {
-                // Notify user that camera permission was not granted and the camera capturing will not work.
-            }
-        }
-
-        public void CameraAndroidPermissions()
-        {
-            // Request camera permissions
-            Permission.RequestUserPermission(Permission.Camera);
-
-            // Check if user granted camera permission
-            if (!Permission.HasUserAuthorizedPermission(Permission.Camera))
-            {
-                // Notify user that camera permission was not granted and the camera capturing will not work.
+                Debug.LogWarning($"Camera permission was not granted ({status}).");
             }
         }
 

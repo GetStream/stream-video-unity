@@ -2,7 +2,7 @@
 using StreamVideo.Core;
 using StreamVideo.Core.DeviceManagers;
 using UnityEngine;
-using UnityEngine.Android;
+using System.Threading.Tasks;
 
 namespace StreamVideoDocsCodeSamples._03_guides
 {
@@ -86,27 +86,15 @@ namespace StreamVideoDocsCodeSamples._03_guides
             _client.AudioDeviceManager.TryFindFirstWorkingDeviceAsync();
         }
 
-        public void MicrophoneIOSPermissions()
+        public async Task RequestMicrophonePermission()
         {
-            // Request permission to use the Microphone
-            Application.RequestUserAuthorization(UserAuthorization.Microphone);
+            var status = _client.AudioDeviceManager.HasCapturePermission
+                ? CapturePermissionStatus.Granted
+                : await _client.AudioDeviceManager.RequestCapturePermissionAsync();
 
-            // Check if user granted microphone permission
-            if (!Application.HasUserAuthorization(UserAuthorization.Microphone))
+            if (status != CapturePermissionStatus.Granted)
             {
-                // Notify user that microphone permission was not granted and the microphone capturing will not work.
-            }
-        }
-
-        public void MicrophoneAndroidPermissions()
-        {
-            // Request microphone permissions
-            Permission.RequestUserPermission(Permission.Microphone);
-
-            // Check if user granted microphone permission
-            if (!Permission.HasUserAuthorizedPermission(Permission.Microphone))
-            {
-                // Notify user that microphone permission was not granted and the microphone capturing will not work.
+                Debug.LogWarning($"Microphone permission was not granted ({status}).");
             }
         }
         

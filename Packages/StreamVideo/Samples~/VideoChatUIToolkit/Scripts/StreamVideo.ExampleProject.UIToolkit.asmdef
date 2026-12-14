@@ -4,7 +4,6 @@
     "references": [
         "StreamVideo.Libs",
         "StreamVideo.Core",
-        "Unity.WebRTC",
         "UnityEngine.UI"
     ],
     "includePlatforms": [],

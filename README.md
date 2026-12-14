@@ -9,9 +9,12 @@ This greatly reduces the integration complexity and allows you to build any kind
 
 ## 🔗 Quick Links
 
+- [Documentation](https://getstream.io/video/docs/unity/)
 - [Video & Audio Calling Tutorial](https://getstream.io/video/docs/unity/tutorials/video-calling/)
+- [Audio Rooms Tutorial](https://getstream.io/video/docs/unity/tutorials/audio-room/)
 - [AI Agent Skills](https://getstream.io/agent-skills/docs/skills/stream-unity/) for Claude Code, Cursor, and Codex
 - [MCP Server](https://mcp.getstream.io/mcp)
+- [GitHub releases](https://github.com/GetStream/stream-video-unity/releases)
 
 <a href="https://getstream.io">
 <img src="https://user-images.githubusercontent.com/24237865/138428440-b92e5fb7-89f8-41aa-96b1-71a5486c5849.png" align="right" width="12%"/>
@@ -25,19 +28,31 @@ Stream provides state handling that make it easy to build video calling for your
 
 ## Current Version
 
-The SDK is pre-1.0, and **0.x** releases are the current versions. Read the [documentation](https://getstream.io/video/docs/unity/), and find the latest release on the [releases page](https://github.com/GetStream/stream-video-unity/releases).
+**1.0.** The public API is stable from this version. Upgrade notes: [Upgrade to 1.0](https://getstream.io/video/docs/unity/guides/upgrade-to-1-0/). Read the [documentation](https://getstream.io/video/docs/unity/), and find the latest release on the [releases page](https://github.com/GetStream/stream-video-unity/releases).
 
-Newer features include:
+What you get:
 
 - **Automatic reconnection**: a fast reconnect that keeps the call's connections, falling back to a full rejoin
 - **Echo cancellation and noise reduction** on iOS
 - **Adaptive video quality**: published video follows the quality the server asks for, and the server can pause remote video to save bandwidth
-- **Pinning participants**
+- **Pinning participants** locally
 - **Reactions and custom events**
+- **Background blur** on Android and iOS
+- **Token refresh** through `ITokenProvider`
+- **Capture permissions** through `RequestCapturePermissionAsync`
 
-## &#11088; Cross-platform support
+## &#11088; Platforms and editors
 
-Stream's Video SDK for Unity allows you to easily build any type of video or audio streaming experience that works cross-platform - you can check out supported platforms [here](https://getstream.io/video/docs/unity/platforms/overview/).
+Players are IL2CPP only:
+
+- Android ARM64, minimum API 23, Compile SDK 33 or higher
+- iOS 17.0 or higher, device ARM64
+- Windows x64
+- macOS 12.0 or higher, Apple Silicon
+
+Not targets: Linux, WebGL, UWP, Mono, the iOS simulator, and Intel Mac. An older Linux library is still in the package. Linux is not a supported player.
+
+The minimum editor is Unity 2021.3. CI tests Android IL2CPP on 2021.3.36f1, 2021.3.45f2, 2022.3.62f2, 2023.2.20f1, 6000.0.63f1, 6000.1.17f1, and 6000.2.12f1. Unity 6000.6 opens the project. Platform details are in the [platform overview](https://getstream.io/video/docs/unity/platforms/overview/).
 
 <p align="center">
   <img alt="Cross-platform support" src="ReadmeAssets/stream_unity_cross_platform.jpg"/>
@@ -45,73 +60,102 @@ Stream's Video SDK for Unity allows you to easily build any type of video or aud
 
 ## &#9889; How to install
 
-1. Open Unity's Package Manager (Unity Editor Top Bar -> Window -> Package Manager)
-2. Click the "+" button in the top left corner of the Package Manager
-3. Select `Add package from git URL...`
-4. Paste in the following url and click the `Add` button:
+Pin version `1.0.0`.
+
+Unity Package Manager, **Add package from git URL**:
+
 ```
-https://github.com/GetStream/stream-video-unity.git?path=/Packages/StreamVideo
+https://github.com/GetStream/stream-video-unity.git?path=/Packages/StreamVideo#1.0.0
 ```
 
-More information [here](https://getstream.io/video/docs/unity/basics/installation/).
+Or in `Packages/manifest.json`:
+
+```
+"io.getstream.video": "https://github.com/GetStream/stream-video-unity.git?path=/Packages/StreamVideo#1.0.0"
+```
+
+More information is in the [installation guide](https://getstream.io/video/docs/unity/basics/installation/).
+
+## Quick start
+
+From the main thread, in this order:
+
+1. `StreamVideoClient.CreateDefaultClient`
+2. Connect with `ITokenProvider`
+3. `JoinCallAsync`
+4. Bind tracks with `GetTracks`, then `TrackAdded`
+5. `RequestCapturePermissionAsync` on mobile devices before capture
+
+What 1.0 does not do is listed in [Limits](https://getstream.io/video/docs/unity/guides/limits/).
+
+```csharp
+var client = StreamVideoClient.CreateDefaultClient();
+var tokenProvider = new StreamDependenciesFactory().CreateTokenProvider(
+    userId => new Uri($"https://example.com/token?user_id={Uri.EscapeDataString(userId)}"));
+await client.ConnectUserAsync("api-key", "user-id", tokenProvider);
+var call = await client.JoinCallAsync(StreamCallType.Default, "my-call-id", create: true, ring: false, notify: false);
+
+foreach (var participant in call.Participants)
+{
+    foreach (var track in participant.GetTracks())
+    {
+        BindTrack(participant, track);
+    }
+
+    participant.TrackAdded += BindTrack;
+}
+
+await client.VideoDeviceManager.RequestCapturePermissionAsync();
+await client.AudioDeviceManager.RequestCapturePermissionAsync();
+```
 
 ## 📕 Tutorials
-
-With Stream's video components, you can use our SDK to build in-app video calling, audio rooms, audio calls, or live streaming. The best place to get started is with our tutorials:
 
 - **[Video & Audio Calling Tutorial](https://getstream.io/video/docs/unity/tutorials/video-calling/)**
 - **[Audio Rooms Tutorial](https://getstream.io/video/docs/unity/tutorials/audio-room/)**
 
-## 👔 Sample Project
+## 👔 Samples
 
-Our SDK includes a sample project showing how to build a simple video streaming app between multiple participants.
+The package includes two samples. Import them from Package Manager. Steps are in the [example project guide](https://getstream.io/video/docs/unity/basics/example-project/).
 
-Read **[here](https://getstream.io/video/docs/unity/basics/example-project/)** on how to import the sample project.
+- **Video & Audio Chat Example Project** (`Samples~/VideoChat`)
+- **Video Chat UI Toolkit Example** (`Samples~/VideoChatUIToolkit`)
 
 ## 👩‍💻 Free for Makers 👨‍💻
 
 Stream is free for most side and hobby projects. To qualify, your project/company needs to have < 5 team members and < $10k in monthly revenue. Makers get $100 in monthly credit for video for free.
-For more details, check out the [Maker Account](https://getstream.io/maker-account?utm_source=Github&utm_medium=Github_Repo_Content_Ad&utm_content=Developer&utm_campaign=Github_Android_Video_SDK&utm_term=DevRelOss).
+For more details, check out the [Maker Account](https://getstream.io/maker-account?utm_source=Github&utm_medium=Github_Repo_Content_Ad&utm_content=Developer&utm_campaign=Github_Unity_Video_SDK&utm_term=DevRelOss).
 
-## 💡 Supported Features 💡
+## 💡 Supported features 💡
 
-Here are some of the features we support:
+The 1.0 Unity client supports:
 
-* Developer experience: Great SDKs, docs, tutorials and support so you can build quickly
-* Edge network: Servers around the world ensure optimal latency and reliability
-* Security & Privacy: Based in USA and EU, Soc2 certified, GDPR compliant
-* Dynascale: Automatically switch resolutions, fps, bitrate, codecs and paginate video on large calls
-* Screensharing
-* Active speaker
-* Custom events
-* Geofencing
-* Notifications and ringing calls
-* Opus DTX & Red for reliable audio
-* Webhooks & SQS
-* Backstage mode
-* Flexible permissions system
-* Joining calls by ID, link or invite
-* Enabling and disabling audio and video when in calls
-* Enabling and disabling camera in calls
-* Enabling and disabling speakerphone in calls
-* Push notification providers support
-* Call recording
-* Broadcasting to HLS
+- Calls and audio rooms
+- Create, join, and end a call by ID
+- Ring members when joining, and accept or reject a ringing call
+- Livestream go-live
+- Receiving a screen share
+- Enabling and disabling the camera and microphone during a call
+- Local and server mute
+- Active speaker
+- Pinning participants locally
+- Reactions and custom events
+- Custom data
+- Permissions
+- Block and unblock participants
+- Recording start and stop
+- HLS start and stop
+- Automatic reconnect
+- Adaptive receive quality
+- Opus DTX and RED
+- Background blur on Android and iOS
 
-### Dynascale 2.0
-
-- currently we support selecting which of the 3 video quality layers you want to send: f, h and q.
-
-## 💼 We are hiring!
-
-We've recently closed a [\$38 million Series B funding round](https://techcrunch.com/2021/03/04/stream-raises-38m-as-its-chat-and-activity-feed-apis-power-communications-for-1b-users/) and we keep actively growing.
-Our APIs are used by more than a billion end-users, and you'll have a chance to make a huge impact on the product within a team of the strongest engineers all over the world.
-Check out our current openings and apply via [Stream's website](https://getstream.io/team/#jobs).
+The server adapts published video and can pause a remote video. Control subscriptions with `SetIncomingVideoEnabled` and `UpdateRequestedVideoResolution`.
 
 ## License
 
 ```
-Copyright (c) 2014-2023 Stream.io Inc. All rights reserved.
+Copyright (c) 2014-2026 Stream.io Inc. All rights reserved.
 
 Licensed under the Stream License;
 you may not use this file except in compliance with the License.

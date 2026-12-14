@@ -3,7 +3,6 @@
     "rootNamespace": "",
     "references": [
         "StreamVideo.Libs",
-        "Unity.WebRTC",
         "Unity.TextMeshPro",
         "StreamVideo.Core"
     ],

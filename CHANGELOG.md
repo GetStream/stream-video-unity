@@ -2,7 +2,7 @@ Unreleased:
 
 ### Breaking Changes
 
-The public API is frozen for 1.0. See `docs/api-review-1.0.md` for the reasoning and the threading contract.
+The public API is frozen for 1.0. Upgrade notes: https://getstream.io/video/docs/unity/guides/upgrade-to-1-0/. The threading contract is at https://getstream.io/video/docs/unity/guides/client-lifecycle/.
 
 - `IStreamCall.MuteSelf` and `MuteOthers` are replaced by `MuteSelfAsync` and `MuteOthersAsync`, which return `Task` and fail when the server rejects the request. Await them, or call `.LogIfFailed()` from `StreamVideo.Libs.Utils`
 - `IStreamCall.StartHLS` and `StopHLS` are renamed to `StartHLSAsync` and `StopHLSAsync`

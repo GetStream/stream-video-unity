@@ -1,18 +1,45 @@
-﻿using StreamVideo.Core;
-using StreamVideo.Libs.Auth;
+﻿using System;
+using System.Threading.Tasks;
+using StreamVideo.Core;
+using StreamVideo.Core.StatefulModels;
+using StreamVideo.Core.StatefulModels.Tracks;
+using StreamVideo.Libs;
+using UnityEngine.UI;
 
 namespace StreamVideoDocsCodeSamples.Other
 {
     internal class GithubRepoCodeExamples
     {
-        public async void PromoImageSetup()
+        public async Task QuickStartAsync()
         {
-            var credentials = new AuthCredentials("api-key", "user-id", "user-token");
-            var callId = "my-call-id";
-            
             var client = StreamVideoClient.CreateDefaultClient();
-            await client.ConnectUserAsync(credentials);
-            await client.JoinCallAsync(StreamCallType.Default, callId, create: true, ring: true, notify: false);
+            var tokenProvider = new StreamDependenciesFactory().CreateTokenProvider(
+                userId => new Uri($"https://example.com/token?user_id={Uri.EscapeDataString(userId)}"));
+            await client.ConnectUserAsync("api-key", "user-id", tokenProvider);
+            var call = await client.JoinCallAsync(StreamCallType.Default, "my-call-id", create: true, ring: false, notify: false);
+
+            foreach (var participant in call.Participants)
+            {
+                foreach (var track in participant.GetTracks())
+                {
+                    BindTrack(participant, track);
+                }
+
+                participant.TrackAdded += BindTrack;
+            }
+
+            await client.VideoDeviceManager.RequestCapturePermissionAsync();
+            await client.AudioDeviceManager.RequestCapturePermissionAsync();
         }
+
+        private void BindTrack(IStreamVideoCallParticipant participant, IStreamTrack track)
+        {
+            if (track is StreamVideoTrack videoTrack)
+            {
+                videoTrack.SetRenderTarget(_rawImage);
+            }
+        }
+
+        private RawImage _rawImage;
     }
 }

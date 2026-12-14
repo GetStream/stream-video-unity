@@ -65,7 +65,7 @@ namespace StreamVideoDocsCodeSamples._03_guides
             
             streamCall.PinLocally(participant);
 
-            var isPinned = streamCall.IsPinnedLocally(participant);
+            var isPinned = streamCall.IsPinned(participant);
             var isPinnedLocally = streamCall.IsPinnedLocally(participant);
             var isPinnedRemotely = streamCall.IsPinnedRemotely(participant);
         }

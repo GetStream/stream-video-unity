@@ -4,7 +4,6 @@ using StreamVideo.Core;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.StatefulModels.Tracks;
 using UnityEngine;
-using UnityEngine.Android;
 using UnityEngine.UI;
 
 namespace StreamVideoDocsCodeSamples._01_basics
@@ -158,27 +157,12 @@ namespace StreamVideoDocsCodeSamples._01_basics
             _client.AudioDeviceManager.Disable();
         }
 
-        public void RequestMicrophonePermissionsIOSandWebGL()
+        public async Task RequestMicrophonePermission()
         {
-            // Request microphone permissions
-            Application.RequestUserAuthorization(UserAuthorization.Microphone);
-
-            // Check if user granted microphone permission
-            if (!Application.HasUserAuthorization(UserAuthorization.Microphone))
+            var permission = await _client.AudioDeviceManager.RequestCapturePermissionAsync();
+            if (permission != StreamVideo.Core.DeviceManagers.CapturePermissionStatus.Granted)
             {
-                // Notify user that microphone permission was not granted and the microphone capturing will not work.
-            }
-        }
-
-        public void RequestMicrophonePermissionsAndroid()
-        {
-            // Request microphone permissions
-            Permission.RequestUserPermission(Permission.Microphone);
-
-            // Check if user granted microphone permission
-            if (!Permission.HasUserAuthorizedPermission(Permission.Microphone))
-            {
-                // Notify user that microphone permission was not granted and the microphone capturing will not work.
+                Debug.LogWarning($"Microphone permission was not granted ({permission}).");
             }
         }
 
@@ -212,27 +196,12 @@ namespace StreamVideoDocsCodeSamples._01_basics
             _client.VideoDeviceManager.Disable();
         }
 
-        public void RequestCameraPermissionsIOSandWebGL()
+        public async Task RequestCameraPermission()
         {
-            // Request camera permissions
-            Application.RequestUserAuthorization(UserAuthorization.WebCam);
-
-            // Check if user granted camera permission
-            if (!Application.HasUserAuthorization(UserAuthorization.WebCam))
+            var permission = await _client.VideoDeviceManager.RequestCapturePermissionAsync();
+            if (permission != StreamVideo.Core.DeviceManagers.CapturePermissionStatus.Granted)
             {
-                // Notify user that camera permission was not granted and the camera capturing will not work.
-            }
-        }
-
-        public void RequestCameraPermissionsAndroid()
-        {
-            // Request camera permissions
-            Permission.RequestUserPermission(Permission.Camera);
-
-            // Check if user granted camera permission
-            if (!Permission.HasUserAuthorizedPermission(Permission.Camera))
-            {
-                // Notify user that camera permission was not granted and the camera capturing will not work.
+                Debug.LogWarning($"Camera permission was not granted ({permission}).");
             }
         }
 

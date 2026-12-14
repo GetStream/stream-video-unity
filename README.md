@@ -135,7 +135,7 @@ The 1.0 Unity client supports:
 - Ring members when joining, and accept or reject a ringing call
 - Livestream go-live
 - Receiving a screen share
-- Camera and microphone on and off
+- Enabling and disabling the camera and microphone during a call
 - Local and server mute
 - Active speaker
 - Pinning participants locally

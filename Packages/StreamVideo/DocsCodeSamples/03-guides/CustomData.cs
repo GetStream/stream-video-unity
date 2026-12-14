@@ -1,5 +1,7 @@
-﻿using System.Linq;
+﻿using System.Collections.Generic;
+using System.Linq;
 using StreamVideo.Core;
+using UnityEngine;
 
 namespace StreamVideoDocsCodeSamples._03_guides
 {
@@ -19,9 +21,13 @@ namespace StreamVideoDocsCodeSamples._03_guides
             var sampleStruct = new SampleStruct(name: "Peter", age: 27);
             
             await streamCall.CustomData.SetAsync("my_custom_type", sampleStruct); // custom type
+
+            await streamCall.CustomData.SetManyAsync(new (string key, object value)[]
+            {
+                ("stage", "finals"),
+                ("round", 3)
+            });
         }
-        
-        //StreamTodo: provide examples on SetManyAsync
         
         public async void ReadCallCustomData()
         {
@@ -30,17 +36,35 @@ namespace StreamVideoDocsCodeSamples._03_guides
             // Reading custom data
             var myNumber = streamCall.CustomData.Get<int>("my_number"); // int type
             var myString = streamCall.CustomData.Get<string>("my_string"); // string type
-            var myCustomType = streamCall.CustomData.Get<SampleStruct>("my_custom_type"); // custom type
+            if (streamCall.CustomData.TryGet<SampleStruct>("my_custom_type", out var myCustomType))
+            {
+                Debug.Log($"{myCustomType.Name}, {myCustomType.Age}");
+            }
+
+            if (streamCall.CustomData.ContainsKey("stage"))
+            {
+                Debug.Log($"Total keys: {streamCall.CustomData.Count}");
+                foreach (var key in streamCall.CustomData.Keys)
+                {
+                    Debug.Log(key);
+                }
+            }
+
+            Debug.Log($"{myNumber} {myString}");
         }
         
         public async void WriteCallParticipantCustomData()
         {
-            var streamCall = await _client.GetOrCreateCallAsync(StreamCallType.Default, "my-call-id");
-            
-            // Get sample call participant
-            var participant = streamCall.Participants.First();
-            
-            // Writing custom data
+            var streamCall = await _client.JoinCallAsync(StreamCallType.Default, "my-call-id", create: true, ring: false, notify: false);
+            var participant = streamCall.GetLocalParticipant();
+
+            await participant.CustomData.SetAsync("team", "blue");
+            await participant.CustomData.SetManyAsync(new (string key, object value)[]
+            {
+                ("ready", true),
+                ("seat", 2)
+            });
+
             await participant.CustomData.SetAsync("my_number", 34); // int type
             await participant.CustomData.SetAsync("my_string", "hello"); // string type
 
@@ -57,9 +81,13 @@ namespace StreamVideoDocsCodeSamples._03_guides
             var participant = streamCall.Participants.First();
 
             // Reading custom data
-            var myNumber = participant.CustomData.Get<int>("my_number"); // int type
-            var myString = participant.CustomData.Get<string>("my_string"); // string type
-            var myCustomType = participant.CustomData.Get<SampleStruct>("my_custom_type"); // custom type
+            if (participant.CustomData.TryGet<string>("team", out var team))
+            {
+                Debug.Log($"Participant team: {team}");
+            }
+
+            var seat = participant.CustomData.Get<int>("seat");
+            Debug.Log(seat);
         }
         
         private IStreamVideoClient _client;

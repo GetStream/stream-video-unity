@@ -1,5 +1,6 @@
 ﻿using System.Collections.Generic;
 using StreamVideo.Core;
+using UnityEngine;
 using StreamVideo.Core.QueryBuilders.Filters;
 using StreamVideo.Core.QueryBuilders.Filters.CallMembers;
 using StreamVideo.Core.QueryBuilders.Sort;
@@ -57,18 +58,20 @@ namespace StreamVideoDocsCodeSamples._03_guides
 
             var filters = new List<IFieldFilterRule>
             {
-                CallMemberFilter.Role.EqualsTo("admin")
+                CallMemberFilter.Role.EqualsTo("admin"),
+                CallMemberFilter.Custom("tag").EqualsTo("vip")
             };
-            var result = await streamCall.QueryMembersAsync(filters, CallMemberSort.OrderByDescending(CallMemberSortField.LastActive), limit: 25);
+            var sort = CallMemberSort.OrderByDescending(CallMemberSortField.LastActive)
+                .ThenByAscending(CallMemberSortField.CustomField("field"));
+            var result = await streamCall.QueryMembersAsync(filters, sort, limit: 25);
 
-            // queried members, depending on how many members satisfy the filter this can be only a subset or a single "page" of results
             var members = result.Members;
 
-            // In order to get the next "page" of results, use this token as a "next" argument in the QueryMembersAsync method
-            var next = result.Next;
-
-            // In order to get the previous "page" of results, use this token as a "prev" argument in the QueryMembersAsync method
-            var prev = result.Prev;
+            // In 1.0, Next and Prev are swapped on QueryMembersResult.
+            var nextPageCursor = result.Prev;
+            var prevPageCursor = result.Next;
+            var nextPage = await streamCall.QueryMembersAsync(filters, sort, limit: 25, next: nextPageCursor);
+            Debug.Log($"{members.Count} {prevPageCursor} {nextPage.Members.Count}");
         }
         
         private IStreamVideoClient _client;

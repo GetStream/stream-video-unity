@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using UnityEngine;
 using StreamVideo.Core.QueryBuilders.Filters.Calls;
 using StreamVideo.Core.QueryBuilders.Sort.Calls;
 using StreamVideo.Core;
@@ -21,14 +22,13 @@ namespace StreamVideoDocsCodeSamples._03_guides
 
             var result = await _client.QueryCallsAsync(filters, CallSort.OrderByDescending(CallSortField.CreatedAt), limit: 25);
 
-            // queried calls, depending on how many calls satisfy the filter this can be only a subset or a single "page" of results
-            var members = result.Calls;
+            var calls = result.Calls;
 
-            // In order to get the next "page" of results, use this token as a "next" argument in the QueryCallsAsync method
-            var next = result.Next;
-
-            // In order to get the previous "page" of results, use this token as a "prev" argument in the QueryCallsAsync method
-            var prev = result.Prev;
+            // In 1.0, Next and Prev are swapped on QueryCallsResult.
+            var nextPageCursor = result.Prev;
+            var prevPageCursor = result.Next;
+            var nextPage = await _client.QueryCallsAsync(filters, CallSort.OrderByDescending(CallSortField.CreatedAt), limit: 25, next: nextPageCursor);
+            Debug.Log($"{calls.Count} {prevPageCursor} {nextPage.Calls.Count}");
         }
         
         public async void QueryCallsThatWillStartSoon()

@@ -102,12 +102,6 @@ namespace StreamVideo.Core.StatefulModels.Tracks
             TargetAudioSource.Play();
         }
 
-        private protected override void OnDisposing()
-        {
-            _track?.Dispose();
-            base.OnDisposing();
-        }
-
         private readonly AudioStreamTrack _track;
     }
 }

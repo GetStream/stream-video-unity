@@ -7,6 +7,9 @@ using NUnit.Framework;
 using StreamVideo.Libs.PackageXmlInstaller;
 using UnityEditor;
 using UnityEngine;
+#if UNITY_6000_5_OR_NEWER
+using UnityEngine.Assemblies;
+#endif
 
 namespace StreamVideo.Tests.Editor
 {
@@ -119,7 +122,11 @@ namespace StreamVideo.Tests.Editor
             var baseType = typeof(PackageXmlInstallerBase);
             var inheritors = new List<Type>();
 
+#if UNITY_6000_5_OR_NEWER
+            foreach (var assembly in CurrentAssemblies.GetLoadedAssemblies())
+#else
             foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+#endif
             {
                 try
                 {

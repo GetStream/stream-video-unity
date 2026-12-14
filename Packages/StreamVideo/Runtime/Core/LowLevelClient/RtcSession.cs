@@ -956,7 +956,7 @@ namespace StreamVideo.Core.LowLevelClient
                 _reconnectReason = string.Empty;
                 _lastJoinedSessionId = SessionId.ToString();
 
-                if (UseNativeAudioBindings)
+                if (UseNativeAudioBindings && !isFast)
                 {
                     //StreamTODO: Either use UseNativeAudioBindings const or STREAM_NATIVE_AUDIO flag but not both. Once we replace the webRTC package we could remove STREAM_NATIVE_AUDIO
 #if STREAM_NATIVE_AUDIO
@@ -2233,7 +2233,7 @@ namespace StreamVideo.Core.LowLevelClient
             var rtcSessionDescription = new RTCSessionDescription
             {
                 type = RTCSdpType.Offer,
-                sdp = subscriberOffer.Sdp
+                sdp = _sdpMungeUtils.AddSubscriberSyncGroups(subscriberOffer.Sdp)
             };
 
             try
@@ -3108,6 +3108,12 @@ namespace StreamVideo.Core.LowLevelClient
 
         private void OnSubscriberStreamAdded(MediaStream mediaStream)
         {
+            if (mediaStream.Id != null &&
+                mediaStream.Id.StartsWith(SdpMungeUtils.SyncStreamIdPrefix, StringComparison.Ordinal))
+            {
+                return;
+            }
+
             if (!TryParseSubscriberStreamId(mediaStream.Id, out var trackPrefix, out var trackTypeKey))
             {
                 _logs.Error($"Malformed subscriber stream ID: {mediaStream.Id}");

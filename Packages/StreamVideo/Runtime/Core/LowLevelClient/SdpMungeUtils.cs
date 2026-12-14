@@ -10,6 +10,93 @@ namespace StreamVideo.Core.LowLevelClient
     /// </summary>
     internal class SdpMungeUtils
     {
+        public const string SyncStreamIdPrefix = "__stream_sync_";
+        private const string AvSyncStreamIdPrefix = "__stream_sync_av:";
+        private const string ScreenSyncStreamIdPrefix = "__stream_sync_screen:";
+
+        public string AddSubscriberSyncGroups(string sdp)
+        {
+            if (string.IsNullOrEmpty(sdp) ||
+                sdp.IndexOf("TRACK_TYPE_", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                return sdp;
+            }
+
+            var sb = new StringBuilder(sdp.Length + 256);
+            var seenSyncMsids = new HashSet<string>(StringComparer.Ordinal);
+            var sectionHasSyncMsid = false;
+
+            var pos = 0;
+            while (pos < sdp.Length)
+            {
+                var lineEnd = sdp.IndexOf('\n', pos);
+                var hasNewline = lineEnd >= 0;
+                var nextPos = hasNewline ? lineEnd + 1 : sdp.Length;
+                var rawLen = (hasNewline ? lineEnd : sdp.Length) - pos;
+                var hasCr = rawLen > 0 && sdp[pos + rawLen - 1] == '\r';
+                var contentLen = hasCr ? rawLen - 1 : rawLen;
+                var line = sdp.Substring(pos, contentLen);
+                var lineEnding = hasNewline ? (hasCr ? "\r\n" : "\n") : string.Empty;
+
+                if (line.StartsWith("m=", StringComparison.Ordinal))
+                {
+                    sectionHasSyncMsid = false;
+                }
+                else if (line.StartsWith("a=msid:" + SyncStreamIdPrefix, StringComparison.Ordinal))
+                {
+                    sectionHasSyncMsid = true;
+                }
+                else if (!sectionHasSyncMsid && line.StartsWith("a=msid:", StringComparison.Ordinal))
+                {
+                    var msidValue = line.Substring(7);
+                    var spacePos = msidValue.IndexOf(' ');
+                    if (spacePos > 0 && spacePos + 1 < msidValue.Length)
+                    {
+                        var streamId = msidValue.Substring(0, spacePos);
+                        var trackId = msidValue.Substring(spacePos + 1);
+                        var firstColon = streamId.IndexOf(':');
+                        if (firstColon > 0 && firstColon + 1 < streamId.Length)
+                        {
+                            var trackPrefix = streamId.Substring(0, firstColon);
+                            var secondColon = streamId.IndexOf(':', firstColon + 1);
+                            var trackTypeKey = secondColon < 0
+                                ? streamId.Substring(firstColon + 1)
+                                : streamId.Substring(firstColon + 1, secondColon - (firstColon + 1));
+
+                            string syncStreamId = null;
+                            if (string.Equals(trackTypeKey, "TRACK_TYPE_AUDIO", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(trackTypeKey, "TRACK_TYPE_VIDEO", StringComparison.OrdinalIgnoreCase))
+                            {
+                                syncStreamId = AvSyncStreamIdPrefix + trackPrefix;
+                            }
+                            else if (
+                                string.Equals(trackTypeKey, "TRACK_TYPE_SCREEN_SHARE", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(trackTypeKey, "TRACK_TYPE_SCREEN_SHARE_AUDIO", StringComparison.OrdinalIgnoreCase))
+                            {
+                                syncStreamId = ScreenSyncStreamIdPrefix + trackPrefix;
+                            }
+
+                            if (!string.IsNullOrEmpty(syncStreamId) &&
+                                seenSyncMsids.Add(syncStreamId + " " + trackId))
+                            {
+                                sb.Append("a=msid:")
+                                    .Append(syncStreamId)
+                                    .Append(' ')
+                                    .Append(trackId)
+                                    .Append(lineEnding);
+                                sectionHasSyncMsid = true;
+                            }
+                        }
+                    }
+                }
+
+                sb.Append(sdp, pos, nextPos - pos);
+                pos = nextPos;
+            }
+
+            return sb.ToString();
+        }
+
         public string ModifySdp(string sdp, bool enableRed, bool enableDtx)
         {
             if (!enableRed && !enableDtx)

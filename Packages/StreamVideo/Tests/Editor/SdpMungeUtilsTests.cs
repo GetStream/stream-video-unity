@@ -70,6 +70,18 @@ namespace StreamVideo.Tests.Editor
                 "a=msid:__stream_sync_screen:peer1 screen-track-3",
                 "a=msid:peer1:TRACK_TYPE_SCREEN_SHARE:t3 screen-track-3",
             }));
+
+            const string unterminatedSdp =
+                "v=0\r\n" +
+                "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n" +
+                "a=msid:peer1:TRACK_TYPE_AUDIO:t1 audio-track-1";
+            Assert.That(
+                utils.AddSubscriberSyncGroups(unterminatedSdp),
+                Is.EqualTo(
+                    "v=0\r\n" +
+                    "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n" +
+                    "a=msid:__stream_sync_av:peer1 audio-track-1\r\n" +
+                    "a=msid:peer1:TRACK_TYPE_AUDIO:t1 audio-track-1"));
         }
 
         private const string SampleSdp = @"v=0

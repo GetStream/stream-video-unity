@@ -25,6 +25,7 @@ namespace StreamVideo.Core.LowLevelClient
             var sb = new StringBuilder(sdp.Length + 256);
             var seenSyncMsids = new HashSet<string>(StringComparer.Ordinal);
             var sectionHasSyncMsid = false;
+            var defaultLineEnding = sdp.IndexOf("\r\n", StringComparison.Ordinal) >= 0 ? "\r\n" : "\n";
 
             var pos = 0;
             while (pos < sdp.Length)
@@ -36,7 +37,7 @@ namespace StreamVideo.Core.LowLevelClient
                 var hasCr = rawLen > 0 && sdp[pos + rawLen - 1] == '\r';
                 var contentLen = hasCr ? rawLen - 1 : rawLen;
                 var line = sdp.Substring(pos, contentLen);
-                var lineEnding = hasNewline ? (hasCr ? "\r\n" : "\n") : string.Empty;
+                var lineEnding = hasNewline ? (hasCr ? "\r\n" : "\n") : defaultLineEnding;
 
                 if (line.StartsWith("m=", StringComparison.Ordinal))
                 {

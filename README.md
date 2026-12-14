@@ -131,17 +131,23 @@ For more details, check out the [Maker Account](https://getstream.io/maker-accou
 The 1.0 Unity client supports:
 
 - Calls and audio rooms
+- Create, join, and end a call by ID
+- Ring members when joining, and accept or reject a ringing call
 - Livestream go-live
 - Receiving a screen share
+- Camera and microphone on and off
 - Local and server mute
+- Active speaker
 - Pinning participants locally
 - Reactions and custom events
 - Custom data
 - Permissions
+- Block and unblock participants
 - Recording start and stop
 - HLS start and stop
 - Automatic reconnect
 - Adaptive receive quality
+- Opus DTX and RED
 - Background blur on Android and iOS
 
 The server adapts published video and can pause a remote video. Control subscriptions with `SetIncomingVideoEnabled` and `UpdateRequestedVideoResolution`.

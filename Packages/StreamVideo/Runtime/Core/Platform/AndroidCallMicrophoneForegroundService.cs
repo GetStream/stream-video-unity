@@ -39,6 +39,25 @@ namespace StreamVideo.Core.Platform
             }
         }
 
+        public bool HasStartFailed
+        {
+            get
+            {
+                try
+                {
+                    using (var service = new AndroidJavaClass(ServiceClassName))
+                    {
+                        return service.CallStatic<bool>("hasStartFailed");
+                    }
+                }
+                catch (Exception exception)
+                {
+                    LogFailureOnce(exception);
+                    return false;
+                }
+            }
+        }
+
         public bool Start()
         {
             if (!Permission.HasUserAuthorizedPermission(Permission.Microphone))

@@ -26,11 +26,18 @@ public final class CallMicrophoneForegroundService extends Service {
     private static volatile boolean running;
     private static volatile boolean keepAlive;
     private static volatile boolean taskRemoved;
+    // startForeground threw. A start that has not reached onStartCommand yet leaves this false
+    // so the caller can retry. Cleared when a start is requested, when it succeeds, and on stop.
+    private static volatile boolean startFailed;
     private static volatile Context appContext;
     private boolean foregroundStarted;
 
     public static boolean isRunning() {
         return running;
+    }
+
+    public static boolean hasStartFailed() {
+        return startFailed;
     }
 
     public static boolean isTaskRemoved() {
@@ -51,6 +58,7 @@ public final class CallMicrophoneForegroundService extends Service {
             return;
         }
 
+        startFailed = false;
         keepAlive = true;
     }
 
@@ -61,6 +69,7 @@ public final class CallMicrophoneForegroundService extends Service {
     public static void requestStop() {
         keepAlive = false;
         running = false;
+        startFailed = false;
         Context context = appContext;
         if (context != null) {
             context.stopService(new Intent(context, CallMicrophoneForegroundService.class));
@@ -96,6 +105,7 @@ public final class CallMicrophoneForegroundService extends Service {
             Log.e(TAG, "Unable to keep the microphone running in the background.", error);
             running = false;
             keepAlive = false;
+            startFailed = true;
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -107,6 +117,7 @@ public final class CallMicrophoneForegroundService extends Service {
         }
 
         running = true;
+        startFailed = false;
         return START_NOT_STICKY;
     }
 

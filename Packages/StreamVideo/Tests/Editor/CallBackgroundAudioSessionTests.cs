@@ -163,6 +163,8 @@ namespace StreamVideo.Tests.Editor
             public int Stops { get; private set; }
             public bool IsRunning { get; private set; }
 
+            public bool HasStartFailed => false;
+
             public bool Start()
             {
                 Starts++;

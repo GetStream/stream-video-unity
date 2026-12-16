@@ -15,6 +15,13 @@ namespace StreamVideo.Core.Platform
     {
         public const float RetrySeconds = 1f;
 
+        /// <summary>
+        /// Accepted starts that <see cref="ICallMicrophoneForegroundService.HasStartFailed"/> reports,
+        /// including the first. After this many, ticks stop calling <c>Start</c> until the app resumes
+        /// or the call no longer needs the microphone.
+        /// </summary>
+        internal const int MaxFailedForegroundStarts = 3;
+
         public static CallMicrophoneBackgroundKeeper Create(ILogs logs)
             => new CallMicrophoneBackgroundKeeper(CallMicrophoneForegroundServices.Create(logs));
 
@@ -41,6 +48,9 @@ namespace StreamVideo.Core.Platform
                 return;
             }
 
+            // A permanent startForeground failure stops the 1s retry. Coming back to the app is a
+            // new chance: the activity can start a foreground service again.
+            _failedStarts = 0;
             _service.NotifyApplicationResumed();
         }
 
@@ -73,9 +83,16 @@ namespace StreamVideo.Core.Platform
             }
 
             // A start that was accepted and never became running is retried. One that is still in
-            // flight is left alone until this interval elapses.
+            // flight is left alone until this interval elapses. startForeground throwing is not a
+            // slow start: the service has already stopped itself, and another start each second
+            // only repeats that failure.
             if (ShouldHold && _pendingStart && !_service.IsRunning)
             {
+                if (_service.HasStartFailed)
+                {
+                    _failedStarts++;
+                }
+
                 _pendingStart = false;
             }
 
@@ -107,10 +124,11 @@ namespace StreamVideo.Core.Platform
             {
                 _holding = true;
                 _pendingStart = false;
+                _failedStarts = 0;
                 return;
             }
 
-            if (_pendingStart)
+            if (_pendingStart || _failedStarts >= MaxFailedForegroundStarts)
             {
                 return;
             }
@@ -127,6 +145,7 @@ namespace StreamVideo.Core.Platform
         private void Release()
         {
             _pendingStart = false;
+            _failedStarts = 0;
             if (!_holding)
             {
                 return;
@@ -143,6 +162,7 @@ namespace StreamVideo.Core.Platform
         private CallingState _state;
         private bool _holding;
         private bool _pendingStart;
+        private int _failedStarts;
         private bool _audioSuspended;
         private bool _disposed;
         private float _nextAttemptAt;
@@ -175,6 +195,13 @@ namespace StreamVideo.Core.Platform
     internal interface ICallMicrophoneForegroundService
     {
         bool IsRunning { get; }
+
+        /// <summary>
+        /// True after the platform accepted <see cref="Start"/> and then <c>startForeground</c> failed,
+        /// so the service stopped itself. False while a start is still in flight, while the service
+        /// is running, and after <see cref="Stop"/>. A slow start leaves this false.
+        /// </summary>
+        bool HasStartFailed { get; }
 
         /// <summary>
         /// Starts the service. Returns true when the platform accepted the request, including when
@@ -212,6 +239,8 @@ namespace StreamVideo.Core.Platform
     internal sealed class NoopCallMicrophoneForegroundService : ICallMicrophoneForegroundService
     {
         public bool IsRunning { get; private set; }
+
+        public bool HasStartFailed => false;
 
         public bool Start()
         {

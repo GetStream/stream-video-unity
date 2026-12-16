@@ -249,6 +249,70 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_foreground_start_keeps_failing_expect_retries_then_no_further_starts()
+        {
+            _service.ReportStartFailed = true;
+            _keeper.OnCallingStateChanged(CallingState.Joined, 10f);
+
+            for (var attempt = 1; attempt < CallMicrophoneBackgroundKeeper.MaxFailedForegroundStarts; attempt++)
+            {
+                _keeper.Tick(10f + attempt);
+            }
+
+            var startsAtLimit = _service.Starts;
+            _keeper.Tick(10f + CallMicrophoneBackgroundKeeper.MaxFailedForegroundStarts);
+            _keeper.Tick(20f);
+
+            Assert.That(startsAtLimit, Is.EqualTo(CallMicrophoneBackgroundKeeper.MaxFailedForegroundStarts),
+                "A startForeground failure is retried a few times in case it was transient.");
+            Assert.That(_service.Starts, Is.EqualTo(startsAtLimit),
+                "Further ticks must not start a service that already failed to enter the foreground.");
+            Assert.That(_service.Stops, Is.EqualTo(0),
+                "Giving up does not stop a service the platform already stopped.");
+        }
+
+        [Test]
+        public void When_foreground_start_fails_then_resume_expect_another_attempt()
+        {
+            _service.ReportStartFailed = true;
+            _keeper.OnCallingStateChanged(CallingState.Joined, 10f);
+            for (var second = 1; second <= CallMicrophoneBackgroundKeeper.MaxFailedForegroundStarts; second++)
+            {
+                _keeper.Tick(10f + second);
+            }
+
+            var startsAfterGiveUp = _service.Starts;
+            _service.ReportStartFailed = false;
+            _keeper.NotifyApplicationResumed();
+            _keeper.OnCallingStateChanged(CallingState.Joined, 30f);
+
+            Assert.That(_service.Starts, Is.EqualTo(startsAfterGiveUp + 1),
+                "Returning to the app tries the microphone service again.");
+            Assert.That(_service.IsRunning, Is.True,
+                "A start that succeeds after resume is running.");
+        }
+
+        [Test]
+        public void When_foreground_start_fails_then_new_call_expect_service_starts()
+        {
+            _service.ReportStartFailed = true;
+            _keeper.OnCallingStateChanged(CallingState.Joined, 10f);
+            for (var second = 1; second <= CallMicrophoneBackgroundKeeper.MaxFailedForegroundStarts; second++)
+            {
+                _keeper.Tick(10f + second);
+            }
+
+            _keeper.OnCallingStateChanged(CallingState.Left, 20f);
+            _service.ReportStartFailed = false;
+            _keeper.OnCallingStateChanged(CallingState.Joining, 21f);
+
+            Assert.That(_service.Stops, Is.EqualTo(1),
+                "Leaving still stops a hold that gave up on startForeground.");
+            Assert.That(_service.IsRunning, Is.True,
+                "A later call starts the microphone service again.");
+        }
+
+        [Test]
         public void When_disposed_expect_service_stops_and_later_calls_do_not_start_it()
         {
             _keeper.OnCallingStateChanged(CallingState.Joined, Now);
@@ -276,7 +340,9 @@ namespace StreamVideo.Tests.Editor
             public int Stops;
             public bool CanStart = true;
             public bool ReportRunningOnStart = true;
+            public bool ReportStartFailed;
             public bool IsRunning { get; private set; }
+            public bool HasStartFailed { get; private set; }
 
             public bool Start()
             {
@@ -284,10 +350,19 @@ namespace StreamVideo.Tests.Editor
                 if (!CanStart)
                 {
                     IsRunning = false;
+                    HasStartFailed = false;
                     return false;
                 }
 
                 Starts++;
+                if (ReportStartFailed)
+                {
+                    IsRunning = false;
+                    HasStartFailed = true;
+                    return true;
+                }
+
+                HasStartFailed = false;
                 if (ReportRunningOnStart)
                 {
                     IsRunning = true;
@@ -300,6 +375,7 @@ namespace StreamVideo.Tests.Editor
             {
                 Stops++;
                 IsRunning = false;
+                HasStartFailed = false;
             }
 
             public void NotifyApplicationResumed()

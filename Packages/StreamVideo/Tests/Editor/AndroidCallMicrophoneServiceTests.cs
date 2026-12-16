@@ -88,6 +88,16 @@ namespace StreamVideo.Tests.Editor
             Assert.That(java.IndexOf("startForeground(NOTIFICATION_ID", StringComparison.Ordinal),
                 Is.LessThan(java.IndexOf("if (!keepAlive)", StringComparison.Ordinal)),
                 "onStartCommand must call startForeground before it can stop, or Android kills the process.");
+            Assert.That(java, Does.Contain("boolean hasStartFailed()"),
+                "C# must distinguish a startForeground failure from a start that has not reported running yet.");
+            Assert.That(java.IndexOf("startFailed = true", StringComparison.Ordinal),
+                Is.GreaterThan(java.IndexOf("Unable to keep the microphone running in the background.", StringComparison.Ordinal)),
+                "startForeground failing records the failure so the keeper can stop retrying it.");
+            Assert.That(java.IndexOf("startFailed = false", StringComparison.Ordinal),
+                Is.LessThan(java.IndexOf("keepAlive = true", StringComparison.Ordinal)),
+                "A new start clears a previous failure before the service is asked to stay up.");
+            Assert.That(client, Does.Contain("hasStartFailed"),
+                "C# reads the failed-start flag before it starts the service again.");
             Assert.That(client, Does.Contain("requestStart"),
                 "C# records an accepted start before onStartCommand runs.");
             Assert.That(client, Does.Contain("requestStop"),

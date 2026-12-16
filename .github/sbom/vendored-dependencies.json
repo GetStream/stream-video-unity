@@ -1,0 +1,240 @@
+{
+  "root": {
+    "name": "stream-video-unity",
+    "supplier": "Stream",
+    "description": "Stream Video SDK for Unity, the io.getstream.video package in Packages/StreamVideo",
+    "purl": "pkg:github/GetStream/stream-video-unity",
+    "url": "https://github.com/GetStream/stream-video-unity",
+    "packageJson": "Packages/StreamVideo/package.json",
+    "licenses": [
+      {
+        "name": "Stream Source Code License Agreement",
+        "url": "https://github.com/GetStream/stream-video-unity/blob/main/LICENSE"
+      }
+    ]
+  },
+  "shippedFolders": [
+    "Packages/StreamVideo"
+  ],
+  "components": [
+    {
+      "name": "io.stream.unity.webrtc",
+      "version": "3.0.0-pre.8-stream.1",
+      "purl": "pkg:github/GetStream/io.stream.unity.webrtc",
+      "supplier": "Stream",
+      "licenses": [
+        "Apache-2.0"
+      ],
+      "description": "Stream's modified copy of Unity's com.unity.webrtc package: its C# code. The prebuilt native libraries are listed as the libwebrtc components.",
+      "versionSource": "package.json of the embedded package",
+      "packageJson": "Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc/package.json",
+      "pedigree": {
+        "ancestors": [
+          {
+            "name": "com.unity.webrtc",
+            "version": "3.0.0-pre.8",
+            "purl": "pkg:github/Unity-Technologies/com.unity.webrtc"
+          }
+        ],
+        "notes": "Modified by Stream. See NOTICE.md."
+      },
+      "paths": [
+        "Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc/package.json",
+        "Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc/Editor",
+        "Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc/Runtime/AssemblyInfo.cs",
+        "Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc/Runtime/Scripts",
+        "Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc/Runtime/Plugins/iOS/RegisterPlugin.mm"
+      ]
+    },
+    {
+      "name": "libwebrtc",
+      "version": "M116",
+      "purl": "pkg:generic/libwebrtc@M116?os=android",
+      "supplier": "Stream",
+      "description": "Prebuilt WebRTC native library for Android (arm64-v8a, x86_64), built for io.stream.unity.webrtc 3.0.0-pre.8-stream.1. What is compiled into it is not listed here.",
+      "versionSource": "The libraries contain \"WebRTC source stamp 2023-06-20T04:03:02\", and com.unity.webrtc 3.0.0-pre.8 builds WebRTC from branch-heads/5845 (M116)",
+      "properties": {
+        "getstream:package": "io.stream.unity.webrtc@3.0.0-pre.8-stream.1",
+        "getstream:webrtc-source-stamp": "2023-06-20T04:03:02"
+      },
+      "paths": [
+        "Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc/Runtime/Plugins/Android/libwebrtc.aar"
+      ]
+    },
+    {
+      "name": "libwebrtc",
+      "version": "M116",
+      "purl": "pkg:generic/libwebrtc@M116?os=ios",
+      "supplier": "Stream",
+      "description": "Prebuilt WebRTC framework for iOS (arm64), built for io.stream.unity.webrtc 3.0.0-pre.8-stream.1. What is compiled into it is not listed here.",
+      "versionSource": "The framework contains \"WebRTC source stamp 2023-06-20T04:03:02\", and com.unity.webrtc 3.0.0-pre.8 builds WebRTC from branch-heads/5845 (M116)",
+      "properties": {
+        "getstream:package": "io.stream.unity.webrtc@3.0.0-pre.8-stream.1",
+        "getstream:webrtc-source-stamp": "2023-06-20T04:03:02"
+      },
+      "paths": [
+        "Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc/Runtime/Plugins/iOS/webrtc.framework"
+      ]
+    },
+    {
+      "name": "libwebrtc",
+      "version": "M116",
+      "purl": "pkg:generic/libwebrtc@M116?os=macos",
+      "supplier": "Stream",
+      "description": "Prebuilt WebRTC native library for macOS (arm64, x86_64), built for io.stream.unity.webrtc 3.0.0-pre.8-stream.1. What is compiled into it is not listed here.",
+      "versionSource": "The library contains \"WebRTC source stamp 2023-06-20T04:03:02\", and com.unity.webrtc 3.0.0-pre.8 builds WebRTC from branch-heads/5845 (M116)",
+      "properties": {
+        "getstream:package": "io.stream.unity.webrtc@3.0.0-pre.8-stream.1",
+        "getstream:webrtc-source-stamp": "2023-06-20T04:03:02"
+      },
+      "paths": [
+        "Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc/Runtime/Plugins/macOS/libwebrtc.dylib"
+      ]
+    },
+    {
+      "name": "libwebrtc",
+      "version": "M116",
+      "purl": "pkg:generic/libwebrtc@M116?arch=x86_64&os=linux",
+      "supplier": "Stream",
+      "description": "Prebuilt WebRTC native library for Linux (x86_64), built for io.stream.unity.webrtc 3.0.0-pre.8-stream.1. What is compiled into it is not listed here.",
+      "versionSource": "The library contains \"WebRTC source stamp 2023-06-20T04:03:02\", and com.unity.webrtc 3.0.0-pre.8 builds WebRTC from branch-heads/5845 (M116)",
+      "properties": {
+        "getstream:package": "io.stream.unity.webrtc@3.0.0-pre.8-stream.1",
+        "getstream:webrtc-source-stamp": "2023-06-20T04:03:02"
+      },
+      "paths": [
+        "Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc/Runtime/Plugins/x86_64/libwebrtc.so"
+      ]
+    },
+    {
+      "name": "libwebrtc",
+      "version": "M116",
+      "purl": "pkg:generic/libwebrtc@M116?arch=x86_64&os=windows",
+      "supplier": "Stream",
+      "description": "Prebuilt WebRTC native library for Windows (x86_64), built for io.stream.unity.webrtc 3.0.0-pre.8-stream.1. What is compiled into it is not listed here.",
+      "versionSource": "The library contains \"WebRTC source stamp 2023-06-20T04:03:02\", and com.unity.webrtc 3.0.0-pre.8 builds WebRTC from branch-heads/5845 (M116)",
+      "properties": {
+        "getstream:package": "io.stream.unity.webrtc@3.0.0-pre.8-stream.1",
+        "getstream:webrtc-source-stamp": "2023-06-20T04:03:02"
+      },
+      "paths": [
+        "Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc/Runtime/Plugins/x86_64/webrtc.dll"
+      ]
+    },
+    {
+      "name": "Google.Protobuf",
+      "version": "3.24.3",
+      "purl": "pkg:nuget/Google.Protobuf@3.24.3",
+      "supplier": "Google",
+      "licenses": [
+        "BSD-3-Clause"
+      ],
+      "description": "Protocol Buffers runtime for C#, vendored as source.",
+      "versionSource": "102 of the 103 source files are identical to csharp/src/Google.Protobuf in protobuf v24.3, whose C# sources are the same as v24.4. 3.24.3 is the earliest release they match",
+      "pedigree": {
+        "ancestors": [
+          {
+            "name": "Google.Protobuf",
+            "version": "3.24.3",
+            "purl": "pkg:nuget/Google.Protobuf@3.24.3"
+          }
+        ],
+        "notes": "ProtoPreconditions.cs is modified: CheckNotNull names the calling member in its exception."
+      },
+      "paths": [
+        "Packages/StreamVideo/Runtime/Libs/Google.Protobuf"
+      ]
+    },
+    {
+      "name": "NativeWebSocket",
+      "version": "1.1.4",
+      "purl": "pkg:github/endel/NativeWebSocket@1.1.4",
+      "licenses": [
+        "Apache-2.0"
+      ],
+      "description": "WebSocket client for Unity.",
+      "versionSource": "WebSocket.cs and WebSocket.jslib are identical to tag 1.1.4",
+      "paths": [
+        "Packages/StreamVideo/Runtime/Libs/NativeWebSocket/WebSocket.cs",
+        "Packages/StreamVideo/Runtime/Libs/NativeWebSocket/WebSocket.jslib"
+      ]
+    },
+    {
+      "name": "System.Runtime.CompilerServices.Unsafe",
+      "version": "4.5.3",
+      "purl": "pkg:nuget/System.Runtime.CompilerServices.Unsafe@4.5.3",
+      "supplier": "Microsoft",
+      "licenses": [
+        "MIT"
+      ],
+      "description": "Needed by Google.Protobuf.",
+      "versionSource": "Folder name, and the DLL is byte-identical to lib/netstandard2.0 of the NuGet package 4.5.3",
+      "paths": [
+        "Packages/StreamVideo/Runtime/Libs/System/System.Runtime.CompilerServices.Unsafe"
+      ]
+    },
+    {
+      "name": "System.Threading.Tasks.Extensions",
+      "version": "4.5.1",
+      "purl": "pkg:nuget/System.Threading.Tasks.Extensions@4.5.1",
+      "supplier": "Microsoft",
+      "licenses": [
+        "MIT"
+      ],
+      "versionSource": "Byte-identical to lib/netstandard1.0 of the NuGet package 4.5.1 (file version 4.6.26606.05)",
+      "paths": [
+        "Packages/StreamVideo/Runtime/Libs/System/System.Threading.Tasks.Extensions.dll"
+      ]
+    },
+    {
+      "name": "AndroidAudioManagerWrapper",
+      "group": "io.getstream.unityaudiomanagerwrapper",
+      "supplier": "Stream",
+      "description": "Stream's prebuilt Android library (a debug build) that wraps Android's AudioManager. Its source is not in this repository, and it has no version.",
+      "versionSource": "Unknown. The AAR has no version",
+      "paths": [
+        "Packages/StreamVideo/Runtime/Libs/DeviceManagers/Plugins/Android/AndroidAudioManagerWrapper-debug.aar"
+      ]
+    },
+    {
+      "name": "segmentation-selfie",
+      "group": "com.google.mlkit",
+      "version": "16.0.0-beta6",
+      "purl": "pkg:maven/com.google.mlkit/segmentation-selfie@16.0.0-beta6",
+      "supplier": "Google",
+      "vendored": false,
+      "description": "ML Kit selfie segmentation, used by the Android background filters. Declared in build.gradle; Gradle downloads it, and its own dependencies, when the app is built. Those transitive dependencies are not listed.",
+      "versionSource": "build.gradle",
+      "paths": [
+        "Packages/StreamVideo/Runtime/Libs/BackgroundFilters/Plugins/Android/StreamBackgroundFilters.androidlib/build.gradle"
+      ]
+    },
+    {
+      "name": "com.unity.nuget.newtonsoft-json",
+      "version": "3.2.0",
+      "purl": "pkg:generic/com.unity.nuget.newtonsoft-json@3.2.0",
+      "supplier": "Unity Technologies",
+      "vendored": false,
+      "description": "Unity package dependency declared in package.json. Unity's Package Manager installs 3.2.0, or a newer version that the project asks for. 3.2.0 is synced to Newtonsoft.Json 13.0.2.",
+      "versionSource": "package.json",
+      "pedigree": {
+        "ancestors": [
+          {
+            "name": "Newtonsoft.Json",
+            "version": "13.0.2",
+            "purl": "pkg:nuget/Newtonsoft.Json@13.0.2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "com.unity.editorcoroutines",
+      "version": "1.0.0",
+      "purl": "pkg:generic/com.unity.editorcoroutines@1.0.0",
+      "supplier": "Unity Technologies",
+      "vendored": false,
+      "description": "Unity package dependency declared in package.json, for the Editor. Unity's Package Manager installs 1.0.0, or a newer version that the project asks for.",
+      "versionSource": "package.json"
+    }
+  ]
+}

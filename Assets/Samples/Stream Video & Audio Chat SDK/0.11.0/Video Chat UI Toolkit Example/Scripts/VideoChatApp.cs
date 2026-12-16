@@ -342,10 +342,12 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
             if (credentialsEmpty)
             {
-                Debug.Log("Authorization credentials were not provided. Using Stream's Demo Credentials.");
+                var userId = GetOrCreateDemoUserId();
+                Debug.Log("Authorization credentials were not provided. Using Stream's Demo Credentials for " +
+                          userId + ".");
 
                 var provider = new StreamDependenciesFactory().CreateDemoCredentialsProvider();
-                credentials = await provider.GetDemoCredentialsAsync("DemoUser", _environment);
+                credentials = await provider.GetDemoCredentialsAsync(userId, _environment);
             }
 
             await Client.ConnectUserAsync(credentials);
@@ -371,6 +373,22 @@ namespace StreamVideo.ExampleProject.UIToolkit
             {
                 ShowStartCall();
             }
+        }
+
+        // One install stays one participant across launches. Release builds keep this so each device trying a call is its own user.
+        private static string GetOrCreateDemoUserId()
+        {
+            const string prefsKey = "stream.video.sample.demo-user-id";
+            var userId = PlayerPrefs.GetString(prefsKey, string.Empty);
+            if (!string.IsNullOrEmpty(userId))
+            {
+                return userId;
+            }
+
+            userId = Application.platform + "-" + Guid.NewGuid().ToString("N");
+            PlayerPrefs.SetString(prefsKey, userId);
+            PlayerPrefs.Save();
+            return userId;
         }
 
         private static string GenerateShortId(int length, bool smallSet)

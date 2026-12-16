@@ -103,30 +103,42 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
         public async Task JoinCallAsync(string callId, bool create)
         {
-            _joinCancellation?.Cancel();
-            _joinCancellation = new CancellationTokenSource();
-            var cancellationToken = _joinCancellation.Token;
-
-            _startCallScreen.Hide();
-            _lobbyScreen.Hide();
-            _callScreen.ShowJoining(callId);
-
             try
             {
-                // The call screen is bound in OnCallStarted which is invoked before this call returns
-                await Client.JoinCallAsync(CallType, callId, create, ring: false, notify: false, cancellationToken);
-            }
-            catch (OperationCanceledException)
-            {
-                ShowStartCall();
-            }
-            catch (Exception e)
-            {
-                Debug.LogException(e);
-                if (!cancellationToken.IsCancellationRequested)
+#if STREAM_VIDEO_ADB_TEST_HOOK
+                _adbTestHook?.OnJoinStarting(callId);
+#endif
+                _joinCancellation?.Cancel();
+                _joinCancellation = new CancellationTokenSource();
+                var cancellationToken = _joinCancellation.Token;
+
+                _startCallScreen.Hide();
+                _lobbyScreen.Hide();
+                _callScreen.ShowJoining(callId);
+
+                try
                 {
-                    ShowLobby(callId, create, "Could not join the call. Try again.");
+                    // The call screen is bound in OnCallStarted which is invoked before this call returns
+                    await Client.JoinCallAsync(CallType, callId, create, ring: false, notify: false, cancellationToken);
                 }
+                catch (OperationCanceledException)
+                {
+                    ShowStartCall();
+                }
+                catch (Exception e)
+                {
+                    Debug.LogException(e);
+                    if (!cancellationToken.IsCancellationRequested)
+                    {
+                        ShowLobby(callId, create, "Could not join the call. Try again.");
+                    }
+                }
+            }
+            finally
+            {
+#if STREAM_VIDEO_ADB_TEST_HOOK
+                _adbTestHook?.OnJoinFinished();
+#endif
             }
         }
 
@@ -209,6 +221,10 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
             // Use a runtime copy so adjusting the UI scale does not modify the PanelSettings asset
             _uiDocument.panelSettings = Instantiate(_uiDocument.panelSettings);
+
+#if STREAM_VIDEO_ADB_TEST_HOOK
+            _adbTestHook = new AdbTestHook(this);
+#endif
         }
 
         protected async void Start()
@@ -236,6 +252,9 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
         protected void Update()
         {
+#if STREAM_VIDEO_ADB_TEST_HOOK
+            _adbTestHook?.Tick();
+#endif
             _screenAdapter?.Update();
 
             _startCallScreen?.Update();
@@ -243,8 +262,16 @@ namespace StreamVideo.ExampleProject.UIToolkit
             _callScreen?.Update();
         }
 
+#if STREAM_VIDEO_ADB_TEST_HOOK
+        protected void OnApplicationPause(bool pauseStatus) => _adbTestHook?.OnApplicationPause(pauseStatus);
+#endif
+
         protected async void OnDestroy()
         {
+#if STREAM_VIDEO_ADB_TEST_HOOK
+            _adbTestHook?.Dispose();
+            _adbTestHook = null;
+#endif
             _joinCancellation?.Cancel();
 
             _startCallScreen?.Hide();
@@ -327,6 +354,9 @@ namespace StreamVideo.ExampleProject.UIToolkit
         private CallScreen _callScreen;
         private CancellationTokenSource _joinCancellation;
         private bool _devicesDefaultStateApplied;
+#if STREAM_VIDEO_ADB_TEST_HOOK
+        private AdbTestHook _adbTestHook;
+#endif
 
         private StreamCallType CallType => _environment == StreamEnvironment.Pronto
             ? StreamCallType.Custom("default-no-recording")
@@ -362,10 +392,16 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
             Screen.sleepTimeout = SleepTimeout.NeverSleep;
             _callScreen.Bind(call);
+#if STREAM_VIDEO_ADB_TEST_HOOK
+            _adbTestHook?.OnCallBound(call);
+#endif
         }
 
         private void OnCallEnded(IStreamCall call)
         {
+#if STREAM_VIDEO_ADB_TEST_HOOK
+            _adbTestHook?.OnCallUnbound();
+#endif
             Screen.sleepTimeout = SleepTimeout.SystemSetting;
             if (_callScreen.IsVisible)
             {

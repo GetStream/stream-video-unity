@@ -14,6 +14,8 @@ namespace StreamVideo.ExampleProject.UIToolkit
     /// Sample-only probe and Android broadcast hook for a call-recovery device run.
     /// The type is compiled only when <c>STREAM_VIDEO_ADB_TEST_HOOK</c> is set.
     /// <c>STREAM_DEBUG_ENABLED</c> does not include it. The broadcast receiver is Android player only.
+    /// <c>AndroidJavaProxy</c> implements the Java listener. The receiver itself is
+    /// <c>io.getstream.video.unity.adbtest.AdbTestReceiver</c>, because <c>BroadcastReceiver</c> is a class.
     /// </summary>
     internal sealed class AdbTestHook
     {
@@ -131,7 +133,10 @@ namespace StreamVideo.ExampleProject.UIToolkit
         private readonly object _gate = new object();
         private readonly Queue<PendingCommand> _pending = new Queue<PendingCommand>();
 
+        private const string ReceiverClass = "io.getstream.video.unity.adbtest.AdbTestReceiver";
+
         private BroadcastProxy _proxy;
+        private AndroidJavaObject _receiver;
         private string _lastCallId = "";
         private string _callState = "Unknown";
         private int _joinsInFlight;
@@ -168,10 +173,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
                         return;
                     }
 
-                    if (_proxy == null)
-                    {
-                        _proxy = new BroadcastProxy(this);
-                    }
+                    EnsureReceiver();
 
                     using (var filter = new AndroidJavaObject("android.content.IntentFilter", ActionName))
                     {
@@ -181,12 +183,12 @@ namespace StreamVideo.ExampleProject.UIToolkit
                             {
                                 var exported = context.GetStatic<int>("RECEIVER_EXPORTED");
                                 DisposeJava(activity.Call<AndroidJavaObject>(
-                                    "registerReceiver", _proxy, filter, exported));
+                                    "registerReceiver", _receiver, filter, exported));
                             }
                         }
                         else
                         {
-                            DisposeJava(activity.Call<AndroidJavaObject>("registerReceiver", _proxy, filter));
+                            DisposeJava(activity.Call<AndroidJavaObject>("registerReceiver", _receiver, filter));
                         }
                     }
                 }
@@ -205,12 +207,34 @@ namespace StreamVideo.ExampleProject.UIToolkit
             }
         }
 
+        private void EnsureReceiver()
+        {
+            if (_receiver != null)
+            {
+                return;
+            }
+
+            var proxy = new BroadcastProxy(this);
+            var receiver = new AndroidJavaObject(ReceiverClass);
+            try
+            {
+                receiver.Call("setListener", proxy);
+            }
+            catch
+            {
+                receiver.Dispose();
+                throw;
+            }
+
+            _proxy = proxy;
+            _receiver = receiver;
+        }
+
         private void Unregister()
         {
-            if (!_registered || _proxy == null)
+            if (!_registered || _receiver == null)
             {
-                _proxy = null;
-                _registered = false;
+                ReleaseReceiver();
                 return;
             }
 
@@ -221,7 +245,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
                 {
                     if (activity != null)
                     {
-                        activity.Call("unregisterReceiver", _proxy);
+                        activity.Call("unregisterReceiver", _receiver);
                     }
                 }
             }
@@ -231,9 +255,20 @@ namespace StreamVideo.ExampleProject.UIToolkit
             }
             finally
             {
-                _proxy = null;
-                _registered = false;
+                ReleaseReceiver();
             }
+        }
+
+        private void ReleaseReceiver()
+        {
+            _proxy = null;
+            if (_receiver != null)
+            {
+                _receiver.Dispose();
+                _receiver = null;
+            }
+
+            _registered = false;
         }
 
         private void Drain()
@@ -641,13 +676,13 @@ namespace StreamVideo.ExampleProject.UIToolkit
         private sealed class BroadcastProxy : AndroidJavaProxy
         {
             public BroadcastProxy(AdbTestHook owner)
-                : base("android.content.BroadcastReceiver")
+                : base("io.getstream.video.unity.adbtest.AdbTestReceiver$Listener")
             {
                 _owner = owner;
             }
 
             [Preserve]
-            public void onReceive(AndroidJavaObject context, AndroidJavaObject intent) => _owner.OnBroadcast(intent);
+            public void onReceive(AndroidJavaObject intent) => _owner.OnBroadcast(intent);
 
             private readonly AdbTestHook _owner;
         }

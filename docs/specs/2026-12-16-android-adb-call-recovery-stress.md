@@ -114,6 +114,7 @@ The reported failure is "tracks were not received by the other participant" afte
 | D10 | Confirmed. The receiver, command queue, and local heartbeat compile only when `STREAM_VIDEO_ADB_TEST_HOOK` and `UNITY_ANDROID && !UNITY_EDITOR` are both set. `STREAM_DEBUG_ENABLED` does not register the receiver and is not required for it. iOS and the Editor, with only the hook define, get the probe. | The user asked that ADB control not sit under the regular debug flag. The Android player flag keeps the Java proxy out of iOS and the Editor. | Gating the receiver on `STREAM_DEBUG_ENABLED`, or on `STREAM_DEBUG_ENABLED && UNITY_ANDROID`. That still ties a test receiver to the debug-log switch. |
 | D11 | Confirmed. Local `state=` is parsed from the existing info line `Call state changed from: `{previous}` to: `{current}``. Until the first change after the probe starts, the value is `Unknown`. | `RtcSession.CallState` is internal. Adding a getter would be a runtime package change, which T04 forbids. The UI Toolkit sample already creates the client with `StreamLogLevel.All`, so the info line is emitted without `STREAM_DEBUG_ENABLED`. | A public or define-gated SDK property. |
 | D12 | Confirmed. The same scripts are kept in `Assets/Samples/.../Video Chat UI Toolkit Example` as well as `Samples~`. | Unity compiles the imported sample. `Samples~` is ignored until import. The two trees were already identical. | Updating only `Samples~`, which would leave a build of this project without the hook. |
+| D13 | Confirmed. The receiver is the sample class `io.getstream.video.unity.adbtest.AdbTestReceiver`. `AndroidJavaProxy` implements only its `Listener` interface. The library is `VideoChatUIToolkit/Plugins/Android/AdbTestHook.androidlib`, included on Android when `STREAM_VIDEO_ADB_TEST_HOOK` is set. Its manifest declares the package and no component. Its namespace is not `io.getstream.video.unity`. | A device build logged `command-failed cmd=register error=java.lang.IllegalArgumentException: android.content.BroadcastReceiver is not an interface`. `AndroidJavaProxy` can only implement a Java interface, and `BroadcastReceiver` is a class. The microphone library already owns the `io.getstream.video.unity` namespace. | Passing the proxy to `registerReceiver`. Adding the class to `StreamCallMicrophone.androidlib`. Declaring a manifest `<receiver>`. |
 
 ## 5. Repository context and existing implementation
 
@@ -133,7 +134,7 @@ The reported failure is "tracks were not received by the other participant" afte
 **Key interfaces, dependencies, and data flow:**
 
 1. Sample starts, user joins a call manually once. `VideoChatApp` stores that call id.
-2. On Android, under the define, `Update` registers a `BroadcastReceiver` proxy on the current activity with action `io.getstream.video.unity.ADB_TEST`. API 33+ uses `RECEIVER_EXPORTED`. Older Android uses the legacy `registerReceiver(receiver, filter)`.
+2. On Android, under the define, `Update` registers `io.getstream.video.unity.adbtest.AdbTestReceiver` on the current activity with action `io.getstream.video.unity.ADB_TEST`. The proxy implements that class's `Listener` and only forwards the intent. API 33+ uses `RECEIVER_EXPORTED`. Older Android uses the legacy `registerReceiver(receiver, filter)`.
 3. `onReceive` checks the token, parses extras, and enqueues a command. It does not call Unity APIs. `VideoChatApp.Update` dequeues on the main thread.
 4. Commands call `SetEnabled`, `LeaveCall`, `JoinCallAsync(lastId, create: false)`, or `SwitchCamera`.
 5. The probe, on both players, writes `ADBTEST` lines through `Debug.Log` so they appear in `adb logcat` (`Unity`) and in the iOS device syslog.
@@ -169,7 +170,7 @@ Log lines, one physical line, prefix `ADBTEST` so `grep` is enough:
 
 `state` is the calling-state name from the SDK's existing info line `Call state changed from: `{previous}` to: `{current}``. See D11. It is `Unknown` until that line has been seen.
 
-Root the Java proxy on the MonoBehaviour so it is not collected. Unregister the receiver on destroy. Ignore a broadcast with the wrong token and log `ADBTEST event name=rejected` once per occurrence.
+Root the Java receiver and the listener proxy on the MonoBehaviour so they are not collected. Unregister the receiver on destroy. Ignore a broadcast with the wrong token and log `ADBTEST event name=rejected` once per occurrence.
 
 Join stores the call id before `JoinCallAsync`. Leave while still joining cancels the join, which `LeaveCall` already does. A `join` command with no stored id logs `command-failed` and does not create a new random call.
 
@@ -193,11 +194,11 @@ This section is mandatory for changes to Stream's Unity Video SDK, Unity Chat SD
 - **Namespace and symbol hygiene:** New types stay in `StreamVideo.ExampleProject.UIToolkit`. The define name is `STREAM_VIDEO_ADB_TEST_HOOK`. No public type on `StreamVideo.Core`. No editor menu. No global namespace.
 - **Assembly isolation:** Edit only the existing sample asmdef's scripts. Do not add an asmdef reference, a define constraint, or a runtime dependency on editor code. The runtime package does not reference the sample.
 - **Managed dependency coexistence:** No new package and no new precompiled DLL. Not applicable beyond that.
-- **Native dependency coexistence and Unity-version parity:** No native or WebRTC change. The receiver is `AndroidJavaProxy` only. Not applicable to fork ABI. Do not take this as permission to touch `Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc`.
-- **Distribution and installation:** The file lives under `Samples~`, so a UPM install does not compile it until the user imports the Video Chat UI Toolkit sample. Do not add the receiver to `StreamCallMicrophone.androidlib` or any other shipped Android library. Do not change customer scripting defines from an editor script.
+- **Native dependency coexistence and Unity-version parity:** No native or WebRTC change. The receiver is a sample Android library, and `AndroidJavaProxy` implements its listener interface only. Not applicable to fork ABI. Do not take this as permission to touch `Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc`.
+- **Distribution and installation:** The hook lives under `Samples~`, so a UPM install does not compile it until the user imports the Video Chat UI Toolkit sample. The Java class is `AdbTestHook.androidlib` inside that sample, not `StreamCallMicrophone.androidlib` or any other shipped SDK library. The plugin importer enables it for Android only, and only when `STREAM_VIDEO_ADB_TEST_HOOK` is set. Do not change customer scripting defines from an editor script.
 - **Supported Unity Editor versions:** `AndroidJavaProxy`, `Debug.Log`, and runtime `registerReceiver` exist on Unity 2021.3. `RECEIVER_EXPORTED` is an Android API 33 constant; call it only when `SDK_INT >= 33`. No new C# language feature beyond what the sample already uses. No `package.json` floor change.
 - **Supported-platform accuracy:** The receiver is Android player only. The probe string runs on Android and iOS players. The Editor, Standalone, and other players compile the sample with the define off, and with the define on they get the probe only where the `#if` allows. No WebGL, Linux, or iOS simulator claim.
-- **Unity lifecycle, stability, and footprint:** Receiver registration and `SetEnabled` run on the Unity main thread. The proxy is rooted and unregistered. Command work is a no-op when no call exists, apart from the failure log. Heartbeats stop when there is no active call.
+- **Unity lifecycle, stability, and footprint:** Receiver registration and `SetEnabled` run on the Unity main thread. The Java receiver and the listener proxy are rooted, and the receiver is unregistered on destroy. Command work is a no-op when no call exists, apart from the failure log. Heartbeats stop when there is no active call.
 - **Backwards compatibility:** Define off means the sample source matches today's behavior. No serialized UI change.
 - **Customer-project smoke test:** A consumer project that does not set the define is unaffected. The device builds for this test are the SDK sample, which is the intended host. A clean empty project import is not required for a sample-only `#if` that is off by default. Do not claim a fresh-project device run was done unless it was.
 
@@ -234,7 +235,7 @@ This section is mandatory for changes to Stream's Unity Video SDK, Unity Chat SD
 
 - [ ] **T02 — Register the Android broadcast receiver**
   - **Why / background:** Track and membership commands have to reach the running player without screen taps and without a shipped manifest component. D02, D03, D09.
-  - **Work:** On the Android player, register action `io.getstream.video.unity.ADB_TEST` with `RECEIVER_EXPORTED` when `SDK_INT >= 33`, otherwise the two-argument `registerReceiver`. Hold the proxy on `VideoChatApp`. Unregister on destroy. Reject a missing or wrong `token`. Parse `cmd` and `enabled` on the binder thread into a plain struct queue. Do not touch `UnityEngine` APIs in `onReceive`. Log `hook-ready` after registration.
+  - **Work:** On the Android player, register `AdbTestReceiver` for action `io.getstream.video.unity.ADB_TEST` with `RECEIVER_EXPORTED` when `SDK_INT >= 33`, otherwise the two-argument `registerReceiver`. The proxy implements `AdbTestReceiver.Listener` and is not itself the receiver. Hold both on `VideoChatApp`. Unregister on destroy. Reject a missing or wrong `token`. Parse `cmd` and `enabled` on the binder thread into a plain struct queue. Do not touch `UnityEngine` APIs in `onReceive`. Log `hook-ready` after registration.
   - **Touchpoints:** Same new file and `VideoChatApp`.
   - **Dependencies:** T01.
   - **Caveats:** Unity 2021.3 is the floor; do not use a newer C# or Unity API. Do not add an `AndroidManifest` receiver. Do not put this in the microphone androidlib.
@@ -256,7 +257,7 @@ This section is mandatory for changes to Stream's Unity Video SDK, Unity Chat SD
   - **Touchpoints:** `Packages/StreamVideo/CHANGELOG.md`, `Packages/StreamVideo/Editor`.
   - **Dependencies:** T01, T02, T03.
   - **Caveats:** `STREAM_VIDEO_BACKGROUND_AUDIO` stays a separate manual define for the Android test build. Do not toggle it from this work.
-  - **Done when:** Diff against the runtime package and Editor folder is empty. Sample diff is the new file plus the `VideoChatApp` calls.
+  - **Done when:** Diff against the runtime package and Editor folder is empty. Sample diff is the hook scripts, `AdbTestHook.androidlib`, and the `VideoChatApp` calls. The androidlib manifest has no `<receiver>`.
   - **Verify:** `git diff` limited to `Packages/StreamVideo/Runtime` and `Packages/StreamVideo/Editor` is empty.
 
 ## 9. Verification plan and acceptance matrix
@@ -419,7 +420,7 @@ Stop the run on the first hard failure. Keep the log. Do not continue into later
 | Mute during rejoin restores the wrong track state | The bug class the user described | Phase B rows that change tracks while offline, and phase F row 5. |
 | Video looks failed during background | Video suspend on pause is current behavior | Expect `video=0` only while `pause=1`. |
 | Server pauses video | `videoPausedByServer=1` after the network is back | Fail that iteration, keep the line in the log. |
-| Dynamic receiver collected or registered twice | Commands stop, or duplicates apply | Root the proxy. Register once. Unregister on destroy. T02. |
+| Dynamic receiver collected or registered twice | Commands stop, or duplicates apply | Root the Java receiver and the listener proxy. Register once. Unregister on destroy. T02. |
 | `join` with a forgotten call id | Creates the wrong call or none | Store the id on the join that the user performed. Refuse `join` when it is empty. T03. |
 
 ## 11. Open questions, assumptions, and blockers
@@ -459,3 +460,5 @@ None of these block writing the hook. The device sequence stays blocked until th
 - Changelog entry for `STREAM_VIDEO_BACKGROUND_AUDIO` in `CHANGELOG.md`
 
 **Progress notes:** 2026-12-16. Spec written. Hook implemented on `feature/UNI-325-android-adb-test-hook` (UNI-325), based on main after the background-microphone work had merged. `csc` with language version 9 compiled the UI Toolkit sample four ways against Unity 6000.6.2f1 references: define off, Android player with the hook define, iOS player with the hook define, and the Editor with the hook define (including Android selected as the build target). The define-off assembly has no `ADBTEST` strings. The Android player assembly has the receiver and the local line. The iOS and Editor assemblies have the remote line and not the receiver. T01–T03 stay open because the device preflight has not been run. T04's diff check passed: no Runtime, Editor, changelog, or manifest change.
+
+2026-12-16, device. The Android player logged `probe-ready` and `command-failed cmd=register` with `BroadcastReceiver is not an interface`. D13 replaces the proxy-as-receiver. `AdbTestReceiver` is the object passed to `registerReceiver`. Preflight still has not been run on a build that contains that class.

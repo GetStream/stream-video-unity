@@ -4,7 +4,7 @@
 
 Android and iOS can keep a joined audio call alive while the app is backgrounded. It is off until you opt in.
 
-1. In the Unity menu, choose **Tools → Stream → Toggle STREAM_VIDEO_BACKGROUND_AUDIO compiler flag**. That sets `STREAM_VIDEO_BACKGROUND_AUDIO` on the Android and iOS players. It does not set the define for Standalone. A fresh import does not have it.
+1. In the Unity menu, choose **Tools → Stream → Toggle STREAM_VIDEO_BACKGROUND_AUDIO compiler flag**. That sets `STREAM_VIDEO_BACKGROUND_AUDIO` on the Android and iOS players. It does not set the define for Standalone. A fresh import does not have it. The iOS postprocessor reads those Player Settings defines. A define passed only through `BuildPlayerOptions.extraScriptingDefines` does not change `Info.plist`.
 2. Leave `IStreamAudioConfig.SuspendAudioOnBackground` false. If that flag is true, the SDK suspends the microphone and does not hold the Android notification.
 
 With the define set:

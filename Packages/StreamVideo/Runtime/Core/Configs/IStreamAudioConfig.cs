@@ -35,7 +35,9 @@
         /// foreground service and shows a "Call in progress" notification, and iOS builds add the audio
         /// background mode. This flag still wins: while it suspends audio, the service is released.
         /// Video publishing pauses on mobile whether or not the define is set. Without the define the
-        /// service is not started and iOS builds do not add the background mode. A socket that dies while
+        /// service is not started and iOS builds do not add the background mode. The iOS postprocessor
+        /// reads the iOS Player Settings scripting defines. A define passed only through
+        /// BuildPlayerOptions.extraScriptingDefines does not change the plist. A socket that dies while
         /// paused reconnects when the player resumes. Background camera video, and rejoining while the
         /// player is still paused, are not supported. The define does not keep the process alive after it
         /// has been killed.

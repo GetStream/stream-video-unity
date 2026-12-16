@@ -43,13 +43,12 @@ namespace StreamVideo.Core.Platform
         }
 
         /// <summary>
-        /// Same keeper order as before the opt-in gate: resume notification, release while audio
-        /// is suspended, then the call state, then clear the suspension when audio is not suspended.
-        /// Drop the microphone service before capture stops. On resume, capture is restored by the
-        /// client before this method clears the suspension. Android 14 can kill a process that holds
-        /// a microphone foreground service without using the microphone.
+        /// Runs before the client changes capture. Releases the service when audio is about to be
+        /// suspended. Does not clear a suspension: Android 14 can kill a process that holds a
+        /// microphone foreground service while the microphone is not in use, so the service stays
+        /// down until <see cref="OnApplicationPauseAfterCapture"/>.
         /// </summary>
-        public void OnApplicationPause(bool pauseStatus, bool suspendAudio, CallingState state, float unscaledNow)
+        public void OnApplicationPauseBeforeCapture(bool pauseStatus, bool suspendAudio, CallingState state, float unscaledNow)
         {
             if (!_optedIn)
             {
@@ -64,17 +63,30 @@ namespace StreamVideo.Core.Platform
             if (suspendAudio)
             {
                 _keeper.SetAudioSuspended(true, unscaledNow);
+                _audioSuspended = true;
             }
 
             _state = state;
+            _paused = pauseStatus;
             _keeper.OnCallingStateChanged(state, unscaledNow);
+        }
+
+        /// <summary>
+        /// Runs after the client has applied the pause to capture and playback. Clearing the
+        /// suspension here is what allows the service to start again on resume.
+        /// </summary>
+        public void OnApplicationPauseAfterCapture(bool suspendAudio, float unscaledNow)
+        {
+            if (!_optedIn)
+            {
+                return;
+            }
 
             if (!suspendAudio)
             {
                 _keeper.SetAudioSuspended(false, unscaledNow);
             }
 
-            _paused = pauseStatus;
             _audioSuspended = suspendAudio;
             RefreshTimer();
         }

@@ -249,11 +249,14 @@ namespace StreamVideo.Core
             var suspendAudio = pauseStatus && _config.Audio.SuspendAudioOnBackground;
             // The keeper and the pause timer run only when STREAM_VIDEO_BACKGROUND_AUDIO is set.
             // Video still suspends. SuspendAudioOnBackground still mutes capture and playback.
-            _backgroundAudio.OnApplicationPause(
+            // Release the service before capture stops. On resume, restore capture before the
+            // service is allowed to start again.
+            _backgroundAudio.OnApplicationPauseBeforeCapture(
                 pauseStatus, suspendAudio, rtcSession.CallState, Time.unscaledTime);
             rtcSession.SetPublisherVideoSuspended(pauseStatus);
             rtcSession.SetPublisherAudioSuspended(suspendAudio);
             rtcSession.SetAudioPlaybackSuspended(suspendAudio);
+            _backgroundAudio.OnApplicationPauseAfterCapture(suspendAudio, Time.unscaledTime);
         }
 
         private IStreamVideoUser OnUserConnected()

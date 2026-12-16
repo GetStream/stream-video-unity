@@ -34,7 +34,7 @@ namespace StreamVideo.Tests.Editor
             _session = new CallBackgroundAudioSession(optedIn: false, _keeper, _timer);
 
             _session.OnCallingStateChanged(CallingState.Joined, Now);
-            _session.OnApplicationPause(true, suspendAudio: false, CallingState.Joined, Now);
+            Pause(true, suspendAudio: false, CallingState.Joined, Now);
             _session.Tick(Now + 1f);
             for (var second = 1; second <= 12; second++)
             {
@@ -55,7 +55,7 @@ namespace StreamVideo.Tests.Editor
             _session = new CallBackgroundAudioSession(optedIn: true, _keeper, _timer);
 
             _session.OnCallingStateChanged(CallingState.Joined, Now);
-            _session.OnApplicationPause(true, suspendAudio: false, CallingState.Joined, Now);
+            Pause(true, suspendAudio: false, CallingState.Joined, Now);
             _timer.Tick(6f);
 
             Assert.That(_service.Starts, Is.EqualTo(1),
@@ -74,7 +74,7 @@ namespace StreamVideo.Tests.Editor
             _session = new CallBackgroundAudioSession(optedIn: true, _keeper, _timer);
             _session.OnCallingStateChanged(CallingState.Joined, Now);
 
-            _session.OnApplicationPause(true, suspendAudio: true, CallingState.Joined, Now + 1f);
+            Pause(true, suspendAudio: true, CallingState.Joined, Now + 1f);
             _timer.Tick(12f);
 
             Assert.That(_service.Stops, Is.EqualTo(1),
@@ -114,7 +114,7 @@ namespace StreamVideo.Tests.Editor
         {
             _session = new CallBackgroundAudioSession(optedIn: true, _keeper, _timer);
             _session.OnCallingStateChanged(CallingState.Joined, Now);
-            _session.OnApplicationPause(true, suspendAudio: false, CallingState.Joined, Now);
+            Pause(true, suspendAudio: false, CallingState.Joined, Now);
 
             _session.OnCallingStateChanged(CallingState.Left, Now + 1f);
             _timer.Tick(12f);
@@ -123,6 +123,30 @@ namespace StreamVideo.Tests.Editor
                 "Leaving the call stops the microphone service.");
             Assert.That(_health.Enqueues, Is.EqualTo(0),
                 "The pause timer stops when the call is no longer in a keep-alive state.");
+        }
+
+        [Test]
+        public void When_resuming_after_suspension_expect_service_starts_only_after_capture_update()
+        {
+            _session = new CallBackgroundAudioSession(optedIn: true, _keeper, _timer);
+            _session.OnCallingStateChanged(CallingState.Joined, Now);
+            Pause(true, suspendAudio: true, CallingState.Joined, Now);
+
+            _session.OnApplicationPauseBeforeCapture(false, suspendAudio: false, CallingState.Joined, Now + 1f);
+
+            Assert.That(_service.IsRunning, Is.False,
+                "Resume must not start the microphone service before capture is restored.");
+
+            _session.OnApplicationPauseAfterCapture(suspendAudio: false, Now + 1f);
+
+            Assert.That(_service.IsRunning, Is.True,
+                "The service starts again once capture has been restored.");
+        }
+
+        private void Pause(bool pauseStatus, bool suspendAudio, CallingState state, float now)
+        {
+            _session.OnApplicationPauseBeforeCapture(pauseStatus, suspendAudio, state, now);
+            _session.OnApplicationPauseAfterCapture(suspendAudio, now);
         }
 
         private const float Now = 3f;

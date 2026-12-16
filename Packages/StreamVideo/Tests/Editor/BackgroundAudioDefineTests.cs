@@ -47,11 +47,7 @@ namespace StreamVideo.Tests.Editor
         {
             Assert.That(BackgroundAudioDefineMenu.PlayerTargets,
                 Is.EquivalentTo(new[] { BuildTarget.Android, BuildTarget.iOS }),
-                "The menu sets the define on Android and iOS.");
-            Assert.That(BackgroundAudioDefineMenu.PlayerTargets, Does.Not.Contain(BuildTarget.StandaloneOSX),
-                "Standalone players are not given the background-audio define.");
-            Assert.That(BackgroundAudioDefineMenu.PlayerTargets, Does.Not.Contain(BuildTarget.StandaloneWindows64),
-                "Standalone players are not given the background-audio define.");
+                "The menu sets the define on Android and iOS only. Standalone is left unchanged.");
         }
     }
 }

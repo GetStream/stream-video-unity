@@ -922,6 +922,12 @@ namespace StreamVideo.Core.LowLevelClient
 
                         QueueTracksSubscriptionRequest();
                     }
+                    else
+                    {
+                        // FAST keeps the publisher. A mute that failed while the previous socket was
+                        // closing is not on this socket, and the SFU keeps the last mute it applied.
+                        await NotifyCurrentMuteStatesAsync();
+                    }
                 }
                 else
                 {
@@ -2686,23 +2692,29 @@ namespace StreamVideo.Core.LowLevelClient
 
             _logs.InfoIfDebug("[Mute] Sending " + trackType + " muted=" + !isEnabled + " generation="
                               + generation);
-            await UpdateMuteStateAsync(trackType, isEnabled);
+            var applied = await UpdateMuteStateAsync(trackType, isEnabled);
 
-            if (IsLatestMuteGeneration(trackType, generation))
+            if (!IsLatestMuteGeneration(trackType, generation))
             {
-                _logs.InfoIfDebug("[Mute] Sent " + trackType + " muted=" + !isEnabled + " generation="
-                                  + generation);
+                _logs.InfoIfDebug("[Mute] Stale " + trackType + " mute response for generation " + generation
+                                  + ", re-sending latest state.");
+
+                var latestEnabled = trackType == TrackType.Video
+                    ? IsPublisherVideoPublished
+                    : IsPublisherAudioPublished;
+                var latestGeneration = trackType == TrackType.Video ? _videoMuteGeneration : _audioMuteGeneration;
+                await SendMuteStateIfLatestAsync(trackType, latestEnabled, latestGeneration);
                 return;
             }
 
-            _logs.InfoIfDebug("[Mute] Stale " + trackType + " mute response for generation " + generation
-                              + ", re-sending latest state.");
+            if (!applied)
+            {
+                _logs.Warning("[Mute] " + trackType + " mute was not applied, generation " + generation);
+                return;
+            }
 
-            var latestEnabled = trackType == TrackType.Video
-                ? IsPublisherVideoPublished
-                : IsPublisherAudioPublished;
-            var latestGeneration = trackType == TrackType.Video ? _videoMuteGeneration : _audioMuteGeneration;
-            await SendMuteStateIfLatestAsync(trackType, latestEnabled, latestGeneration);
+            _logs.InfoIfDebug("[Mute] Sent " + trackType + " muted=" + !isEnabled + " generation="
+                              + generation);
         }
 
         internal static bool IsLatestMuteGeneration(int requestGeneration, int latestGeneration)
@@ -2712,15 +2724,15 @@ namespace StreamVideo.Core.LowLevelClient
             => IsLatestMuteGeneration(generation,
                 trackType == TrackType.Video ? _videoMuteGeneration : _audioMuteGeneration);
 
-        private async Task UpdateMuteStateAsync(TrackType trackType, bool isEnabled)
+        private async Task<bool> UpdateMuteStateAsync(TrackType trackType, bool isEnabled)
         {
             if (ActiveCall == null)
             {
-                return;
+                return false;
             }
 
             var cancellationToken = _joinCallCts?.Token ?? default;
-            await RpcCallAsync(new UpdateMuteStatesRequest
+            var muteResponse = await RpcCallAsync(new UpdateMuteStatesRequest
                 {
                     SessionId = SessionId.ToString(),
                     MuteStates =
@@ -2733,6 +2745,14 @@ namespace StreamVideo.Core.LowLevelClient
                     }
                 }, GeneratedAPI.UpdateMuteStates, nameof(GeneratedAPI.UpdateMuteStates), cancellationToken,
                 response => response.Error);
+
+            if (muteResponse?.Error == null)
+            {
+                return true;
+            }
+
+            _logs.Warning("[Mute] " + trackType + " mute rejected: " + muteResponse.Error.Message);
+            return false;
         }
 
         private async Task NotifyCurrentMuteStatesAsync()

@@ -27,6 +27,11 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
         public string LocalUserName => Client?.LocalUser?.Id;
 
+        /// <summary>
+        /// True after startup <see cref="ConnectAsync"/> has thrown. Cleared when that connect succeeds.
+        /// </summary>
+        internal bool ConnectFailed { get; private set; }
+
         public VideoResolution SenderVideoResolution => new VideoResolution(_senderVideoWidth, _senderVideoHeight);
 
         public VisualTreeAsset ParticipantTileAsset => _participantTileAsset;
@@ -231,6 +236,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
             catch (Exception e)
             {
                 Debug.LogException(e);
+                ConnectFailed = true;
             }
         }
 
@@ -349,6 +355,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
             }
 
             await Client.ConnectUserAsync(credentials);
+            ConnectFailed = false;
         }
 
         private void OnCallStarted(IStreamCall call)

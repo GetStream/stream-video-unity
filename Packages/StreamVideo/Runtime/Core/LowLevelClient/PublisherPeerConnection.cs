@@ -1323,6 +1323,20 @@ namespace StreamVideo.Core.LowLevelClient
 
         private void OnVideoInputChanged(WebCamTexture webCamTexture) => ReplacePublisherVideoTrack();
 
+        /// <summary>
+        /// Replaces an existing video track the way a camera change does, without negotiating.
+        /// Playing the same camera again raises no <see cref="IMediaInputProvider.VideoInputChanged"/>.
+        /// </summary>
+        internal virtual void ReplaceVideoTrackFromCurrentInput()
+        {
+            if (PublisherVideoTrack == null)
+            {
+                return;
+            }
+
+            ReplacePublisherVideoTrack();
+        }
+
 #if STREAM_DEBUG_ENABLED && STREAM_LOG_BG_FILTER
         private void LogPublisherOrientation()
         {

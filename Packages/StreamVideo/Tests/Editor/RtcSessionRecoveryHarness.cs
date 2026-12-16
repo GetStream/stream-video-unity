@@ -1070,6 +1070,7 @@ namespace StreamVideo.Tests.Editor
         public Tracer PeerTracer => Tracer;
         public int InitTracksCount { get; private set; }
         public int RestartIceCount { get; private set; }
+        public int ReplaceVideoTrackFromCurrentInputCount { get; private set; }
         public bool IsDisposed { get; private set; }
         public Exception NextRestartIceException { get; set; }
         public Action InitTracksHook { get; set; }
@@ -1136,6 +1137,12 @@ namespace StreamVideo.Tests.Editor
 
         public override void AddIceCandidate(RTCIceCandidateInit iceCandidateInit)
             => AddedIceCandidates.Add(iceCandidateInit);
+
+        internal override void ReplaceVideoTrackFromCurrentInput()
+        {
+            ReplaceVideoTrackFromCurrentInputCount++;
+            base.ReplaceVideoTrackFromCurrentInput();
+        }
 
         public void SimulateIceState(RTCIceConnectionState state)
         {

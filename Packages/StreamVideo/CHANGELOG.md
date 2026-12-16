@@ -1,0 +1,21 @@
+# Stream Video & Audio Chat SDK
+
+## Unreleased
+
+Android and iOS can keep a joined audio call alive while the app is backgrounded. It is off until you opt in.
+
+1. In the Unity menu, choose **Tools → Stream → Toggle STREAM_VIDEO_BACKGROUND_AUDIO compiler flag**. That sets `STREAM_VIDEO_BACKGROUND_AUDIO` on the Android and iOS players. It does not set the define for Standalone. A fresh import does not have it.
+2. Leave `IStreamAudioConfig.SuspendAudioOnBackground` false. If that flag is true, the SDK suspends the microphone and does not hold the Android notification.
+
+With the define set:
+
+- Video publishing pauses while the app is backgrounded. Camera video in the background is not supported.
+- The microphone and speaker keep running.
+- Android shows an ongoing notification titled "Call in progress" and runs a microphone foreground service. The service stops when the call ends, when the task is removed, when the client is disposed, or while background audio is suspended.
+- iOS builds add `audio` to `UIBackgroundModes`. They do not add `voip`. Modes the app already declared are kept.
+- Health checks continue while Unity's player loop is paused. If the socket dies in the background, the existing reconnect runs when the player resumes. The SDK does not open a new peer connection while paused.
+- The call is not left only because the app was in the background. This does not keep the call after the process is killed.
+
+Without the define, video still pauses on mobile, the foreground service is not started, and the iOS postprocessor does not add the audio background mode. The Android package still merges `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_MICROPHONE`, so Play Console may list those permissions. The service does nothing until the define starts it.
+
+The docs site page for this behavior is a follow-up. This note is the customer-facing description until that page exists.

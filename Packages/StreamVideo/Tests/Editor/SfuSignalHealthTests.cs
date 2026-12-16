@@ -7,6 +7,7 @@ using StreamVideo.Core;
 using StreamVideo.Core.Auth;
 using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.LowLevelClient.WebSockets;
+using StreamVideo.Core.Platform;
 using StreamVideo.Core.Web;
 using StreamVideo.Libs.Logs;
 using StreamVideo.Libs.Serialization;
@@ -174,6 +175,119 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_send_only_interval_elapses_expect_one_health_payload_and_no_disconnect()
+        {
+            _socket.ForwardHealthCheckToSocket = true;
+            _socket.MarkConnected();
+            _socket.ResetBackgroundHealthClock();
+
+            Assert.That(_socket.TryEnqueueHealthCheck(0f), Is.False,
+                "A health check is not due at the start of the pause clock.");
+            Assert.That(_socket.TryEnqueueHealthCheck(SfuSignalHealthLimits.SendIntervalSeconds), Is.False,
+                "The pause sender uses the same greater-than interval as the main-thread monitor.");
+            Assert.That(_socket.TryEnqueueHealthCheck(SfuSignalHealthLimits.SendIntervalSeconds + 0.1f), Is.True,
+                "One health check is due after the send interval.");
+            Assert.That(_socket.TryEnqueueHealthCheck(SfuSignalHealthLimits.SendIntervalSeconds + 0.2f), Is.False,
+                "A second call inside the interval must not send again.");
+
+            Assert.That(_socket.HealthChecksSent, Is.EqualTo(1),
+                "Exactly one health payload is enqueued for the elapsed interval.");
+            _websocket.Received(1).Send(Arg.Any<byte[]>());
+            Assert.That(_socket.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "Enqueueing a health check is not signal loss.");
+            _websocket.DidNotReceive().DisconnectAsync(Arg.Any<WebSocketCloseStatus>(), Arg.Any<string>());
+        }
+
+        [Test]
+        public void When_send_only_runs_past_the_loss_window_expect_no_disconnect()
+        {
+            _socket.MarkConnected();
+            _socket.ResetBackgroundHealthClock();
+
+            Assert.That(_socket.TryEnqueueHealthCheck(1000f), Is.True);
+            Assert.That(_socket.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "The pause sender does not declare signal loss, even far past the loss window.");
+            _websocket.DidNotReceive().DisconnectAsync(Arg.Any<WebSocketCloseStatus>(), Arg.Any<string>());
+        }
+
+        [Test]
+        public void When_disconnected_expect_send_only_enqueues_nothing()
+        {
+            Assert.That(_socket.TryEnqueueHealthCheck(100f), Is.False,
+                "A socket that is not connected does not enqueue a health check.");
+            Assert.That(_socket.HealthChecksSent, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void When_send_only_does_not_move_receive_time_expect_unity_clock_still_declares_loss()
+        {
+            _socket.MarkConnected();
+            _socket.ResetBackgroundHealthClock();
+            Assert.That(_socket.TryEnqueueHealthCheck(SfuSignalHealthLimits.SendIntervalSeconds + 0.1f), Is.True);
+
+            RunFramesUntil(SfuSignalHealthLimits.LossAfterSeconds);
+
+            Assert.That(_socket.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "A background health send must not move the receive deadline forward.");
+
+            RunFramesUntil(SfuSignalHealthLimits.LossAfterSeconds + 0.01f);
+
+            Assert.That(_socket.ConnectionState, Is.EqualTo(ConnectionState.Disconnected),
+                "Silence on the Unity clock still declares loss. The pause clock is not subtracted from it.");
+        }
+
+        [Test]
+        public void When_paused_for_12_seconds_expect_two_sfu_and_one_coordinator_health_check()
+        {
+            var sfu = CreateSocket(SfuSignalHealthLimits.SendIntervalSeconds, SfuSignalHealthLimits.LossAfterSeconds);
+            var coordinator = CreateSocket(10, 30);
+            sfu.MarkConnected();
+            coordinator.MarkConnected();
+            var timer = new CallBackgroundHealthTimer(new TwoSocketHealthChecks(sfu, coordinator), useThreadingTimer: false);
+            timer.SetRun(paused: true, keepAlive: true);
+
+            for (var second = 1; second <= 12; second++)
+            {
+                timer.Tick(second);
+            }
+
+            Assert.That(sfu.HealthChecksSent, Is.EqualTo(2),
+                "Twelve seconds of pause should enqueue two SFU health checks at a 5 second interval.");
+            Assert.That(coordinator.HealthChecksSent, Is.EqualTo(1),
+                "Twelve seconds of pause should enqueue one coordinator health check at a 10 second interval.");
+            Assert.That(sfu.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "The pause timer must not disconnect the SFU socket.");
+            Assert.That(coordinator.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "The pause timer must not disconnect the coordinator socket.");
+            timer.Dispose();
+        }
+
+        [Test]
+        public void When_pause_timer_is_not_running_expect_no_health_checks()
+        {
+            var sfu = CreateSocket(SfuSignalHealthLimits.SendIntervalSeconds, SfuSignalHealthLimits.LossAfterSeconds);
+            var coordinator = CreateSocket(10, 30);
+            sfu.MarkConnected();
+            coordinator.MarkConnected();
+            var health = new TwoSocketHealthChecks(sfu, coordinator);
+            var timer = new CallBackgroundHealthTimer(health, useThreadingTimer: false);
+
+            timer.SetRun(paused: false, keepAlive: true);
+            for (var second = 1; second <= 12; second++)
+            {
+                timer.Tick(second);
+            }
+
+            Assert.That(sfu.HealthChecksSent, Is.EqualTo(0),
+                "The pause timer does not send while the player is running. Update remains the sender.");
+            Assert.That(coordinator.HealthChecksSent, Is.EqualTo(0),
+                "The coordinator is not pinged by the pause timer while the player is running.");
+            Assert.That(CallBackgroundHealthTimer.PeriodMilliseconds, Is.EqualTo(1000),
+                "The production timer period is one second. Each socket then applies its own send interval.");
+            timer.Dispose();
+        }
+
+        [Test]
         public void When_reconnected_at_later_time_expect_stale_disconnect_cleared_and_send_timer_reset()
         {
             _socket.MarkConnected();
@@ -246,6 +360,22 @@ namespace StreamVideo.Tests.Editor
             _socket.Update();
         }
 
+        private HealthTestSocket CreateSocket(int sendInterval, int lossAfter)
+        {
+            var time = Substitute.For<ITimeService>();
+            time.Time.Returns(0f);
+            return new HealthTestSocket(
+                Substitute.For<IWebsocketClient>(),
+                Substitute.For<IReconnectScheduler>(),
+                Substitute.For<IAuthProvider>(),
+                Substitute.For<IRequestUriFactory>(),
+                Substitute.For<ISerializer>(),
+                time,
+                Substitute.For<ILogs>(),
+                sendInterval,
+                lossAfter);
+        }
+
         private TaskCompletionSource<bool> _close;
         private float _now;
         private ITimeService _time;
@@ -272,6 +402,8 @@ namespace StreamVideo.Tests.Editor
 
             public int HealthChecksSent { get; private set; }
 
+            public bool ForwardHealthCheckToSocket { get; set; }
+
             public void SetConnecting() => ConnectionState = ConnectionState.Connecting;
             public void MarkConnected() => ConnectionState = ConnectionState.Connected;
             public void QueueHealthCheckResponse() => _queuedHealthCheckResponse = true;
@@ -289,7 +421,14 @@ namespace StreamVideo.Tests.Editor
                 }
             }
 
-            protected override void SendHealthCheck() => HealthChecksSent++;
+            protected override void SendHealthCheck()
+            {
+                HealthChecksSent++;
+                if (ForwardHealthCheckToSocket)
+                {
+                    WebsocketClient.Send(new byte[] { 1 });
+                }
+            }
 
             protected override Task<string> ExecuteConnectAsync(string request, System.Threading.CancellationToken cancellationToken = default)
                 => Task.FromResult(string.Empty);
@@ -315,6 +454,30 @@ namespace StreamVideo.Tests.Editor
 
             public int SendInterval => HealthCheckSendInterval;
             public int LossAfter => HealthCheckMaxWaitingTime;
+        }
+
+        private sealed class TwoSocketHealthChecks : IBackgroundHealthChecks
+        {
+            public TwoSocketHealthChecks(HealthTestSocket sfu, HealthTestSocket coordinator)
+            {
+                _sfu = sfu;
+                _coordinator = coordinator;
+            }
+
+            public void ResetClocks()
+            {
+                _sfu.ResetBackgroundHealthClock();
+                _coordinator.ResetBackgroundHealthClock();
+            }
+
+            public void Enqueue(float monotonicSeconds)
+            {
+                _sfu.TryEnqueueHealthCheck(monotonicSeconds);
+                _coordinator.TryEnqueueHealthCheck(monotonicSeconds);
+            }
+
+            private readonly HealthTestSocket _sfu;
+            private readonly HealthTestSocket _coordinator;
         }
     }
 }

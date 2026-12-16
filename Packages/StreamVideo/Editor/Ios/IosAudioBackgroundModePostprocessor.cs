@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.IO;
+using StreamVideo.Core.Platform;
 using StreamVideo.EditorTools.DefineSymbols;
 using UnityEditor;
 using UnityEditor.Build;
@@ -9,10 +10,10 @@ using UnityEngine;
 namespace StreamVideo.EditorTools.Ios
 {
     /// <summary>
-    /// Adds the iOS <c>audio</c> background mode to the built Info.plist so the process is not suspended
-    /// while a call is recording. Other background modes already chosen by the app are kept. <c>voip</c>
-    /// is not added. The iOS scripting define <see cref="IosAudioBackgroundMode.DisableDefine"/> leaves
-    /// the plist unchanged.
+    /// When <c>STREAM_VIDEO_BACKGROUND_AUDIO</c> is set for the iOS player, adds the <c>audio</c>
+    /// background mode to the built Info.plist so the process is not suspended while a call is recording.
+    /// Other background modes already chosen by the app are kept. <c>voip</c> is not added.
+    /// Without the define the plist is left unchanged and nothing is logged.
     /// </summary>
     internal sealed class IosAudioBackgroundModePostprocessor : IPostprocessBuildWithReport
     {
@@ -29,9 +30,6 @@ namespace StreamVideo.EditorTools.Ios
                 .GetScriptingDefineSymbols(report.summary.platform);
             if (!ShouldApply(report.summary.platform, defines))
             {
-                Debug.Log("[Stream Video] Skipped UIBackgroundModes audio because " +
-                          IosAudioBackgroundMode.DisableDefine +
-                          " is set. The microphone stops when iOS suspends the app.");
                 return;
             }
 
@@ -39,8 +37,9 @@ namespace StreamVideo.EditorTools.Ios
             switch (IosAudioBackgroundMode.TryEnsureFile(plistPath))
             {
                 case IosAudioBackgroundModeResult.Updated:
-                    Debug.Log("[Stream Video] Added UIBackgroundModes audio so the microphone can keep running " +
-                              "in the background.");
+                    Debug.Log("[Stream Video] Added UIBackgroundModes audio because " +
+                              BackgroundAudioOptIn.Define +
+                              " is set, so the microphone can keep running in the background.");
                     break;
                 case IosAudioBackgroundModeResult.Failed:
                     Debug.LogWarning("[Stream Video] Could not add UIBackgroundModes audio to `" + plistPath +

@@ -188,7 +188,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            _callMicrophoneBackground.Dispose();
+            _backgroundAudio.Dispose();
             CapturePermissionRequests.CancelPending();
             _captureCoroutineRunner = null;
 #if STREAM_DEBUG_ENABLED
@@ -230,7 +230,12 @@ namespace StreamVideo.Core
             InternalLowLevelClient.Update();
             _videoDeviceManager?.Update();
             _audioDeviceManager?.Update();
-            _callMicrophoneBackground.Tick(Time.unscaledTime);
+            _backgroundAudio.Tick(Time.unscaledTime);
+            var timerError = _backgroundAudio.ConsumeTimerError();
+            if (timerError != null)
+            {
+                _logs.Error("Background health check failed: " + timerError);
+            }
         }
 
         public void OnApplicationPause(bool pauseStatus)
@@ -242,29 +247,13 @@ namespace StreamVideo.Core
 
             var rtcSession = InternalLowLevelClient.RtcSession;
             var suspendAudio = pauseStatus && _config.Audio.SuspendAudioOnBackground;
-            var now = Time.unscaledTime;
-            if (!pauseStatus)
-            {
-                _callMicrophoneBackground.NotifyApplicationResumed();
-            }
-            // Drop the microphone service before capture stops. On resume, capture is restored
-            // below before the service is allowed to start. Android 14 can kill a process that
-            // holds a microphone foreground service without using the microphone.
-            if (suspendAudio)
-            {
-                _callMicrophoneBackground.SetAudioSuspended(true, now);
-            }
-
-            // The activity can still start a foreground service from this callback.
-            _callMicrophoneBackground.OnCallingStateChanged(rtcSession.CallState, now);
+            // The keeper and the pause timer run only when STREAM_VIDEO_BACKGROUND_AUDIO is set.
+            // Video still suspends. SuspendAudioOnBackground still mutes capture and playback.
+            _backgroundAudio.OnApplicationPause(
+                pauseStatus, suspendAudio, rtcSession.CallState, Time.unscaledTime);
             rtcSession.SetPublisherVideoSuspended(pauseStatus);
             rtcSession.SetPublisherAudioSuspended(suspendAudio);
             rtcSession.SetAudioPlaybackSuspended(suspendAudio);
-
-            if (!suspendAudio)
-            {
-                _callMicrophoneBackground.SetAudioSuspended(false, now);
-            }
         }
 
         private IStreamVideoUser OnUserConnected()
@@ -558,7 +547,7 @@ namespace StreamVideo.Core
 
         private readonly StreamVideoDeviceManager _videoDeviceManager;
         private readonly StreamAudioDeviceManager _audioDeviceManager;
-        private readonly CallMicrophoneBackgroundKeeper _callMicrophoneBackground;
+        private readonly CallBackgroundAudioSession _backgroundAudio;
         private readonly IStreamClientConfig _config;
         private MonoBehaviour _captureCoroutineRunner;
 
@@ -645,7 +634,13 @@ namespace StreamVideo.Core
 
             _videoDeviceManager = new StreamVideoDeviceManager(InternalLowLevelClient.RtcSession, this, _logs);
             _audioDeviceManager = new StreamAudioDeviceManager(InternalLowLevelClient.RtcSession, this, _logs);
-            _callMicrophoneBackground = CallMicrophoneBackgroundKeeper.Create(_logs);
+            var healthTimer = BackgroundAudioOptIn.IsCompiledIn
+                ? new CallBackgroundHealthTimer(new LowLevelBackgroundHealthChecks(InternalLowLevelClient))
+                : null;
+            _backgroundAudio = new CallBackgroundAudioSession(
+                BackgroundAudioOptIn.IsCompiledIn,
+                CallMicrophoneBackgroundKeeper.Create(_logs),
+                healthTimer);
 
             SubscribeTo(InternalLowLevelClient);
 
@@ -1004,7 +999,7 @@ namespace StreamVideo.Core
 
         private void OnRtcCallStateChanged(CallingState previousState, CallingState newState)
         {
-            _callMicrophoneBackground.OnCallingStateChanged(newState, Time.unscaledTime);
+            _backgroundAudio.OnCallingStateChanged(newState, Time.unscaledTime);
 
             if (newState == CallingState.Leaving)
             {

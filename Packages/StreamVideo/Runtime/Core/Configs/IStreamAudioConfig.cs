@@ -26,13 +26,19 @@
         public bool EnableDtx { get; set; }
 
         /// <summary>
-        /// When true, a mobile player suspends microphone capture and speaker playback while backgrounded,
-        /// and Android does not keep the microphone foreground service during that time. The microphone
-        /// enabled state is left unchanged. Default is false, so a call keeps the microphone and speaker
-        /// running, and Android holds a microphone foreground service with an ongoing call notification.
-        /// iOS player builds add the audio background mode unless the iOS scripting define
-        /// <c>STREAM_VIDEO_DISABLE_IOS_AUDIO_BACKGROUND</c> is set. Video still suspends while the app
-        /// is backgrounded.
+        /// When true, a mobile player suspends microphone capture and speaker playback while backgrounded.
+        /// The microphone enabled state is left unchanged. Default is false, so the SDK does not suspend
+        /// capture or playback.
+        /// Keeping the call alive in the background is separate and off unless the Android and iOS players
+        /// define <c>STREAM_VIDEO_BACKGROUND_AUDIO</c> (Tools/Stream/Toggle STREAM_VIDEO_BACKGROUND_AUDIO
+        /// compiler flag). With that define, and with this flag left false, Android starts a microphone
+        /// foreground service and shows a "Call in progress" notification, and iOS builds add the audio
+        /// background mode. This flag still wins: while it suspends audio, the service is released.
+        /// Video publishing pauses on mobile whether or not the define is set. Without the define the
+        /// service is not started and iOS builds do not add the background mode. A socket that dies while
+        /// paused reconnects when the player resumes. Background camera video, and rejoining while the
+        /// player is still paused, are not supported. The define does not keep the process alive after it
+        /// has been killed.
         /// </summary>
         public bool SuspendAudioOnBackground { get; set; }
     }

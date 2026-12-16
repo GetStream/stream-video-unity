@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Xml.Linq;
 using NUnit.Framework;
+using StreamVideo.Core.Platform;
 using StreamVideo.EditorTools.Ios;
 using UnityEditor;
 
@@ -153,19 +154,19 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
-        public void When_disable_define_absent_expect_background_audio_enabled()
+        public void When_background_audio_define_absent_expect_background_audio_disabled()
         {
-            Assert.That(IosAudioBackgroundMode.IsEnabled(null), Is.True,
-                "Missing defines keep the default, which adds the audio background mode.");
-            Assert.That(IosAudioBackgroundMode.IsEnabled(new[] { "UNITY_IOS", "" }), Is.True,
-                "Other scripting defines do not turn the audio background mode off.");
-            Assert.That(IosAudioBackgroundMode.IsEnabled(new[] { " " + IosAudioBackgroundMode.DisableDefine + " " }),
-                Is.False,
-                "The opt-out define turns the audio background mode off.");
+            Assert.That(IosAudioBackgroundMode.IsEnabled(null), Is.False,
+                "Missing defines leave the audio background mode off.");
+            Assert.That(IosAudioBackgroundMode.IsEnabled(new[] { "UNITY_IOS", "" }), Is.False,
+                "Other scripting defines do not turn the audio background mode on.");
+            Assert.That(IosAudioBackgroundMode.IsEnabled(new[] { " " + BackgroundAudioOptIn.Define + " " }),
+                Is.True,
+                "The opt-in define turns the audio background mode on.");
         }
 
         [Test]
-        public void When_ios_opt_out_expect_plist_not_rewritten()
+        public void When_ios_opt_in_missing_expect_plist_not_rewritten()
         {
             Assert.That(
                 IosAudioBackgroundModePostprocessor.ShouldApply(BuildTarget.Android, null),
@@ -173,14 +174,20 @@ namespace StreamVideo.Tests.Editor
                 "Android builds do not change Info.plist.");
             Assert.That(
                 IosAudioBackgroundModePostprocessor.ShouldApply(BuildTarget.iOS, new string[0]),
-                Is.True,
-                "An iOS build without the opt-out define adds the audio background mode.");
+                Is.False,
+                "An iOS build without the opt-in define leaves UIBackgroundModes unchanged.");
             Assert.That(
                 IosAudioBackgroundModePostprocessor.ShouldApply(
                     BuildTarget.iOS,
-                    new[] { IosAudioBackgroundMode.DisableDefine }),
+                    new[] { BackgroundAudioOptIn.Define }),
+                Is.True,
+                "The iOS opt-in define adds the audio background mode.");
+            Assert.That(
+                IosAudioBackgroundModePostprocessor.ShouldApply(
+                    BuildTarget.iOS,
+                    new[] { "voip" }),
                 Is.False,
-                "The iOS opt-out define leaves UIBackgroundModes unchanged.");
+                "A different define does not add the audio background mode, and voip is never required.");
         }
 
         [Test]

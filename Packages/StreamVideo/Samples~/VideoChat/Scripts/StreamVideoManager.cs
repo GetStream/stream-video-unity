@@ -333,19 +333,72 @@ namespace StreamVideo.ExampleProject
         }
 
         // One install stays one participant across launches. Release builds keep this so each device trying a call is its own user.
+        // Samples render this id as the user name, so it is a short name plus a suffix instead of a platform guid.
+        // Keep in sync with VideoChatApp. Both samples share this PlayerPrefs key.
         private static string GetOrCreateDemoUserId()
         {
             const string prefsKey = "stream.video.sample.demo-user-id";
             var userId = PlayerPrefs.GetString(prefsKey, string.Empty);
-            if (!string.IsNullOrEmpty(userId))
+            if (!string.IsNullOrEmpty(userId) && !IsLegacyPlatformGuidUserId(userId))
             {
                 return userId;
             }
 
-            userId = Application.platform + "-" + Guid.NewGuid().ToString("N");
+            userId = CreateReadableDemoUserId();
             PlayerPrefs.SetString(prefsKey, userId);
             PlayerPrefs.Save();
             return userId;
         }
+
+        private static string CreateReadableDemoUserId()
+        {
+            var random = new System.Random();
+            var name = DemoUserNames[random.Next(DemoUserNames.Length)];
+            var suffix = new char[DemoUserSuffixLength];
+            for (var i = 0; i < suffix.Length; i++)
+            {
+                suffix[i] = DemoUserSuffixAlphabet[random.Next(DemoUserSuffixAlphabet.Length)];
+            }
+
+            return name + "-" + new string(suffix);
+        }
+
+        // `{platform}-{32 hex}` was the first stored form. Replace it so an existing install does not keep showing that guid.
+        private static bool IsLegacyPlatformGuidUserId(string userId)
+        {
+            var separator = userId.IndexOf('-');
+            if (separator <= 0 || separator != userId.LastIndexOf('-'))
+            {
+                return false;
+            }
+
+            if (userId.Length != separator + 1 + 32)
+            {
+                return false;
+            }
+
+            for (var i = separator + 1; i < userId.Length; i++)
+            {
+                var c = userId[i];
+                var isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+                if (!isHex)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private const string DemoUserSuffixAlphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+        private const int DemoUserSuffixLength = 4;
+
+        private static readonly string[] DemoUserNames =
+        {
+            "Ada", "Amir", "Aria", "Ash", "Blake", "Cam", "Drew", "Eden",
+            "Finn", "Gray", "Harper", "Indie", "Jules", "Kai", "Lane", "Leo",
+            "Lux", "Milo", "Nia", "Nova", "Owen", "Quinn", "Remy", "Rio",
+            "Sage", "Sam", "Sky", "Sloan", "Theo", "Vale"
+        };
     }
 }

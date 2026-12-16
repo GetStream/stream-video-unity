@@ -16,7 +16,7 @@ The public API is frozen for 1.0. Upgrade notes: https://getstream.io/video/docs
 
 ### Improvements
 
-- Sample apps with empty credentials sign in as `{platform}-{guid}` stored on that install, so each device is its own demo user. The same install keeps that user across launches. Apps that set their own API key, user id, and token are unchanged
+- Sample apps with empty credentials sign in as a short name stored on that install, such as `Nova-k7m2`, so each device is its own demo user and the call shows a readable name. The same install keeps that user across launches. An install that already stored a `{platform}-{guid}` id replaces it once. Apps that set their own API key, user id, and token are unchanged
 - Android, iOS, macOS, and Windows native WebRTC libraries are M145, from fork `b621c65`. iOS requires 17.0. macOS is arm64 and requires 12.0. Linux is unchanged. `RTCInboundRTPStreamStats.interruptionCount` reads the 32-bit value M145 reports, or the 64-bit value the Linux library still reports.
 - iOS player builds warn when Camera Usage Description or Microphone Usage Description is empty. The build continues, and those Player Settings are left unchanged
 - Added `HasCapturePermission` and `RequestCapturePermissionAsync` on `IStreamVideoDeviceManager` and `IStreamAudioDeviceManager`. The Editor and desktop players report granted and do not show a permission dialog, including when the active build target is Android or iOS. Denial is a returned status. Disposing the client cancels an iOS permission request that is still waiting, and that cancellation is not reported as denied. These additive members break implementers and mocks only.

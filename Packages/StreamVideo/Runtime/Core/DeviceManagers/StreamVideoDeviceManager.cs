@@ -333,14 +333,13 @@ namespace StreamVideo.Core.DeviceManagers
                 return;
             }
 
-            if (_unscaledTime() - _resumeCameraUnsuspendTime > ResumeCameraRetryWindowSeconds)
-            {
-                _resumeCameraRetryPending = false;
-                return;
-            }
-
+            var windowExpired = _unscaledTime() - _resumeCameraUnsuspendTime > ResumeCameraRetryWindowSeconds;
             _resumeCameraRetryPending = false;
-            TryReplaceCameraAfterUnsuspend();
+            if (windowExpired || !TryReplaceCameraAfterUnsuspend())
+            {
+                // The new camera never started. Play the one still assigned.
+                UpdateVideoHandling();
+            }
         }
 
         /// <summary>
@@ -368,8 +367,10 @@ namespace StreamVideo.Core.DeviceManagers
             }
 
             var previous = _activeCamera;
-            Client.SetCameraInputSource(candidate.Texture);
+            // Assign before SetCameraInputSource. That call replaces the publisher track
+            // synchronously, and the track-changed handler plays whatever camera is active.
             _activeCamera = candidate.Texture;
+            Client.SetCameraInputSource(candidate.Texture);
             // Stop even when isPlaying is already false. Suspend stopped it, and Stop is safe to repeat.
             previous.Stop();
             _releaseCamera(previous);

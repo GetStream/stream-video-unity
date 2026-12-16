@@ -20,4 +20,4 @@ Without the define, video still pauses on mobile, the foreground service is not 
 
 The docs site page for this behavior is a follow-up. This note is the customer-facing description until that page exists.
 
-Returning from background replaces the outgoing video track with one created from a new camera texture. Video still does not publish while the app is backgrounded. Audio during background still requires `STREAM_VIDEO_BACKGROUND_AUDIO`.
+Returning from background replaces the outgoing video track with one created from a new camera texture. If the new camera does not start, the previous camera is played again. Video still does not publish while the app is backgrounded. Audio during background still requires `STREAM_VIDEO_BACKGROUND_AUDIO`.

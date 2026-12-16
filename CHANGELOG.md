@@ -31,7 +31,7 @@ The public API is frozen for 1.0. Upgrade notes: https://getstream.io/video/docs
 
 ### Bug Fixes
 
-- Returning from background replaces the outgoing video track with one created from a new camera texture. Video still does not publish while the app is backgrounded. Audio during background still requires `STREAM_VIDEO_BACKGROUND_AUDIO`.
+- Returning from background replaces the outgoing video track with one created from a new camera texture. If the new camera does not start, the previous camera is played again. Video still does not publish while the app is backgrounded. Audio during background still requires `STREAM_VIDEO_BACKGROUND_AUDIO`.
 - `ConnectUserAsync` fails with `TimeoutException` when the connection is not established within 10 seconds. Previously it could wait indefinitely
 - `ConnectUserAsync` fails with `StreamApiException` when the server rejects the connection, for example because of an invalid token. Previously it was cancelled or waited indefinitely
 - Cancelling the token passed to `ConnectUserAsync` now also cancels it while it waits for the server to accept the connection

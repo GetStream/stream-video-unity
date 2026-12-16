@@ -12,6 +12,7 @@ using StreamVideo.Libs.NetworkMonitors;
 using StreamVideo.Libs.Serialization;
 using StreamVideo.Libs.Time;
 using UnityEngine;
+using UnityEngine.TestTools;
 using Object = UnityEngine.Object;
 
 namespace StreamVideo.Tests.Editor
@@ -32,8 +33,15 @@ namespace StreamVideo.Tests.Editor
             _ownedTextures = new List<WebCamTexture>();
             _logs = Substitute.For<ILogs>();
             _client = Substitute.For<IInternalStreamVideoClient>();
+            _activeDuringAssign = new List<WebCamTexture>();
             _client.When(client => client.SetCameraInputSource(Arg.Any<WebCamTexture>()))
-                .Do(_ => _order.Add("assign"));
+                .Do(_ =>
+                {
+                    // Read before any later work. SetCameraInputSource replaces the publisher
+                    // track synchronously, and that handler plays whichever camera is active.
+                    _activeDuringAssign.Add(_manager.GetSelectedDeviceWebCamTexture());
+                    _order.Add("assign");
+                });
 
             var sfuFactory = Substitute.For<ISfuWebSocketFactory>();
             sfuFactory.Create().Returns(Substitute.For<ISfuWebSocket>());
@@ -142,6 +150,10 @@ namespace StreamVideo.Tests.Editor
                 "The playing replacement becomes the active camera.");
             Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.Not.SameAs(previous),
                 "Resume must not keep the camera instance that was stopped for background.");
+            Assert.That(_activeDuringAssign, Has.Count.EqualTo(1),
+                "Resume assigns the replacement camera once.");
+            Assert.That(_activeDuringAssign[0], Is.SameAs(_created[0].Texture),
+                "The replacement is already active when it is assigned, so track setup cannot play the stopped camera.");
             _client.Received(1).SetCameraInputSource(_created[0].Texture);
             Assert.That(_order, Is.EqualTo(new[] { "assign", "release" }),
                 "The new camera is assigned before the previous texture is released.");
@@ -221,30 +233,44 @@ namespace StreamVideo.Tests.Editor
             _nextPlaySucceeds = true;
             _now = StreamVideoDeviceManager.ResumeCameraRetryWindowSeconds + 0.01f;
 
-            _manager.Update();
+            ExpectMissingCamera(previous.deviceName);
             _manager.Update();
 
             Assert.That(_created, Has.Count.EqualTo(1),
                 "An Update after 2 seconds must not allocate another camera.");
             Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.SameAs(previous),
                 "The previous camera stays assigned once the retry window has passed.");
-            _client.DidNotReceive().SetCameraInputSource(Arg.Any<WebCamTexture>());
+            _client.Received(1).SetCameraInputSource(previous);
+
+            _manager.Update();
+
+            Assert.That(_created, Has.Count.EqualTo(1),
+                "A second Update after the window must not allocate another camera.");
+            _client.Received(1).SetCameraInputSource(Arg.Any<WebCamTexture>());
         }
 
         [Test]
         public void When_retry_already_ran_expect_no_further_camera()
         {
-            SuspendAndFailResume();
+            var previous = SuspendAndFailResume();
             _nextPlaySucceeds = false;
             _now = 1f;
 
+            ExpectMissingCamera(previous.deviceName);
             _manager.Update();
+
+            Assert.That(_created, Has.Count.EqualTo(2),
+                "The retry allocates once.");
+            Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.SameAs(previous),
+                "A retry that does not start leaves the previous camera assigned.");
+            _client.Received(1).SetCameraInputSource(previous);
+
             _now = 1.5f;
             _manager.Update();
 
             Assert.That(_created, Has.Count.EqualTo(2),
-                "The retry allocates once. Later Updates inside the window must not allocate per frame.");
-            _client.DidNotReceive().SetCameraInputSource(Arg.Any<WebCamTexture>());
+                "Later Updates inside the window must not allocate per frame.");
+            _client.Received(1).SetCameraInputSource(Arg.Any<WebCamTexture>());
         }
 
         [Test]
@@ -282,6 +308,30 @@ namespace StreamVideo.Tests.Editor
                 "Disabling video does not swap the camera.");
             _client.DidNotReceive().SetCameraInputSource(Arg.Any<WebCamTexture>());
         }
+
+        [Test]
+        public void When_device_selected_before_retry_expect_no_second_camera()
+        {
+            SuspendAndFailResume();
+            var device = new CameraDeviceInfo("stream-resume-test-camera", false, _manager);
+            _nextPlaySucceeds = true;
+
+            ExpectMissingCamera(device.Name);
+            _manager.SelectDevice(device, enable: true);
+            var chosen = _manager.GetSelectedDeviceWebCamTexture();
+            _now = 1f;
+            _manager.Update();
+
+            Assert.That(_created, Has.Count.EqualTo(1),
+                "Selecting a camera cancels the pending resume replacement.");
+            Assert.That(chosen.deviceName, Is.EqualTo(device.Name),
+                "SelectDevice installs a camera for the device the user chose.");
+            Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.SameAs(chosen),
+                "A later Update must not replace the camera the user just selected.");
+        }
+
+        private static void ExpectMissingCamera(string deviceName)
+            => LogAssert.Expect(LogType.Error, $"Cannot find webcam device {deviceName}.");
 
         private void PublishVideo() => _rtcSession.TrySetPublisherVideoTrackEnabled(true);
 
@@ -359,6 +409,7 @@ namespace StreamVideo.Tests.Editor
         private List<FakeResumeCamera> _created;
         private List<WebCamTexture> _released;
         private List<string> _order;
+        private List<WebCamTexture> _activeDuringAssign;
         private List<WebCamTexture> _ownedTextures;
         private ILogs _logs;
         private IInternalStreamVideoClient _client;

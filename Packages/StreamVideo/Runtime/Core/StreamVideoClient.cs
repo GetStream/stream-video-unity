@@ -15,6 +15,7 @@ using StreamVideo.Core.Exceptions;
 using StreamVideo.Core.InternalDTO.Events;
 using StreamVideo.Core.InternalDTO.Requests;
 using StreamVideo.Core.LowLevelClient;
+using StreamVideo.Core.Platform;
 using StreamVideo.Core.Models;
 using StreamVideo.Core.QueryBuilders.Filters;
 using StreamVideo.Core.State;
@@ -187,6 +188,7 @@ namespace StreamVideo.Core
                 return;
             }
 
+            _callMicrophoneBackground.Dispose();
             CapturePermissionRequests.CancelPending();
             _captureCoroutineRunner = null;
 #if STREAM_DEBUG_ENABLED
@@ -228,6 +230,7 @@ namespace StreamVideo.Core
             InternalLowLevelClient.Update();
             _videoDeviceManager?.Update();
             _audioDeviceManager?.Update();
+            _callMicrophoneBackground.Tick(Time.unscaledTime);
         }
 
         public void OnApplicationPause(bool pauseStatus)
@@ -238,6 +241,8 @@ namespace StreamVideo.Core
             }
 
             var rtcSession = InternalLowLevelClient.RtcSession;
+            // The activity can still start a foreground service from this callback.
+            _callMicrophoneBackground.OnCallingStateChanged(rtcSession.CallState, Time.unscaledTime);
             rtcSession.SetPublisherVideoSuspended(pauseStatus);
 
             var suspendAudio = pauseStatus && _config.Audio.SuspendAudioOnBackground;
@@ -536,6 +541,7 @@ namespace StreamVideo.Core
 
         private readonly StreamVideoDeviceManager _videoDeviceManager;
         private readonly StreamAudioDeviceManager _audioDeviceManager;
+        private readonly CallMicrophoneBackgroundKeeper _callMicrophoneBackground;
         private readonly IStreamClientConfig _config;
         private MonoBehaviour _captureCoroutineRunner;
 
@@ -622,6 +628,7 @@ namespace StreamVideo.Core
 
             _videoDeviceManager = new StreamVideoDeviceManager(InternalLowLevelClient.RtcSession, this, _logs);
             _audioDeviceManager = new StreamAudioDeviceManager(InternalLowLevelClient.RtcSession, this, _logs);
+            _callMicrophoneBackground = CallMicrophoneBackgroundKeeper.Create(_logs);
 
             SubscribeTo(InternalLowLevelClient);
 
@@ -980,6 +987,8 @@ namespace StreamVideo.Core
 
         private void OnRtcCallStateChanged(CallingState previousState, CallingState newState)
         {
+            _callMicrophoneBackground.OnCallingStateChanged(newState, Time.unscaledTime);
+
             if (newState == CallingState.Leaving)
             {
                 CallLeaving.SafeInvoke(ActiveCall, _logs);

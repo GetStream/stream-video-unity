@@ -31,6 +31,8 @@ namespace StreamVideo.Libs.VideoClientInstanceRunner
         /// Call when the player pauses or resumes. On mobile player builds the SDK stops the camera
         /// while paused. Microphone capture and speaker playback keep running unless
         /// <see cref="StreamVideo.Core.Configs.IStreamAudioConfig.SuspendAudioOnBackground"/> is set.
+        /// Android holds a microphone foreground service for the active call. iOS builds include the
+        /// audio background mode.
         /// E.g. for Unity call when MonoBehaviour.OnApplicationPause is called by the engine.
         /// </summary>
         void OnApplicationPause(bool pauseStatus);

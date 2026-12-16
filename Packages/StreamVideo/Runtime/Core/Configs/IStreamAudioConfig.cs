@@ -27,7 +27,9 @@
 
         /// <summary>
         /// When true, a mobile player suspends microphone capture and speaker playback while backgrounded.
-        /// The microphone enabled state is left unchanged. Default is false.
+        /// The microphone enabled state is left unchanged. Default is false, so a call keeps the microphone
+        /// and speaker running. Android holds a microphone foreground service for the call, and iOS builds
+        /// include the audio background mode. Video still suspends while the app is backgrounded.
         /// </summary>
         public bool SuspendAudioOnBackground { get; set; }
     }

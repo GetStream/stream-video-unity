@@ -4,7 +4,7 @@
 > **Created/updated:** 2026-12-16
 > **Repository / scope:** Stream Video for Unity (`Packages/StreamVideo`). No Chat SDK and no native WebRTC fork change.
 > **Source snapshot:** Branch `bugfix/UNI-263-background-microphone`, commit `d1e9a0ae`, package `io.getstream.video` `0.11.0`. Inspected 2026-12-16. This branch is the background-microphone work. Implement the hook on a new branch after a Linear issue exists. Do not add it to `UNI-263`.
-> **Deliverable:** A sample-only, compiler-stripped Android command channel, a grep-stable probe line on Android and iOS, and a fixed stress sequence that uses that channel plus host `adb` radio and lifecycle commands.
+> **Deliverable:** A sample-only, compiler-stripped Android command channel, a grep-stable probe line on Android and iOS, and three device-run modes (short, mid, long) that use that channel plus host `adb` radio and lifecycle commands. Short is the default bug hunt, about 5–10 minutes.
 > **Intended reader:** A developer or AI agent who has **not** read the original discussion.
 
 > **Handoff rule:** This spec is the authoritative record of the agreed scope, background, decisions, and completion criteria. Read it completely before editing code. Do not assume undocumented context. Record material changes to the plan and the reasons in the decision log. Check off a task only when its acceptance and verification conditions pass.
@@ -20,7 +20,7 @@
 - With the define off, the sample compiles and behaves as it does today. No new public SDK type, menu, manifest entry, changelog line, or scripting define is added to customer projects.
 - With the define on, an Android player logs `ADBTEST event name=hook-ready` after startup, and `adb shell am broadcast` can set audio, set video, leave, join the last call id, and request a status line.
 - An iOS player built with the same define logs `ADBTEST event name=probe-ready` and, once Android is in the call, a remote `ADBTEST` heartbeat that includes that user id, session id, and audio/video track flags.
-- The stress sequence in section 9 is written down and is executable after the user produces the two device builds. Executing it is not part of the hook implementation task.
+- Section 9 defines three executable modes: short (about 5–10 minutes, stop at 12), mid (about 15–25 minutes, stop at 30), and long (about 35–50 minutes, stop at 60). Running a mode is not part of the hook implementation task. Short is the run that looks for a failure. Mid and long repeat the same checks; they are not required to find the first one.
 
 ## 2. Problem statement and full background
 
@@ -55,7 +55,7 @@ Reconnect facts the sequence must respect:
 
 ### Expected behavior
 
-Android is the actor. iOS stays in the foreground on the same call and is the observer. After every scripted action, iOS `ADBTEST` lines must show the Android user with the audio and video flags that the action intended, once the settle window has elapsed. Session id stays the same across a short radio cut and changes across a long one.
+Android is the actor. iOS stays in the foreground on the same call and is the observer. After every scripted action, iOS `ADBTEST` lines must show the Android user with the audio and video flags that the action intended. Pass on the first matching line. The settle window is the deadline, not a sleep. Session id stays the same across a short radio cut and may change across a 45-second cut. Record which one happened. A same session after 45 seconds is still a pass when the tracks are back.
 
 ### How we arrived at this plan
 
@@ -79,7 +79,7 @@ The reported failure is "tracks were not received by the other participant" afte
 - Sample-only hook and probe behind `STREAM_VIDEO_ADB_TEST_HOOK`.
 - Android commands: status, audio on/off, video on/off, leave, join last call, flip camera.
 - iOS and Android `ADBTEST` heartbeats and event lines.
-- The stress sequence in section 9, to be run only after the user has installed both builds and the preflight in that section passes.
+- Three device-run modes in section 9, one per session, after the user has installed both builds and preflight P1–P4 passes. Short is the default.
 - Android build also has `STREAM_DEBUG_ENABLED` and `STREAM_VIDEO_BACKGROUND_AUDIO`. iOS build has `STREAM_DEBUG_ENABLED` and `STREAM_VIDEO_ADB_TEST_HOOK`. iOS stays in the foreground for the whole run.
 
 **Out of scope**
@@ -94,7 +94,7 @@ The reported failure is "tracks were not received by the other participant" afte
 **Must preserve**
 
 - Sample behavior with the define unset: same buttons, same join/leave, no receiver.
-- SDK recovery limits, including the 10-rejoin / 120-second window. The sequence must not treat an expected give-up as a product bug, and it must not accidentally trip that cap during the timed radio phases.
+- SDK recovery limits, including the 10-rejoin / 120-second window. A mode must not treat an expected give-up as a product bug. Cuts of 20 seconds or longer are separated by 30 seconds of healthy `Joined` so the run does not trip that cap by accident. No mode tries to trip the cap. The editor harness already covers it.
 - `SuspendAudioOnBackground` left at its default false on these builds.
 - **Unity Editor support floor and documented range:** Oldest supported editor is Unity 2021.3 (`Packages/StreamVideo/package.json` `"unity": "2021.3"` and `README.md`). README CI names 2021.3.36f1, 2021.3.45f2, 2022.3.62f2, 2023.2.20f1, 6000.0.63f1, 6000.1.17f1, and 6000.2.12f1, and says Unity 6000.6 opens the project. Do not raise that floor. The website platform overview was not re-fetched for this spec.
 
@@ -109,12 +109,13 @@ The reported failure is "tracks were not received by the other participant" afte
 | D05 | Confirmed. Pass/fail uses `ADBTEST` lines from the sample, not the existing `Participant:` lines alone. | Joined/left does not say that audio or video was received. Subscriber-stream logs need `STREAM_DEBUG_ENABLED` and omit the user id. | Parsing only the current SDK logs. Adding a new SDK info log for this test. |
 | D06 | Confirmed. Classify fast vs full rejoin by session id, not by assuming a 30-second deadline. | `FastReconnectDeadlineSeconds` is copied from the join response. The 30-second value exists only in the editor harness. | Hardcoding 20 seconds as "fast" and 50 seconds as "rejoin". A 20-second cut can be either, depending on the server value. |
 | D07 | Confirmed. Android stress build sets `STREAM_VIDEO_BACKGROUND_AUDIO`. iOS is not backgrounded. | The user wants the Android microphone to survive background and to recover on return. That keep-alive path is the define. Video is still suspended while paused. This is current code in `StreamVideoClient.OnApplicationPause`. | Asserting background audio on a build without the define. Backgrounding iOS, which would pause the observer. |
-| D08 | Confirmed. The long run is seeded and written to a host log, not an unrepeatable random walk. | A failure has to be replayable. | Unseeded randomness. |
+| D08 | Confirmed, revised 2026-12-16. The long mix is the fixed cycle in section 9, written to the host log as `cycle=20261216`. It is not a random walk and not a seeded PRNG. | A failure has to be the same steps on the next run. A fixed cycle does not depend on which language generated the numbers. | Unseeded randomness. A seeded PRNG. The previous 40-minute soak. |
 | D09 | Provisional. Broadcast token extra `token=stream-adb-test`. | A running debug build still accepts local broadcasts. The token stops accidental matches. This is not a security boundary against a user of the debug phone. | A signature permission, which `adb shell am broadcast` does not hold. |
 | D10 | Confirmed. The receiver, command queue, and local heartbeat compile only when `STREAM_VIDEO_ADB_TEST_HOOK` and `UNITY_ANDROID && !UNITY_EDITOR` are both set. `STREAM_DEBUG_ENABLED` does not register the receiver and is not required for it. iOS and the Editor, with only the hook define, get the probe. | The user asked that ADB control not sit under the regular debug flag. The Android player flag keeps the Java proxy out of iOS and the Editor. | Gating the receiver on `STREAM_DEBUG_ENABLED`, or on `STREAM_DEBUG_ENABLED && UNITY_ANDROID`. That still ties a test receiver to the debug-log switch. |
 | D11 | Confirmed. Local `state=` is parsed from the existing info line `Call state changed from: `{previous}` to: `{current}``. Until the first change after the probe starts, the value is `Unknown`. | `RtcSession.CallState` is internal. Adding a getter would be a runtime package change, which T04 forbids. The UI Toolkit sample already creates the client with `StreamLogLevel.All`, so the info line is emitted without `STREAM_DEBUG_ENABLED`. | A public or define-gated SDK property. |
 | D12 | Confirmed. The same scripts are kept in `Assets/Samples/.../Video Chat UI Toolkit Example` as well as `Samples~`. | Unity compiles the imported sample. `Samples~` is ignored until import. The two trees were already identical. | Updating only `Samples~`, which would leave a build of this project without the hook. |
 | D13 | Confirmed. The receiver is the sample class `io.getstream.video.unity.adbtest.AdbTestReceiver`. `AndroidJavaProxy` implements only its `Listener` interface. The library is `VideoChatUIToolkit/Plugins/Android/AdbTestHook.androidlib`, included on Android when `STREAM_VIDEO_ADB_TEST_HOOK` is set. Its manifest declares the package and no component. Its namespace is not `io.getstream.video.unity`. | A device build logged `command-failed cmd=register error=java.lang.IllegalArgumentException: android.content.BroadcastReceiver is not an interface`. `AndroidJavaProxy` can only implement a Java interface, and `BroadcastReceiver` is a class. The microphone library already owns the `io.getstream.video.unity` namespace. | Passing the proxy to `registerReceiver`. Adding the class to `StreamCallMicrophone.androidlib`. Declaring a manifest `<receiver>`. |
+| D14 | Confirmed. Three modes replace the single A–I sequence. Short is the default. Pass when the iOS line matches; do not sleep out the rest of the settle window. | A–I was about two hours: five repeats of every short cut, three 50-second cuts, two 120-second cuts, the full matrix on both a 3-second and a 50-second cut, three backgrounds at each of 2, 10, 30, 60, and 180 seconds, a 40-minute soak, and a rejoin-cap phase. The extra repeats did not add a bug class. Short walks each mechanism once, including one 45-second cut, and usually finishes in 5–10 minutes. Mid repeats the short cuts and runs the track matrix once (about 15–25 minutes, stop at 30). Long adds a 60-second background, one 90-second cut only when every 45-second cut kept the session, a longer toggle burst, and 15 minutes of the fixed cycle (about 35–50 minutes, stop at 60). | Keeping A–I as the only run. Putting a 120-second cut or the rejoin cap into the short mode. Chaining all three modes in one sitting. |
 
 ## 5. Repository context and existing implementation
 
@@ -185,7 +186,7 @@ Join stores the call id before `JoinCallAsync`. Leave while still joining cancel
 - Muted or backgrounded video is expected to show `video=0` on iOS. That is a pass for those steps, not a lost track. A lost track is `videoTrack=0` or `audioTrack=0` after the settle window when the Android wanted flag is 1 and the app is in the foreground and `Joined`.
 - `IsPausedByServer=1` is recorded and is not by itself a sample bug. If it stays 1 after the network has been healthy for the settle window and Android is publishing, count it as a failure.
 - Quiet rooms will not move `AudioLevel`. Do not require it.
-- Overlapping reconnect is in the sequence on purpose. The runner must not send the next radio cut until the previous settle window has finished, except in the one labeled overlap phase.
+- Overlapping reconnect is one step on purpose (short S7, mid M8). The runner must not send the next radio cut until the previous settle window has finished, except that step. The long mix does not overlap cuts.
 
 ## 7. SDK Consumer Compatibility Contract
 
@@ -264,7 +265,7 @@ This section is mandatory for changes to Stream's Unity Video SDK, Unity Chat SD
 
 **Automated tests:** None. The behavior is a device broadcast and a real call. Do not add an EditMode test that mocks `AndroidJavaProxy`.
 
-**Manual integration / package-install checks:** The user produces two player builds of the UI Toolkit sample. The agent does not start the sequence until preflight passes.
+**Manual integration / package-install checks:** The user produces two player builds of the UI Toolkit sample. The agent does not start a mode until preflight P1–P3 pass.
 
 Build defines:
 
@@ -275,14 +276,16 @@ Build defines:
 
 `SuspendAudioOnBackground` stays false. Both clients join one call. iOS stays unlocked and in the foreground. Android USB debugging stays authorized.
 
-### Preflight (must pass before any stress phase)
+### Preflight (must pass before the chosen mode)
+
+Choose `short`, `mid`, or `long` before P1. Write `mode=` in the host log. Run that one mode, then stop. Short is the default when the goal is to find a failure. Do not append mid or long onto a short run in the same session. Start the clock at P4, after both clients are already in the call.
 
 | Step | Action | Pass |
 | --- | --- | --- |
-| P1 | Stream iOS syslog and Android `adb logcat` (`Unity` tag, time format) at the same time. | Both streams move while the apps are in the foreground. |
+| P1 | Stream iOS syslog and Android `adb logcat -v time` (`Unity` tag) to files at the same time. | Both streams move while the apps are in the foreground. |
 | P2 | Confirm `probe-ready` on both and `hook-ready` on Android. | All three lines present. If any is missing, the define or the build is wrong. Stop. |
 | P3 | User joins both clients to the same call with mic and camera on. | iOS `ADBTEST remote` shows the Android user id with `audio=1`, `video=1`, `audioTrack=1`, `videoTrack=1`. |
-| P4 | `adb shell cmd connectivity airplane-mode enable`, wait until Android shows offline or reconnecting, then `disable`. If the command fails or the radio never drops, switch the whole run to `svc wifi` and `svc data`. | Radios drop and return, USB `adb` still accepts `status`, and iOS returns to `audio=1 video=1` with the same session id or with a new session id after left/joined. Record which. |
+| P4 | `adb shell cmd connectivity airplane-mode enable`, wait until Android shows offline or reconnecting, then `disable`. Wait at most 15 seconds for the drop. If the command fails or the radio never drops, switch the whole run to `svc wifi` and `svc data`. | Radios drop and return, USB `adb` still accepts `status`, and iOS returns to `audio=1 video=1` with the same session id or with a new session id after left/joined. Record which, and record `radio=airplane` or `radio=svc`. |
 | P5 | `input keyevent KEYCODE_HOME` for 5 seconds, then launcher `am start`. | `pause value=1` then `pause value=0`. During pause, iOS `audio=1` and `video=0`. After resume, both return to 1 on the same or a new session. |
 | P6 | Broadcast `audio` enabled false, then true. | iOS `audio` follows both values. `video` stays 1. |
 | P7 | Broadcast `video` enabled false, then true. | iOS `video` and `videoTrack` follow. After re-enable, `videoTrack=1` and `videoEnabled=1`. |
@@ -311,6 +314,8 @@ The package name is the application id of that Android build. Read it from the b
 
 ### Settle windows
 
+The window is a deadline. Poll the iOS `ADBTEST remote` line for the Android user. The heartbeat is every 2 seconds. Pass on the first line that has the intended flags. Do not sleep out the rest of a window that already passed. Fail only when the deadline passes with no match.
+
 | Situation | iOS must match the intended flags within |
 | --- | --- |
 | Foreground, session id unchanged (fast) | 15 seconds after Android is back online and `state=Joined` |
@@ -320,24 +325,79 @@ The package name is the application id of that Android build. Read it from the b
 
 Intended flags are the last `audio` and `video` commands, except video is expected `0` while `pause=1`. Audio is expected to stay at the wanted value while paused.
 
-A step fails when the window ends and the remote line is missing, the track object is missing while wanted is 1 and the app is foreground and joined, `IsEnabled` is 0 in that same case, or `videoPausedByServer` is still 1. A step is inconclusive when the radio never dropped. A process death is recorded separately and is recovered with launcher start plus `join` before the next step.
+A step fails when the deadline passes and the remote line is missing, the track object is missing while wanted is 1 and the app is foreground and joined, `IsEnabled` is 0 in that same case, or `videoPausedByServer` is still 1. A step is inconclusive when the radio never dropped. A process death is recorded separately and is recovered with launcher start plus `join` before the next step.
 
-### Sequence
+### How to read the two logs
 
-Write a host log with UTC timestamps, the seed, the radio command actually used, and the verdict of every iteration. Seed is `20261216` unless the operator passes another integer. The pseudo-random phases use that seed only.
+Capture from P1 until the mode stops. Android: `adb logcat -v time` for the `Unity` tag, saved to a file. iOS: the device syslog, saved to a file. Grep both for `ADBTEST`. Also grep the Android file for `Going Offline` and `Call state changed`.
 
-Do not start a radio cut while the previous settle window is open, except phase E.
+Write one host log. First line:
 
-**Phase A — timed radio cuts, tracks left on.** Repeats: 5 for cuts under 20 seconds, 3 for 20 and 50, 2 for 120. After each restore, wait for the settle window. Record session id before and after.
+```text
+mode=<short|mid|long> radio=<airplane|svc> cycle=20261216 unity=<editor version> package=<android application id> startedUtc=<utc>
+```
 
-| Cut | Intent |
+`cycle=20261216` names the long-mix loop below. It is not a random seed. One row per step, written when the step ends:
+
+```text
+utc=<utc> step=<id> verdict=<pass|fail|inconclusive|process-died> sessionBefore=<id> sessionAfter=<id> strategy=<fast|rejoin|na> android=<last ADBTEST local> ios=<last ADBTEST remote for the Android user>
+```
+
+Align a step by the host UTC of the command, not by assuming the two phone clocks match. On a failure, keep both captures and stop. Do not log tokens, API keys, or credentials.
+
+| What the lines show after the deadline | Verdict |
 | --- | --- |
-| 0.3 s | Best-effort flap. Inconclusive if Android never goes offline. |
-| 1 s, 3 s, 8 s | Short loss. Expect the same session when the SFU deadline is longer than the cut. If the session changes, that is still a pass when iOS receives both tracks for the new session. |
-| 20 s | Either strategy. Pass on tracks and membership, and record which strategy happened. |
-| 50 s, 120 s | Expect a new session if the deadline is under that cut. Pass requires iOS `participant-left` for the old session and `participant-joined` plus both tracks. These two durations are long enough that two 120-second cuts plus recovery must not be stacked inside one 120-second rejoin window with eight other rejoins. Leave at least 30 seconds of healthy `Joined` time between 50-second and 120-second iterations so the run does not trip `MaxRejoinAttemptsPerWindow` by accident. |
+| iOS remote line has the intended `audio` and `video`, and `audioTrack` / `videoTrack` are 1 wherever the wanted flag is 1 | Pass. Do this as soon as the line appears. |
+| No iOS remote line for the Android user, while Android `state=Joined` | Fail. iOS no longer sees Android. |
+| `audioTrack=0` or `videoTrack=0` while that wanted flag is 1, Android is foreground, and `state=Joined` | Fail. This is the reported bug: the other participant stopped receiving the track. |
+| Track object is 1 but `audioEnabled=0` or `videoEnabled=0` while wanted is 1, foreground, `Joined` | Fail. The track arrived and is not enabled. |
+| `videoPausedByServer=1` after the network has been healthy for the whole window and Android is publishing | Fail. |
+| `video=0` while Android `pause=1` | Expected. Video suspends in background. Not a failure. |
+| `audio=0` while Android `pause=1` and `audioWanted=1` | Fail on these builds. `STREAM_VIDEO_BACKGROUND_AUDIO` is on and suspend-on-background is false, so audio should keep going. |
+| Session id changed on a 1–8 second cut | Not a failure when both tracks match the intent. Record `strategy=rejoin`. |
+| Session id unchanged on a 45-second or 90-second cut | Not a failure when both tracks match. Record `strategy=fast`. |
+| No `Going Offline` and state never `Offline` or `Reconnecting` within 15 seconds of radio off | Inconclusive. Restore the radios. Do not call it a pass. |
+| No `ADBTEST local` after foreground | `process-died`. Launcher start, `join`, then continue. Not a track bug. |
+| `ADBTEST event name=command-failed` | Fail. |
 
-**Phase B — track matrix around a 3-second cut and a 50-second cut.** For each cut length, run every row once. Set tracks, wait until iOS matches, then cut.
+`strategy=fast` means the session id survived the cut. `strategy=rejoin` means iOS saw `participant-left` for the old session and `participant-joined` for a new one, and the new session has the intended tracks.
+
+### Shared run rules
+
+- Radio off and on use the command P4 chose. "Radio Ns" means: radio off, start the N seconds when Android logs `Going Offline` or the state is `Offline` or `Reconnecting`, then radio on. If that has not happened 15 seconds after the off command, the step is inconclusive, unless Android is paused. A paused player often stops logging. Time a backgrounded cut from the radio-off command and judge it from the iOS line.
+- Do not start the next step while a settle deadline is still open, except S7 and M8.
+- Before another cut of 20 seconds or longer, stay healthy `Joined` for 30 seconds. That keeps the run off `MaxRejoinAttemptsPerWindow` (10 rejoins inside 120 seconds). Short has only one cut that long, so it does not add that gap.
+- While Android is paused, `Update` does not run. A missing `Going Offline` line in that state is not evidence that the radio stayed up.
+- Stop on the first hard failure. Later steps would not start from a known-good call. Process death is recovered, not stopped.
+- Each mode has its own cap. A long run does not stop at the short or mid cap.
+- The clock starts at P4. When the mode cap is reached, finish the open settle, write its verdict, and stop. If that verdict is pass and the call is up, force both tracks on, foreground, and online, and require one matching iOS line. A failed open step stays a failure. Do not start another step to fill the cap.
+- Every mode runs P1–P9 first. P5–P9 are the control check (background, mute, leave, join, flip). Later steps repeat those mechanisms under radio loss. Do not skip them.
+
+### Mode short
+
+Usually 5–10 minutes. Stop at 12. This is the default. It walks each mechanism once. The 45-second radio-off in S6 is most of the time. Do not shorten it. If S6 records `strategy=fast`, a later long run adds one 90-second cut. Do not add that cut here.
+
+| Step | Action | iOS pass |
+| --- | --- | --- |
+| S0 | P1–P9 | As written in preflight. |
+| S1 | Radio 3s. Tracks stay 1,1. | Both 1, both track objects. Record session ids and strategy. |
+| S2 | Radio 3s. While offline set audio 0 and video 0. | Both 0, participant still present or rejoined. Then set both 1 and wait until both tracks are 1. |
+| S3 | Set both 0 and wait until iOS matches. Radio 3s. While offline set both 1. | Both 1, both track objects. |
+| S4 | Home 10s. Wanted flags stay 1,1. | Two samples during pause, at least 2 seconds apart: `audio=1`, `video=0`. After resume, both 1 and both track objects. |
+| S5 | Home, wait 2s, radio 8s, radio on, wait 2s, foreground. | Both 1, both track objects. |
+| S6 | Radio 45s. Tracks stay 1,1. | Both 1, both track objects. `strategy=fast` or `strategy=rejoin` are both a pass. |
+| S7 | Radio 3s, radio on, and on the next Android offline or reconnecting send another radio 3s without waiting for `Joined`. Then one settle. | Both 1, both track objects. Record how many session ids appeared. |
+| S8 | Foreground, online, both wanted 1. | One matching remote line. End. |
+
+Short does not repeat cuts, run the full matrix, hold background past 10 seconds, burst toggles, or soak. Those are mid and long. A passing short run means every mechanism recovered once. It does not mean a rare timing fault is absent.
+
+### Mode mid
+
+Usually 15–25 minutes. Stop at 30. Run P1–P9, then M1–M8 in order. This is the repeat pass: the same mechanisms as short, several times, plus the track matrix once.
+
+**M1 — radio cuts, tracks left on.** 3s × 3, then 8s × 2, then 20s × 1, then 45s × 1. After each, settle and record session and strategy. A session change on a short cut is still a pass when both tracks return. After the 20s cut and after the 45s cut, stay healthy `Joined` for 30 seconds.
+
+**M2 — track matrix, 3-second cut only.** For each row: set the before flags, wait until iOS matches, radio 3s, apply the offline change if the row has one, radio on, settle.
 
 | Before cut | While offline | Expected on iOS after settle |
 | --- | --- | --- |
@@ -350,42 +410,87 @@ Do not start a radio cut while the previous settle window is open, except phase 
 | audio 1, video 0 | set video 1 while offline | both 1 |
 | audio 0, video 1 | set audio 1 while offline | both 1 |
 
-The offline toggle is the case that previously had to survive a rejoin without undoing or losing the mute. Both the "muted during the drop" and "unmuted during the drop" rows are required.
+Rows that change flags while offline are the case that has to survive a rejoin without undoing or losing the mute. On a 3-second cut the session will often stay the same. M3 runs the all-mute and all-unmute rows again on a 45-second cut. Single-track changes while offline stay on this 3-second matrix only.
 
-**Phase C — background, no radio cut.** Repeats: 3 of each duration. Wanted flags stay audio 1, video 1 at the start of each iteration.
+**M3 — mute across a rejoin-length cut.** Two rows, 45 seconds each, then 30 seconds healthy `Joined` after each.
 
-Durations: 2 s, 10 s, 30 s, 60 s, 180 s.
+| Before cut | While offline | Expected on iOS after settle |
+| --- | --- | --- |
+| audio 1, video 1 | set audio 0, video 0 | both 0 |
+| audio 0, video 0 | set audio 1, video 1 | both 1, both track objects |
 
-During pause, sample iOS twice, at least 2 seconds apart: `audio=1`, `video=0`. After resume: both 1, track objects present. Then one extra iteration of 30 seconds with audio wanted 0 and video wanted 1: during pause both stay 0, after resume audio stays 0 and video returns to 1.
+**M4 — background, no radio.** Wanted 1,1 unless the row says otherwise. During a wanted-1 pause, two iOS samples at least 2 seconds apart: `audio=1`, `video=0`. After resume, both 1 and both track objects.
 
-**Phase D — background combined with radio and tracks.** Once each:
+| Hold | Wanted during the hold | After resume |
+| --- | --- | --- |
+| 10s, twice | audio 1, video 1 | both 1 |
+| 30s, once | audio 1, video 1 | both 1 |
+| 30s, once | audio 0, video 1 | audio stays 0, video returns to 1 |
 
-1. Home, wait 5 s, airplane on for 10 s, airplane off, wait 5 s, foreground.
-2. Airplane on, Home, wait 10 s, airplane off while still backgrounded, wait 15 s, foreground.
-3. Home, set audio 0 and video 0, wait 5 s, foreground, set both 1.
-4. Set both 0, airplane on for 20 s, set both 1 while offline, airplane off, settle.
-5. Airplane on for 8 s, Home during the cut, airplane off, foreground.
-6. Flip camera, 3-second cut, settle, flip camera again.
+**M5 — background combined with radio or mute.** Once each.
 
-**Phase E — one overlapping cut.** After a 3-second cut, restore radios and send another 3-second cut as soon as Android logs reconnecting or offline again, without waiting for `Joined`. Then wait for the normal settle window. Pass is both tracks on and a live remote line. Record how many session ids appeared.
+| Step | Action | iOS pass |
+| --- | --- | --- |
+| M5a | Home 5s, radio 8s, radio on, foreground. | Both 1, both track objects. `video=0` during the pause is expected. |
+| M5b | Radio off, Home, hold 8s still backgrounded, radio on while backgrounded, foreground. | Both 1 after resume, both track objects. |
+| M5c | Home, set both 0, hold 5s, foreground, set both 1. | After foreground both 0, then both 1 with both track objects. |
+| M5d | Radio 8s, Home during the cut, radio on, foreground. | Both 1, both track objects. |
+| M5e | Flip, radio 3s, settle, flip again. | Both track objects 1. No `command-failed`. |
 
-**Phase F — leave and join.** Once each, from a healthy call with both tracks on unless a row says otherwise:
+**M6 — leave and join under a fault.** P8 already covered a clean leave and join. Do not repeat it.
 
-1. `leave`, wait for iOS left, `join`.
-2. `leave`, airplane on for 5 s, airplane off, `join`.
-3. Airplane on, `leave` while offline, airplane off, `join`.
-4. `join` is sent again while already joined (the command leaves and joins the stored id).
-5. Set both tracks 0, `leave`, `join`, confirm iOS joined with both tracks 0, then set both 1 and confirm track objects appear.
-6. Set video 0, 50-second cut, after `Joined` set video 1.
-7. Flip camera, `leave`, `join`, confirm video track returns.
+| Step | Action | iOS pass |
+| --- | --- | --- |
+| M6a | Radio off, `leave` while offline, radio on, `join`. | `participant-left`, then `participant-joined`, then both tracks 1. |
+| M6b | Set both 0, `leave`, `join`. | Joined with both 0. Then set both 1 and both track objects appear. |
+| M6c | Set video 0, radio 8s, after `Joined` set video 1. | `video=1` and `videoTrack=1`. |
 
-**Phase G — rapid foreground toggles, no radio cut.** 20 times: audio off, audio on, video off, video on, with 1 second between commands. Then 10 camera flips, 1 second apart. Finish with both tracks 1. Fail if any command-failed appears or the final iOS flags are not both 1 with both track objects.
+**M7 — short burst, no radio.** 8 cycles of audio off, audio on, video off, video on, with 1 second between commands. Then 4 camera flips, 1 second apart. Finish with both tracks 1. Fail if any `command-failed` appears or the final iOS flags are not both 1 with both track objects.
 
-**Phase H — seeded soak, 40 minutes.** Seed `20261216`. Every 20 to 40 seconds (seeded), take one action from this list, then wait the matching settle window: radio cut of 0.3, 1, 3, 8, or 20 seconds; background of 2, 10, or 30 seconds; toggle audio; toggle video; flip camera; leave and join. Do not schedule a 50-second or 120-second cut here. Skip an action that would start while a settle window is open. At the end, force both tracks on, foreground, and online, and require a final pass.
+**M8 — one overlapping cut.** Same as S7. Record how many session ids appeared. Then S8's final line: foreground, online, both wanted 1, one matching remote line.
 
-**Phase I — rejoin budget, labeled expected give-up.** Only after H, and only if the operator still wants it. Cause full rejoins until Android logs that it is leaving because of `MaxRejoinAttemptsPerWindow`, or stop after 10 long cuts. This phase passes when the give-up happens and a later explicit `join` restores both tracks on iOS. It fails when `join` after the give-up cannot get both tracks back. Do not mix this phase into A–H.
+### Mode long
 
-Stop the run on the first hard failure. Keep the log. Do not continue into later phases after a failed settle, because later steps would no longer start from a known-good call. Process death is not a hard failure: recover with foreground plus `join`, mark the iteration `process-died`, and continue.
+Usually 35–50 minutes. Stop at 60. Ignore mid's 30-minute cap. Run mid with the substitutions below, then the mix. The mix repeats mechanisms mid already ran. It is not a new bug class.
+
+Substitutions while running mid:
+
+- M7 is 20 toggle cycles and 10 flips, instead of 8 and 4.
+- After M3, if every cut of 20 seconds or longer so far recorded `strategy=fast`, add one radio 90s with tracks left on, then 30 seconds healthy `Joined`. Pass is both tracks back. Record strategy. If any earlier long cut already recorded `strategy=rejoin`, skip the 90-second cut.
+- After M4, add one Home of 60 seconds with wanted audio 1 and video 1. Same pause and resume checks as the 30-second M4 row.
+
+After M8:
+
+**L4 — camera across leave.** Flip, `leave`, `join`. Pass when `videoTrack=1` and there is no `command-failed`.
+
+**L5 — fixed mix, 15 minutes.** `cycle=20261216`. Repeat the loop until starting another loop would pass the 15-minute mix cap or the 60-minute mode cap. A loop takes about 2 minutes when recovery is quick. Do not start a loop unless at least 2 minutes remain. Do not overlap cuts inside the loop. Then force both tracks on, foreground, and online, and require one matching iOS line.
+
+| Loop step | Action | iOS pass |
+| --- | --- | --- |
+| 1 | Set audio 1 and video 1 if they are not already. | Both 1, both track objects. |
+| 2 | Radio 1s. | Both 1, both track objects. |
+| 3 | Radio 3s. | Both 1, both track objects. |
+| 4 | Radio 8s. | Both 1, both track objects. |
+| 5 | Home 5s, foreground. | During pause `audio=1` `video=0`. After resume both 1, both track objects. |
+| 6 | Home 10s, foreground. | Same as step 5. |
+| 7 | Audio 0, settle, audio 1, settle. | Follows both values. Video stays 1. |
+| 8 | Video 0, settle, video 1, settle. | Follows both values, and `videoTrack=1` after re-enable. |
+| 9 | Flip camera. | No `command-failed`. Both track objects stay 1. |
+| 10 | `leave`, `join`. | Left, then joined, both tracks 1. |
+| 11 | Radio 3s, set both 0 while offline, settle, set both 1, settle. | Both 0 after the cut, then both 1 with both track objects. |
+
+### Removed from the default runs
+
+| Old step | Why it is gone |
+| --- | --- |
+| 0.3s flaps, five times | Often inconclusive, and a 1-second cut covers a short flap. |
+| 120s cuts, twice | One 45s cut covers a deadline near the harness stand-in of 30s. Long adds a single 90s cut only when 45s did not change the session. |
+| Matrix repeated on a 50s cut | The 3s matrix plus two 45s mute rows cover the same classes. |
+| Background 180s, three times, and 2s backgrounds | 10s, 30s, and one 60s cover pause and resume. The 2s case is preflight's 5s Home. |
+| 40-minute random soak | The 15-minute fixed loop repeats every mechanism without idle gaps. |
+| Phase I, trip `MaxRejoinAttemptsPerWindow` on device | The editor harness owns that cap. Tripping it on device spends the run on an expected leave and can be mistaken for the lost-track bug. |
+
+A passing long run is the thorough device check. It is still one session, not three. A failure in short is enough to stop and debug. Do not start mid to "confirm" a failure short already showed.
 
 **Unity Editor version coverage:**
 
@@ -399,25 +504,25 @@ Stop the run on the first hard failure. Keep the log. Do not continue into later
 | Target / consumer scenario | Relevant SDK and version | Expected result | How to verify | Evidence/status |
 | --- | --- | --- | --- | --- |
 | Android player, define on, USB | Video 0.11.0 sample | Hook commands and local heartbeat | Preflight P2–P9 | Not run |
-| iOS player, define on, USB, foreground | Video 0.11.0 sample | Remote heartbeat matches Android | Preflight P3 and phases A–H | Not run |
+| iOS player, define on, USB, foreground | Video 0.11.0 sample | Remote heartbeat matches Android | Preflight P3 and the selected mode | Not run |
 | Sample imported, define off | Same | No receiver, current UI | T01 compile | Not run |
 | Customer project that does not import the sample | Same | No change | Diff does not touch Runtime or Editor (T04) | Not run |
 | iOS airplane, iOS background, pixel taps | Not in this plan | Not used | Excluded | Excluded |
 
 **Out-of-matrix exclusions:** iOS as the driven device. Editor PlayMode as a stand-in for radios. Linux, WebGL, Standalone, iOS simulator. A second Android device. Audio level and decoded frame counts.
 
-**Release gate:** T01–T04 done, runtime and Editor diffs empty, and the user's editor compiles the sample with the define off and on. The stress sequence is a later run. Completing the hook does not mean phases A–I passed. Those stay Not run until the builds exist and preflight passes.
+**Release gate:** T01–T04 done, runtime and Editor diffs empty, and the user's editor compiles the sample with the define off and on. A device mode is a later run. Completing the hook does not mean a mode passed. Modes stay Not run until the builds exist and preflight passes. The first device check is short. Mid and long are not required to close the hook.
 
 ## 10. Risks, edge cases, and mitigations
 
 | Risk / edge case | Trigger and impact | Mitigation / owner task |
 | --- | --- | --- |
-| Sub-second airplane never drops the socket | False confidence that fast reconnect worked | Mark inconclusive unless Android went offline. Phase A. |
-| 10 rejoins inside 120 seconds | SDK leaves the call on purpose | Space long cuts in phase A. Keep 50-second and 120-second cuts out of the soak. Phase I is the only place that expects the give-up. |
+| Radio-off command never drops the socket | A short cut is marked pass when the call never left | Inconclusive unless Android went offline within 15 seconds. Shared run rules. |
+| 10 rejoins inside 120 seconds | SDK leaves the call on purpose, and the log looks like a lost track | 30 seconds of healthy `Joined` after every cut of 20 seconds or longer. No mode tries to trip the cap. If Android leaves because of the cap anyway, record `rejoin-cap`, send `join`, and continue only when both tracks return. |
 | Process killed in background | Broadcasts vanish and the call is gone | `ADBTEST local` absence after foreground. Relaunch and `join`. Count `process-died`, not a track bug. |
-| OEM airplane command differs | Phase A never starts | Preflight P4 chooses `svc` for the rest of the run. |
+| OEM airplane command differs | Every radio step is inconclusive | Preflight P4 chooses `svc` for the rest of the run. |
 | iOS locks | Observer pauses and the log goes quiet | Auto-lock off before P1. If the remote heartbeat stops while Android is healthy, stop and fix the phone. Do not count those minutes. |
-| Mute during rejoin restores the wrong track state | The bug class the user described | Phase B rows that change tracks while offline, and phase F row 5. |
+| Mute during rejoin restores the wrong track state | The bug class the user described | Short S2 and S3. Mid M2 and M3. Long mix step 11. |
 | Video looks failed during background | Video suspend on pause is current behavior | Expect `video=0` only while `pause=1`. |
 | Server pauses video | `videoPausedByServer=1` after the network is back | Fail that iteration, keep the line in the log. |
 | Dynamic receiver collected or registered twice | Commands stop, or duplicates apply | Root the Java receiver and the listener proxy. Register once. Unregister on destroy. T02. |
@@ -427,12 +532,13 @@ Stop the run on the first hard failure. Keep the log. Do not continue into later
 
 | ID | State | Question / assumption | Consequence / how to resolve |
 | --- | --- | --- | --- |
-| Q01 | Assumed | The SFU fast-reconnect deadline is unknown until the first live cut. Session id is the classifier. | Preflight P4 records whether a short cut kept the session. No code change if it did not. |
+| Q01 | Assumed | The SFU fast-reconnect deadline is unknown until the first live cut. Session id is the classifier. A 45-second cut is the rejoin check. A 90-second cut is added in long mode only when every 45-second cut kept the session. | Record `strategy=fast` or `strategy=rejoin`. If a 90-second cut also keeps the session, stop lengthening the cut. No code change. |
 | Q02 | Assumed | `cmd connectivity airplane-mode` may be missing on this phone. | P4 falls back to `svc wifi` and `svc data`. |
 | Q03 | Non-blocking | Android application id and iOS device id are known only after the user builds. | Read them during preflight. Do not hardcode. |
 | Q04 | Assumed | The UI Toolkit sample is the build, not `Samples~/VideoChat`. | The hook is added only there because that sample has the device-manager buttons and `VideoChatApp`. |
 | Q05 | Non-blocking | Exact Unity patch for the device build is not recorded yet. | Write it into the host log at preflight. Do not bump `package.json`. |
-| Q06 | Assumed | Implementation waits for a Linear issue and a new branch. Current branch `bugfix/UNI-263-background-microphone` is not the hook branch. | Do not commit this feature onto UNI-263. |
+| Q06 | Resolved | The hook is on `feature/UNI-325-android-adb-test-hook`, not on UNI-263. | Do not move this spec onto the throwaway device-test branch as its own PR. |
+| Q07 | Assumed | One pass of each mechanism finds the lost-track failure. Repeating for two hours does not add a class of failure that short and mid miss, apart from a rare timing fault, which is what the long mix is for. | If a bug appears only after many minutes, that shows up in the long mix. Do not put that wait back into short. |
 
 None of these block writing the hook. The device sequence stays blocked until the user installs the builds and P1–P3 pass.
 
@@ -442,10 +548,10 @@ None of these block writing the hook. The device sequence stays blocked until th
 
 - Android is the only driven device. iOS is observed over USB logs.
 - Airplane mode over USB is feasible on Android because `adb` stays connected. It is not feasible on a stock iPhone.
-- The user wants cuts of a fraction of a second, a few seconds, 20, 50, and 120, mixed with track on/off, background and foreground, leave/rejoin, and many repeats, to hunt a state where remote participants stop receiving tracks.
+- The user wants cuts of a fraction of a second, a few seconds, 20, 50, and 120, mixed with track on/off, background and foreground, leave/rejoin, and many repeats, to hunt a state where remote participants stop receiving tracks. D14 keeps that coverage and drops the repeats that made one pass about two hours. Short is one pass of each mechanism. Mid repeats them. Long is the long repetition. 120-second cuts and a device rejoin-cap phase are not in any mode.
 - Background audio must still be present on iOS while Android is backgrounded, and both tracks must recover when Android returns.
 - The hook must sit behind its own debug define and must not pollute the SDK.
-- The user makes the iOS and Android builds. A later session confirms live logs and control, then runs the sequence. This spec does not authorize that run by itself.
+- The user makes the iOS and Android builds. A later session confirms live logs and control, then runs one mode. This spec does not authorize that run by itself. Short is the mode to run when looking for a failure.
 
 **Source references:**
 
@@ -462,3 +568,5 @@ None of these block writing the hook. The device sequence stays blocked until th
 **Progress notes:** 2026-12-16. Spec written. Hook implemented on `feature/UNI-325-android-adb-test-hook` (UNI-325), based on main after the background-microphone work had merged. `csc` with language version 9 compiled the UI Toolkit sample four ways against Unity 6000.6.2f1 references: define off, Android player with the hook define, iOS player with the hook define, and the Editor with the hook define (including Android selected as the build target). The define-off assembly has no `ADBTEST` strings. The Android player assembly has the receiver and the local line. The iOS and Editor assemblies have the remote line and not the receiver. T01–T03 stay open because the device preflight has not been run. T04's diff check passed: no Runtime, Editor, changelog, or manifest change.
 
 2026-12-16, device. The Android player logged `probe-ready` and `command-failed cmd=register` with `BroadcastReceiver is not an interface`. D13 replaces the proxy-as-receiver. `AdbTestReceiver` is the object passed to `registerReceiver`. Preflight still has not been run on a build that contains that class.
+
+2026-12-16, modes. Replaced phases A–I with short, mid, and long. The old pass was about two hours. Short is the default and usually finishes in 5–10 minutes. Settle windows are deadlines: pass on the first matching iOS line. D14.

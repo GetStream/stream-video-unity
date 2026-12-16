@@ -13,6 +13,9 @@ namespace StreamVideo.ExampleProject.UIToolkit
     /// <summary>
     /// Sample-only probe and Android broadcast hook for a call-recovery device run.
     /// The type is compiled only when <c>STREAM_VIDEO_ADB_TEST_HOOK</c> is set.
+    /// Do not set that define on a player that ships. On an Android player the receiver is
+    /// exported so <c>adb</c> can reach it, and the broadcast token is a public constant, so any
+    /// other app on the device can mute, leave, and join while the define is on.
     /// <c>STREAM_DEBUG_ENABLED</c> does not include it. The broadcast receiver is Android player only.
     /// <c>AndroidJavaProxy</c> implements the Java listener. The receiver itself is
     /// <c>io.getstream.video.unity.adbtest.AdbTestReceiver</c>, because <c>BroadcastReceiver</c> is a class.
@@ -76,6 +79,13 @@ namespace StreamVideo.ExampleProject.UIToolkit
 #endif
         }
 
+        public void OnLeaveCallInvoked()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            NoteLeaveFromOutside();
+#endif
+        }
+
         public void OnCallBound(IStreamCall call)
         {
             Unbind();
@@ -127,8 +137,11 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
 #if UNITY_ANDROID && !UNITY_EDITOR
         private const string ActionName = "io.getstream.video.unity.ADB_TEST";
+
+        // Public on purpose. A signature permission would block adb. Not a secret.
         private const string Token = "stream-adb-test";
         private const int MaxQueuedCommands = 32;
+        private const float JoinAfterLeaveTimeoutSeconds = 15f;
 
         private readonly object _gate = new object();
         private readonly Queue<PendingCommand> _pending = new Queue<PendingCommand>();
@@ -141,6 +154,9 @@ namespace StreamVideo.ExampleProject.UIToolkit
         private string _callState = "Unknown";
         private int _joinsInFlight;
         private bool _joinAfterLeave;
+        private bool _ownsNextLeave;
+        private bool _leftActiveCall;
+        private float _joinAfterLeaveWaited;
         private bool _paused;
         private bool _registered;
         private bool _loggedRegisterFailure;
@@ -305,30 +321,111 @@ namespace StreamVideo.ExampleProject.UIToolkit
             }
         }
 
+        // LeaveCall is async void. The catch in Join never sees a leave that fails after it returns.
+        // Stop waiting once the call is gone, another leave cancels the request, or 15 seconds of
+        // foreground time pass while the call is still up. Otherwise a later UI leave would rejoin.
         private void ContinueJoin()
         {
-            if (!_joinAfterLeave || _joinsInFlight > 0 || _disposed || _app.Client == null ||
-                _app.Client.ActiveCall != null)
+            if (!_joinAfterLeave || _disposed)
             {
+                return;
+            }
+
+            if (_app.Client == null)
+            {
+                ClearPendingJoin();
+                CommandFailed("join", "no-client");
                 return;
             }
 
             if (string.IsNullOrEmpty(_lastCallId))
             {
-                _joinAfterLeave = false;
+                ClearPendingJoin();
                 CommandFailed("join", "no-call-id");
                 return;
             }
 
-            _joinAfterLeave = false;
+            if (_joinsInFlight <= 0 && _app.Client.ActiveCall == null)
+            {
+                ClearPendingJoin();
+                try
+                {
+                    _app.JoinCallAsync(_lastCallId, false);
+                }
+                catch (Exception exception)
+                {
+                    CommandFailed("join", exception.Message);
+                }
+
+                return;
+            }
+
+            // The frame after resume can report the whole time in the background. Count at most
+            // half a second of that frame so a Home press does not burn the wait.
+            var step = Time.unscaledDeltaTime;
+            if (step > 0.5f)
+            {
+                step = 0.5f;
+            }
+
+            if (step > 0f)
+            {
+                _joinAfterLeaveWaited += step;
+            }
+
+            if (_joinAfterLeaveWaited >= JoinAfterLeaveTimeoutSeconds)
+            {
+                ClearPendingJoin();
+                CommandFailed("join", "leave-timeout");
+                return;
+            }
+
+            // The first LeaveCall only cancels when ActiveCall is still null. If that join then
+            // becomes the active call, leave the call that exists. One attempt.
+            if (_joinsInFlight <= 0 && _app.Client.ActiveCall != null && !_leftActiveCall)
+            {
+                _leftActiveCall = true;
+                BeginLeaveForJoin();
+            }
+        }
+
+        private void NoteLeaveFromOutside()
+        {
+            if (!_joinAfterLeave)
+            {
+                return;
+            }
+
+            if (_ownsNextLeave)
+            {
+                _ownsNextLeave = false;
+                return;
+            }
+
+            ClearPendingJoin();
+            CommandFailed("join", "cancelled");
+        }
+
+        private void BeginLeaveForJoin()
+        {
+            _ownsNextLeave = true;
             try
             {
-                _app.JoinCallAsync(_lastCallId, false);
+                _app.LeaveCall();
             }
             catch (Exception exception)
             {
+                ClearPendingJoin();
                 CommandFailed("join", exception.Message);
             }
+        }
+
+        private void ClearPendingJoin()
+        {
+            _joinAfterLeave = false;
+            _ownsNextLeave = false;
+            _leftActiveCall = false;
+            _joinAfterLeaveWaited = 0f;
         }
 
         private void Apply(PendingCommand command)
@@ -413,7 +510,9 @@ namespace StreamVideo.ExampleProject.UIToolkit
                 return;
             }
 
-            _joinAfterLeave = false;
+            // Clear before LeaveCall. Otherwise this leave is treated as a later cancel and the
+            // join logs command-failed even though leave is the command we are running.
+            ClearPendingJoin();
             Debug.Log("ADBTEST event name=command cmd=leave enabled=na");
             try
             {
@@ -443,19 +542,13 @@ namespace StreamVideo.ExampleProject.UIToolkit
             if (_app.Client.ActiveCall != null || _joinsInFlight > 0)
             {
                 _joinAfterLeave = true;
-                try
-                {
-                    _app.LeaveCall();
-                }
-                catch (Exception exception)
-                {
-                    _joinAfterLeave = false;
-                    CommandFailed("join", exception.Message);
-                }
-
+                _joinAfterLeaveWaited = 0f;
+                _leftActiveCall = _app.Client.ActiveCall != null;
+                BeginLeaveForJoin();
                 return;
             }
 
+            ClearPendingJoin();
             try
             {
                 _app.JoinCallAsync(_lastCallId, false);

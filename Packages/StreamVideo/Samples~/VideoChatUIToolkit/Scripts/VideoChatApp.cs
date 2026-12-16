@@ -144,6 +144,9 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
         public async void LeaveCall()
         {
+#if STREAM_VIDEO_ADB_TEST_HOOK
+            _adbTestHook?.OnLeaveCallInvoked();
+#endif
             if (Client.ActiveCall == null)
             {
                 // Still joining. Cancelling the join brings the user back to the Start Call screen

@@ -1,0 +1,1 @@
+-keep class io.getstream.video.unity.CallMicrophoneForegroundService { *; }

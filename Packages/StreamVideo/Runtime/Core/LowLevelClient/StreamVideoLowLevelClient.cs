@@ -226,6 +226,26 @@ namespace StreamVideo.Core.LowLevelClient
             RtcSession.Update();
         }
 
+        /// <summary>
+        /// Zeros the pause-timer health clock on the coordinator and SFU sockets.
+        /// Does not touch <see cref="ITimeService"/>.
+        /// </summary>
+        internal void ResetBackgroundHealthClocks()
+        {
+            _coordinatorWS.ResetBackgroundHealthClock();
+            RtcSession.ResetBackgroundSfuHealthClocks();
+        }
+
+        /// <summary>
+        /// Enqueues a health check on each connected socket when its own send interval has elapsed.
+        /// Safe to call off the main thread. Does not declare signal loss.
+        /// </summary>
+        internal void EnqueueBackgroundHealthChecks(float monotonicSeconds)
+        {
+            _coordinatorWS.TryEnqueueHealthCheck(monotonicSeconds);
+            RtcSession.EnqueueBackgroundSfuHealthChecks(monotonicSeconds);
+        }
+
         public async Task<string> GetLocationHintAsync(CancellationToken cancellationToken = default)
         {
             if (_locationHint.IsNullOrEmpty())

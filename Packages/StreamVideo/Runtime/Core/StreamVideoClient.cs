@@ -15,6 +15,7 @@ using StreamVideo.Core.Exceptions;
 using StreamVideo.Core.InternalDTO.Events;
 using StreamVideo.Core.InternalDTO.Requests;
 using StreamVideo.Core.LowLevelClient;
+using StreamVideo.Core.Platform;
 using StreamVideo.Core.Models;
 using StreamVideo.Core.QueryBuilders.Filters;
 using StreamVideo.Core.State;
@@ -187,6 +188,7 @@ namespace StreamVideo.Core
                 return;
             }
 
+            _backgroundAudio.Dispose();
             CapturePermissionRequests.CancelPending();
             _captureCoroutineRunner = null;
 #if STREAM_DEBUG_ENABLED
@@ -228,6 +230,12 @@ namespace StreamVideo.Core
             InternalLowLevelClient.Update();
             _videoDeviceManager?.Update();
             _audioDeviceManager?.Update();
+            _backgroundAudio.Tick(Time.unscaledTime);
+            var timerError = _backgroundAudio.ConsumeTimerError();
+            if (timerError != null)
+            {
+                _logs.Error("Background health check failed: " + timerError);
+            }
         }
 
         public void OnApplicationPause(bool pauseStatus)
@@ -238,11 +246,17 @@ namespace StreamVideo.Core
             }
 
             var rtcSession = InternalLowLevelClient.RtcSession;
-            rtcSession.SetPublisherVideoSuspended(pauseStatus);
-
             var suspendAudio = pauseStatus && _config.Audio.SuspendAudioOnBackground;
+            // The keeper and the pause timer run only when STREAM_VIDEO_BACKGROUND_AUDIO is set.
+            // Video still suspends. SuspendAudioOnBackground still mutes capture and playback.
+            // Release the service before capture stops. On resume, restore capture before the
+            // service is allowed to start again.
+            _backgroundAudio.OnApplicationPauseBeforeCapture(
+                pauseStatus, suspendAudio, rtcSession.CallState, Time.unscaledTime);
+            rtcSession.SetPublisherVideoSuspended(pauseStatus);
             rtcSession.SetPublisherAudioSuspended(suspendAudio);
             rtcSession.SetAudioPlaybackSuspended(suspendAudio);
+            _backgroundAudio.OnApplicationPauseAfterCapture(suspendAudio, Time.unscaledTime);
         }
 
         private IStreamVideoUser OnUserConnected()
@@ -536,6 +550,7 @@ namespace StreamVideo.Core
 
         private readonly StreamVideoDeviceManager _videoDeviceManager;
         private readonly StreamAudioDeviceManager _audioDeviceManager;
+        private readonly CallBackgroundAudioSession _backgroundAudio;
         private readonly IStreamClientConfig _config;
         private MonoBehaviour _captureCoroutineRunner;
 
@@ -622,6 +637,13 @@ namespace StreamVideo.Core
 
             _videoDeviceManager = new StreamVideoDeviceManager(InternalLowLevelClient.RtcSession, this, _logs);
             _audioDeviceManager = new StreamAudioDeviceManager(InternalLowLevelClient.RtcSession, this, _logs);
+            var healthTimer = BackgroundAudioOptIn.IsCompiledIn
+                ? new CallBackgroundHealthTimer(new LowLevelBackgroundHealthChecks(InternalLowLevelClient))
+                : null;
+            _backgroundAudio = new CallBackgroundAudioSession(
+                BackgroundAudioOptIn.IsCompiledIn,
+                CallMicrophoneBackgroundKeeper.Create(_logs),
+                healthTimer);
 
             SubscribeTo(InternalLowLevelClient);
 
@@ -980,6 +1002,8 @@ namespace StreamVideo.Core
 
         private void OnRtcCallStateChanged(CallingState previousState, CallingState newState)
         {
+            _backgroundAudio.OnCallingStateChanged(newState, Time.unscaledTime);
+
             if (newState == CallingState.Leaving)
             {
                 CallLeaving.SafeInvoke(ActiveCall, _logs);

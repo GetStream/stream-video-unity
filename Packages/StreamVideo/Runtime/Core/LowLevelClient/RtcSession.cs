@@ -410,6 +410,34 @@ namespace StreamVideo.Core.LowLevelClient
             TryGiveUpReconnectWhileOffline();
         }
 
+        internal void ResetBackgroundSfuHealthClocks()
+        {
+            ResetBackgroundHealthClock(_sfuWebSocket);
+            ResetBackgroundHealthClock(_migratingFromSfuWebSocket);
+        }
+
+        internal void EnqueueBackgroundSfuHealthChecks(float monotonicSeconds)
+        {
+            EnqueueBackgroundHealthCheck(_sfuWebSocket, monotonicSeconds);
+            EnqueueBackgroundHealthCheck(_migratingFromSfuWebSocket, monotonicSeconds);
+        }
+
+        private static void ResetBackgroundHealthClock(ISfuWebSocket socket)
+        {
+            if (socket is SfuWebSocket sfuWebSocket)
+            {
+                sfuWebSocket.ResetBackgroundHealthClock();
+            }
+        }
+
+        private static void EnqueueBackgroundHealthCheck(ISfuWebSocket socket, float monotonicSeconds)
+        {
+            if (socket is SfuWebSocket sfuWebSocket)
+            {
+                sfuWebSocket.TryEnqueueHealthCheck(monotonicSeconds);
+            }
+        }
+
         public async Task SendWebRtcStats(SendStatsRequest request, CancellationToken cancellationToken)
         {
             var response = await RpcCallAsync(request, GeneratedAPI.SendStats,

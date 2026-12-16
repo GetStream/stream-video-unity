@@ -300,15 +300,60 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
         protected abstract void SendHealthCheck();
 
+        /// <summary>
+        /// Enqueues one health check when <paramref name="monotonicSeconds"/> is past this socket's
+        /// send interval. Safe to call off the main thread. Does not read <see cref="ITimeService"/>,
+        /// does not move the receive deadline, and does not declare signal loss.
+        /// The clock must not be mixed with <see cref="ITimeService.Time"/>.
+        /// </summary>
+        internal bool TryEnqueueHealthCheck(float monotonicSeconds)
+        {
+            lock (_healthLock)
+            {
+                if (_connectionState != ConnectionState.Connected)
+                {
+                    return false;
+                }
+
+                if (monotonicSeconds - _backgroundHealthSendAt <= HealthCheckSendInterval)
+                {
+                    return false;
+                }
+
+                SendHealthCheck();
+                _backgroundHealthSendAt = monotonicSeconds;
+                return true;
+            }
+        }
+
+        internal void ResetBackgroundHealthClock()
+        {
+            lock (_healthLock)
+            {
+                _backgroundHealthSendAt = 0f;
+            }
+        }
+
         protected abstract Task<TConnectResponse> ExecuteConnectAsync(TConnectRequest request, CancellationToken cancellationToken = default);
 
         protected void OnHealthCheckReceived(string connectionId)
         {
+            var now = TimeService.Time;
 #if STREAM_DEBUG_ENABLED && STREAM_LOG_HEALTH_EVENTS
-            var timeSinceLast = Mathf.Round(TimeService.Time - _lastHealthCheckReceivedTime);
-            Logs.Info($"{LogsPrefix} Health check RECEIVED. Time since last: {timeSinceLast} seconds. Connection: {connectionId}. Current: " + TimeService.Time);
+            float previous;
 #endif
-            _lastHealthCheckReceivedTime = TimeService.Time;
+            lock (_healthLock)
+            {
+#if STREAM_DEBUG_ENABLED && STREAM_LOG_HEALTH_EVENTS
+                previous = _lastHealthCheckReceivedTime;
+#endif
+                _lastHealthCheckReceivedTime = now;
+            }
+
+#if STREAM_DEBUG_ENABLED && STREAM_LOG_HEALTH_EVENTS
+            var timeSinceLast = Mathf.Round(now - previous);
+            Logs.Info($"{LogsPrefix} Health check RECEIVED. Time since last: {timeSinceLast} seconds. Connection: {connectionId}. Current: " + now);
+#endif
         }
 
         protected virtual Task OnDisconnectingAsync(string closeMessage)
@@ -332,9 +377,11 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
         private ConnectionState _connectionState;
         private bool _websocketConnectionFailed;
+        private readonly object _healthLock = new object();
         private float _lastHealthCheckReceivedTime;
         private float _lastHealthCheckSendTime;
         private float _lastHealthMonitorTime;
+        private float _backgroundHealthSendAt;
         private bool _signalLossDeclared;
 
         private TConnectRequest _lastConnectRequest;
@@ -370,39 +417,55 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
         private void MonitorHealthCheck()
         {
-            var timeSinceLastMonitor = TimeService.Time - _lastHealthMonitorTime;
-            _lastHealthMonitorTime = TimeService.Time;
+            var now = TimeService.Time;
+            string stallWarning = null;
+            var declareLoss = false;
+            var timeSinceLastHealthCheck = 0f;
 
-            if (ConnectionState != ConnectionState.Connected)
+            lock (_healthLock)
             {
-                return;
-            }
+                var timeSinceLastMonitor = now - _lastHealthMonitorTime;
+                _lastHealthMonitorTime = now;
 
-            // No health checks are sent while the main thread is stalled or the app is in the background,
-            // so the missing responses are not evidence of signal loss. Probe now and restart the window.
-            if (timeSinceLastMonitor > HealthCheckSendInterval)
-            {
-                Logs.WarningIfDebug(
-                    $"{LogsPrefix} Health monitor did not run for {timeSinceLastMonitor} seconds. Restarting the health check window.");
-                SendHealthCheck();
-                _lastHealthCheckSendTime = TimeService.Time;
-                _lastHealthCheckReceivedTime = TimeService.Time;
-                return;
-            }
+                if (_connectionState != ConnectionState.Connected)
+                {
+                    return;
+                }
 
-            var timeSinceLastHealthCheckSent = TimeService.Time - _lastHealthCheckSendTime;
-            if (timeSinceLastHealthCheckSent > HealthCheckSendInterval)
-            {
-                SendHealthCheck();
-                _lastHealthCheckSendTime = TimeService.Time;
+                // No health checks are sent while the main thread is stalled or the app is in the background,
+                // so the missing responses are not evidence of signal loss. Probe now and restart the window.
+                if (timeSinceLastMonitor > HealthCheckSendInterval)
+                {
+                    stallWarning =
+                        $"{LogsPrefix} Health monitor did not run for {timeSinceLastMonitor} seconds. Restarting the health check window.";
+                    SendHealthCheck();
+                    _lastHealthCheckSendTime = now;
+                    _lastHealthCheckReceivedTime = now;
+                }
+                else
+                {
+                    var timeSinceLastHealthCheckSent = now - _lastHealthCheckSendTime;
+                    if (timeSinceLastHealthCheckSent > HealthCheckSendInterval)
+                    {
+                        SendHealthCheck();
+                        _lastHealthCheckSendTime = now;
 
 #if STREAM_DEBUG_ENABLED
-                //Logs.Info($"{LogsPrefix} Health check SENT. Time since last: {Mathf.Round(timeSinceLastHealthCheckSent)} seconds. Current: {TimeService.Time}");
+                        //Logs.Info($"{LogsPrefix} Health check SENT. Time since last: {Mathf.Round(timeSinceLastHealthCheckSent)} seconds. Current: {now}");
 #endif
+                    }
+
+                    timeSinceLastHealthCheck = now - _lastHealthCheckReceivedTime;
+                    declareLoss = timeSinceLastHealthCheck > HealthCheckMaxWaitingTime;
+                }
             }
 
-            var timeSinceLastHealthCheck = TimeService.Time - _lastHealthCheckReceivedTime;
-            if (timeSinceLastHealthCheck > HealthCheckMaxWaitingTime)
+            if (stallWarning != null)
+            {
+                Logs.WarningIfDebug(stallWarning);
+            }
+
+            if (declareLoss)
             {
                 DeclareSignalLoss(timeSinceLastHealthCheck);
             }
@@ -485,11 +548,17 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
         private void OnConnected()
         {
-            _signalLossDeclared = false;
-            _lastHealthCheckReceivedTime = TimeService.Time;
-            _lastHealthCheckSendTime = TimeService.Time;
-            _lastHealthMonitorTime = TimeService.Time;
-            Logs.WarningIfDebug($"[{LogsPrefix}] OnConnected - Reset _lastHealthCheckReceivedTime to " + TimeService.Time);
+            var now = TimeService.Time;
+            lock (_healthLock)
+            {
+                _signalLossDeclared = false;
+                _lastHealthCheckReceivedTime = now;
+                _lastHealthCheckSendTime = now;
+                _lastHealthMonitorTime = now;
+                _backgroundHealthSendAt = 0f;
+            }
+
+            Logs.WarningIfDebug($"[{LogsPrefix}] OnConnected - Reset _lastHealthCheckReceivedTime to " + now);
         }
 
         private TEvent DeserializeEvent<TDto, TEvent>(string content, out TDto dto)

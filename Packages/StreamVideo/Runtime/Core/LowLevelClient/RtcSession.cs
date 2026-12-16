@@ -2763,15 +2763,8 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             //StreamTODO: combine into single API call
-            if (_publisherAudioTrackIsEnabled)
-            {
-                await SendMuteStateIfLatestAsync(TrackType.Audio, IsPublisherAudioPublished, ++_audioMuteGeneration);
-            }
-
-            if (_publisherVideoTrackIsEnabled)
-            {
-                await SendMuteStateIfLatestAsync(TrackType.Video, IsPublisherVideoPublished, ++_videoMuteGeneration);
-            }
+            await SendMuteStateIfLatestAsync(TrackType.Audio, IsPublisherAudioPublished, ++_audioMuteGeneration);
+            await SendMuteStateIfLatestAsync(TrackType.Video, IsPublisherVideoPublished, ++_videoMuteGeneration);
         }
 
         private void ApplyPublisherAudioOutputState()

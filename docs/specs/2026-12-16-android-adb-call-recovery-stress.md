@@ -116,6 +116,7 @@ The reported failure is "tracks were not received by the other participant" afte
 | D12 | Confirmed. The same scripts are kept in `Assets/Samples/.../Video Chat UI Toolkit Example` as well as `Samples~`. | Unity compiles the imported sample. `Samples~` is ignored until import. The two trees were already identical. | Updating only `Samples~`, which would leave a build of this project without the hook. |
 | D13 | Confirmed. The receiver is the sample class `io.getstream.video.unity.adbtest.AdbTestReceiver`. `AndroidJavaProxy` implements only its `Listener` interface. The library is `VideoChatUIToolkit/Plugins/Android/AdbTestHook.androidlib`, included on Android when `STREAM_VIDEO_ADB_TEST_HOOK` is set. Its manifest declares the package and no component. Its namespace is not `io.getstream.video.unity`. | A device build logged `command-failed cmd=register error=java.lang.IllegalArgumentException: android.content.BroadcastReceiver is not an interface`. `AndroidJavaProxy` can only implement a Java interface, and `BroadcastReceiver` is a class. The microphone library already owns the `io.getstream.video.unity` namespace. | Passing the proxy to `registerReceiver`. Adding the class to `StreamCallMicrophone.androidlib`. Declaring a manifest `<receiver>`. |
 | D14 | Confirmed. Three modes replace the single A–I sequence. Short is the default. Pass when the iOS line matches; do not sleep out the rest of the settle window. | A–I was about two hours: five repeats of every short cut, three 50-second cuts, two 120-second cuts, the full matrix on both a 3-second and a 50-second cut, three backgrounds at each of 2, 10, 30, 60, and 180 seconds, a 40-minute soak, and a rejoin-cap phase. The extra repeats did not add a bug class. Short walks each mechanism once, including one 45-second cut, and usually finishes in 5–10 minutes. Mid repeats the short cuts and runs the track matrix once (about 15–25 minutes, stop at 30). Long adds a 60-second background, one 90-second cut only when every 45-second cut kept the session, a longer toggle burst, and 15 minutes of the fixed cycle (about 35–50 minutes, stop at 60). | Keeping A–I as the only run. Putting a 120-second cut or the rejoin cap into the short mode. Chaining all three modes in one sitting. |
+| D15 | Confirmed. The Android player writes the last started join's call id to PlayerPrefs (`stream.video.example.adbtest.lastCallId`) and reads it when the hook is created. | A process death clears the in-memory id, so the recovery `join` logged `no-call-id` and the verdict table counts that as a failure. The run already says to relaunch and `join`. | Rejoining through the UI after every process death. The hook exists so that recovery does not need a tap. Clearing the stored id on leave, which would drop it if the process dies during a rejoin. |
 
 ## 5. Repository context and existing implementation
 
@@ -123,7 +124,7 @@ The reported failure is "tracks were not received by the other participant" afte
 
 | Repository / file / symbol | Current role and behavior | Planned change / reason |
 | --- | --- | --- |
-| `Packages/StreamVideo/Samples~/VideoChatUIToolkit/Scripts/VideoChatApp.cs` | MonoBehaviour. `JoinCallAsync(callId, create)`, `LeaveCall`, `SwitchCamera`. Owns the client. | Remember the last joined call id. Drain queued hook commands from `Update` on the main thread. Subscribe the probe. |
+| `Packages/StreamVideo/Samples~/VideoChatUIToolkit/Scripts/VideoChatApp.cs` | MonoBehaviour. `JoinCallAsync(callId, create)`, `LeaveCall`, `SwitchCamera`. Owns the client. | Remember the last joined call id, including across process death on Android. Drain queued hook commands from `Update` on the main thread. Subscribe the probe. |
 | `CallScreen` / `LobbyScreen` | Buttons call `AudioDeviceManager.SetEnabled` and `VideoDeviceManager.SetEnabled`. | Hook calls the same methods. Buttons stay. |
 | `StreamVideo.ExampleProject.UIToolkit.asmdef` | References `StreamVideo.Core` and `StreamVideo.Libs`. No define constraints. | Do not add a define constraint. The `#if` is inside the new file so an unset define still compiles the sample. |
 | `RtcSession` participant and subscriber logs | Info join/leave always. Subscriber stream warning only under `STREAM_DEBUG_ENABLED`. | No edit. Keep building the iOS player with `STREAM_DEBUG_ENABLED` so those lines remain available as secondary evidence. |
@@ -134,7 +135,7 @@ The reported failure is "tracks were not received by the other participant" afte
 
 **Key interfaces, dependencies, and data flow:**
 
-1. Sample starts, user joins a call manually once. `VideoChatApp` stores that call id.
+1. On Android the hook reads the stored call id at startup. The user joins a call manually once, and that join replaces the stored id.
 2. On Android, under the define, `Update` registers `io.getstream.video.unity.adbtest.AdbTestReceiver` on the current activity with action `io.getstream.video.unity.ADB_TEST`. The proxy implements that class's `Listener` and only forwards the intent. API 33+ uses `RECEIVER_EXPORTED`. Older Android uses the legacy `registerReceiver(receiver, filter)`.
 3. `onReceive` checks the token, parses extras, and enqueues a command. It does not call Unity APIs. `VideoChatApp.Update` dequeues on the main thread.
 4. Commands call `SetEnabled`, `LeaveCall`, `JoinCallAsync(lastId, create: false)`, or `SwitchCamera`.
@@ -173,14 +174,14 @@ Log lines, one physical line, prefix `ADBTEST` so `grep` is enough:
 
 Root the Java receiver and the listener proxy on the MonoBehaviour so they are not collected. Unregister the receiver on destroy. Ignore a broadcast with the wrong token and log `ADBTEST event name=rejected` once per occurrence.
 
-Join stores the call id before `JoinCallAsync`. Leave while still joining cancels the join, which `LeaveCall` already does. A `join` command with no stored id logs `command-failed` and does not create a new random call. A `join` that has to leave first waits until that call is gone, then joins. If the call is still up after 15 seconds of foreground time, it logs `command-failed` with `leave-timeout` and does not join. Time spent paused does not count. A later `LeaveCall` the hook did not just start, including the UI button, cancels that wait so the leave does not rejoin.
+Join stores the call id before `JoinCallAsync`. On the Android player that id is also written to PlayerPrefs (`stream.video.example.adbtest.lastCallId`) and read when the hook is created, so a cold start can `join` the same call. Leave while still joining cancels the join, which `LeaveCall` already does. A `join` command with no stored id logs `command-failed` and does not create a new random call. A `join` that has to leave first waits until that call is gone, then joins. If the call is still up after 15 seconds of foreground time, it logs `command-failed` with `leave-timeout` and does not join. Time spent paused does not count. A later `LeaveCall` the hook did not just start, including the UI button, cancels that wait so the leave does not rejoin.
 
 **Compatibility / migration:** No public API, no serialized field, no package version bump, no changelog. Upgrading the SDK does nothing until someone imports the sample and sets the define on a player.
 
 **Failure modes and caveats:**
 
 - `command-failed` with `leave-timeout` means the hook stopped waiting for the call to end after 15 seconds of foreground time. It is not an SDK leave error. Send `join` again once the local line shows the call is gone. `cancelled` means a later leave, including the UI button, dropped a join that was waiting to rejoin.
-- A broadcast sent while the process is dead is dropped. After every foreground, the runner waits for an `ADBTEST local` line. If none arrives, the process was killed. Record that, cold-start, and `join` again. Do not count it as a track-recovery failure.
+- A broadcast sent while the process is dead is dropped. After every foreground, the runner waits for an `ADBTEST local` line. If none arrives, the process was killed. Record that, cold-start, wait until `hook-ready` is in the log, then `join` the stored id. If the sample logs an exception from that join because the player has not finished connecting, send `join` once more. Do not count it as a track-recovery failure.
 - Airplane mode for a fraction of a second may return before the radio actually drops. The iteration counts only if Android logs `Going Offline` or the call state becomes `Offline` or `Reconnecting`. Otherwise mark it `inconclusive`, not pass.
 - `cmd connectivity airplane-mode` varies by OEM. Preflight tries it once. If the radios stay up, the runner switches to `svc wifi` and `svc data` for the rest of the run and writes that choice into the host log.
 - iOS auto-lock can pause the observer. The phone must stay unlocked with auto-lock disabled for the run.
@@ -246,12 +247,12 @@ This section is mandatory for changes to Stream's Unity Video SDK, Unity Chat SD
 
 - [ ] **T03 — Apply audio, video, leave, join, and flip-camera on the main thread**
   - **Why / background:** These are the actions the stress sequence cannot do from `adb` alone. They must call the same sample methods as the buttons.
-  - **Work:** Drain the queue at the start of `VideoChatApp.Update`. `audio` and `video` call `SetEnabled` with the `enabled` extra. Missing `enabled` logs `command-failed`. `leave` calls `LeaveCall`. `join` calls `JoinCallAsync` with the stored call id and `create: false`. `flip-camera` calls `SwitchCamera`. `status` only requests an immediate local heartbeat. Log `command` before the call and `command-failed` on exception. Store the call id when a join starts.
+  - **Work:** Drain the queue at the start of `VideoChatApp.Update`. `audio` and `video` call `SetEnabled` with the `enabled` extra. Missing `enabled` logs `command-failed`. `leave` calls `LeaveCall`. `join` calls `JoinCallAsync` with the stored call id and `create: false`. `flip-camera` calls `SwitchCamera`. `status` only requests an immediate local heartbeat. Log `command` before the call and `command-failed` on exception. Store the call id when a join starts. On Android that store survives process death.
   - **Touchpoints:** `VideoChatApp.JoinCallAsync`, `LeaveCall`, `SwitchCamera`, device managers.
   - **Dependencies:** T02.
   - **Caveats:** Join and leave are already async and re-entrant in the sample. Do not add a second join path. A `join` during an active call should leave first only if `ActiveCall` is non-null, then join the stored id, so the command means "be in this call" after a failed recovery. If a join is already in progress, cancel it the way `LeaveCall` does, then join again. `LeaveCall` does not report an async failure. Wait until the call is gone. If it is still up after 15 seconds of foreground time, log `leave-timeout` and clear the wait. A later UI leave clears the wait too. Log each step.
-  - **Done when:** From a joined call, the four mutating commands change the matching `ADBTEST local` fields, and iOS `ADBTEST remote` follows audio and video within the settle window in section 9. Leave produces `participant-left` on iOS. Join produces `participant-joined` and, when the wanted flags are 1, both tracks.
-  - **Verify:** Section 9 preflight, steps P6–P9.
+  - **Done when:** From a joined call, the four mutating commands change the matching `ADBTEST local` fields, and iOS `ADBTEST remote` follows audio and video within the settle window in section 9. Leave produces `participant-left` on iOS. Join produces `participant-joined` and, when the wanted flags are 1, both tracks. A `join` sent while that call is still up leaves first and then joins the stored id (P8b).
+  - **Verify:** Section 9 preflight, steps P6–P9, including P8b.
 
 - [x] **T04 — Keep the hook out of the customer surface**
   - **Why / background:** D01 and the user requirement that this not pollute the SDK.
@@ -291,6 +292,7 @@ Choose `short`, `mid`, or `long` before P1. Write `mode=` in the host log. Run t
 | P6 | Broadcast `audio` enabled false, then true. | iOS `audio` follows both values. `video` stays 1. |
 | P7 | Broadcast `video` enabled false, then true. | iOS `video` and `videoTrack` follow. After re-enable, `videoTrack=1` and `videoEnabled=1`. |
 | P8 | Broadcast `leave`, then `join`. | iOS sees left, then joined, then both tracks because wanted flags stay 1. |
+| P8b | Broadcast `join` while the call is still up. | The hook leaves, then joins the stored id. iOS sees left, then joined, then both tracks 1. No `command-failed`. |
 | P9 | Broadcast `flip-camera`. | Command does not fail. Tracks still 1 after 10 seconds. |
 
 Broadcast form:
@@ -326,7 +328,7 @@ The window is a deadline. Poll the iOS `ADBTEST remote` line for the Android use
 
 Intended flags are the last `audio` and `video` commands, except video is expected `0` while `pause=1`. Audio is expected to stay at the wanted value while paused.
 
-A step fails when the deadline passes and the remote line is missing, the track object is missing while wanted is 1 and the app is foreground and joined, `IsEnabled` is 0 in that same case, or `videoPausedByServer` is still 1. A step is inconclusive when the radio never dropped. A process death is recorded separately and is recovered with launcher start plus `join` before the next step.
+A step fails when the deadline passes and the remote line is missing, the track object is missing while wanted is 1 and the app is foreground and joined, `IsEnabled` is 0 in that same case, or `videoPausedByServer` is still 1. A foreground step is inconclusive when the radio never dropped. A cut while Android is paused is judged from the iOS line. A process death is recorded separately and is recovered with launcher start, then `join` of the stored call id after `hook-ready`, before the next step.
 
 ### How to read the two logs
 
@@ -357,8 +359,8 @@ Align a step by the host UTC of the command, not by assuming the two phone clock
 | `audio=0` while Android `pause=1` and `audioWanted=1` | Fail on these builds. `STREAM_VIDEO_BACKGROUND_AUDIO` is on and suspend-on-background is false, so audio should keep going. |
 | Session id changed on a 1–8 second cut | Not a failure when both tracks match the intent. Record `strategy=rejoin`. |
 | Session id unchanged on a 45-second or 90-second cut | Not a failure when both tracks match. Record `strategy=fast`. |
-| No `Going Offline` and state never `Offline` or `Reconnecting` within 15 seconds of radio off | Inconclusive. Restore the radios. Do not call it a pass. |
-| No `ADBTEST local` after foreground | `process-died`. Launcher start, `join`, then continue. Not a track bug. |
+| No `Going Offline` and state never `Offline` or `Reconnecting` within 15 seconds of radio off, unless Android is paused | Inconclusive. Restore the radios. Do not call it a pass. Judge a paused cut from the iOS line. |
+| No `ADBTEST local` after foreground | `process-died`. Launcher start, wait for `hook-ready`, `join` the stored id, then continue. Not a track bug. |
 | `ADBTEST event name=command-failed` | Fail. |
 
 `strategy=fast` means the session id survived the cut. `strategy=rejoin` means iOS saw `participant-left` for the old session and `participant-joined` for a new one, and the new session has the intended tracks.
@@ -372,7 +374,7 @@ Align a step by the host UTC of the command, not by assuming the two phone clock
 - Stop on the first hard failure. Later steps would not start from a known-good call. Process death is recovered, not stopped.
 - Each mode has its own cap. A long run does not stop at the short or mid cap.
 - The clock starts at P4. When the mode cap is reached, finish the open settle, write its verdict, and stop. If that verdict is pass and the call is up, force both tracks on, foreground, and online, and require one matching iOS line. A failed open step stays a failure. Do not start another step to fill the cap.
-- Every mode runs P1–P9 first. P5–P9 are the control check (background, mute, leave, join, flip). Later steps repeat those mechanisms under radio loss. Do not skip them.
+- Every mode runs P1–P9 first, including P8b. P5–P9 are the control check (background, mute, leave, join while already up, flip). Later steps repeat those mechanisms under radio loss. Do not skip them.
 
 ### Mode short
 
@@ -438,7 +440,7 @@ Rows that change flags while offline are the case that has to survive a rejoin w
 | M5d | Radio 8s, Home during the cut, radio on, foreground. | Both 1, both track objects. |
 | M5e | Flip, radio 3s, settle, flip again. | Both track objects 1. No `command-failed`. |
 
-**M6 — leave and join under a fault.** P8 already covered a clean leave and join. Do not repeat it.
+**M6 — leave and join under a fault.** P8 already covered a clean leave and join. P8b covered `join` while already joined. Do not repeat either.
 
 | Step | Action | iOS pass |
 | --- | --- | --- |
@@ -484,9 +486,10 @@ After M8:
 
 | Old step | Why it is gone |
 | --- | --- |
-| 0.3s flaps, five times | Often inconclusive, and a 1-second cut covers a short flap. |
+| 0.3s flaps, five times | Often inconclusive. A 3-second cut is the short-loss check in short and mid. The long mix still has one 1-second cut. |
+| Phase F row 2: `leave`, radio off for 5 seconds, `join` | The participant has already left, so the cut does not test track recovery. M6a leaves while the radio is off, then joins. |
 | 120s cuts, twice | One 45s cut covers a deadline near the harness stand-in of 30s. Long adds a single 90s cut only when 45s did not change the session. |
-| Matrix repeated on a 50s cut | The 3s matrix plus two 45s mute rows cover the same classes. |
+| Full matrix on a 50-second cut | The 3-second matrix keeps every row. Single-track changes stay on that 3-second matrix. The 45-second cut repeats only both-mute and both-unmute. Phase F's video-off 50-second cut is an 8-second cut in M6c. |
 | Background 180s, three times, and 2s backgrounds | 10s, 30s, and one 60s cover pause and resume. The 2s case is preflight's 5s Home. |
 | 40-minute random soak | The 15-minute fixed loop repeats every mechanism without idle gaps. |
 | Phase I, trip `MaxRejoinAttemptsPerWindow` on device | The editor harness owns that cap. Tripping it on device spends the run on an expected leave and can be mistaken for the lost-track bug. |
@@ -520,14 +523,14 @@ A passing long run is the thorough device check. It is still one session, not th
 | --- | --- | --- |
 | Radio-off command never drops the socket | A short cut is marked pass when the call never left | Inconclusive unless Android went offline within 15 seconds. Shared run rules. |
 | 10 rejoins inside 120 seconds | SDK leaves the call on purpose, and the log looks like a lost track | 30 seconds of healthy `Joined` after every cut of 20 seconds or longer. No mode tries to trip the cap. If Android leaves because of the cap anyway, record `rejoin-cap`, send `join`, and continue only when both tracks return. |
-| Process killed in background | Broadcasts vanish and the call is gone | `ADBTEST local` absence after foreground. Relaunch and `join`. Count `process-died`, not a track bug. |
+| Process killed in background | Broadcasts vanish and the call is gone | `ADBTEST local` absence after foreground. Relaunch, wait for `hook-ready`, then `join` the stored id. Count `process-died`, not a track bug. |
 | OEM airplane command differs | Every radio step is inconclusive | Preflight P4 chooses `svc` for the rest of the run. |
 | iOS locks | Observer pauses and the log goes quiet | Auto-lock off before P1. If the remote heartbeat stops while Android is healthy, stop and fix the phone. Do not count those minutes. |
 | Mute during rejoin restores the wrong track state | The bug class the user described | Short S2 and S3. Mid M2 and M3. Long mix step 11. |
 | Video looks failed during background | Video suspend on pause is current behavior | Expect `video=0` only while `pause=1`. |
 | Server pauses video | `videoPausedByServer=1` after the network is back | Fail that iteration, keep the line in the log. |
 | Dynamic receiver collected or registered twice | Commands stop, or duplicates apply | Root the Java receiver and the listener proxy. Register once. Unregister on destroy. T02. |
-| `join` with a forgotten call id | Creates the wrong call or none | Store the id on the join that the user performed. Refuse `join` when it is empty. T03. |
+| `join` with a forgotten call id | Creates the wrong call or none | Store the id when a join starts, including across process death. Refuse `join` when nothing has been stored. T03. |
 
 ## 11. Open questions, assumptions, and blockers
 
@@ -549,7 +552,7 @@ None of these block writing the hook. The device sequence stays blocked until th
 
 - Android is the only driven device. iOS is observed over USB logs.
 - Airplane mode over USB is feasible on Android because `adb` stays connected. It is not feasible on a stock iPhone.
-- The user wants cuts of a fraction of a second, a few seconds, 20, 50, and 120, mixed with track on/off, background and foreground, leave/rejoin, and many repeats, to hunt a state where remote participants stop receiving tracks. D14 keeps that coverage and drops the repeats that made one pass about two hours. Short is one pass of each mechanism. Mid repeats them. Long is the long repetition. 120-second cuts and a device rejoin-cap phase are not in any mode.
+- The user wants cuts of a fraction of a second, a few seconds, 20, 50, and 120, mixed with track on/off, background and foreground, leave/rejoin, and many repeats, to hunt a state where remote participants stop receiving tracks. D14 keeps a few-second cut, one 45-second cut, and the long mix's 1-second cut. It drops fraction-of-a-second flaps, 120-second cuts, and the repeats that made one pass about two hours. Short is one pass of each remaining mechanism. Mid repeats them. Long is the long repetition. A device rejoin-cap phase is not in any mode.
 - Background audio must still be present on iOS while Android is backgrounded, and both tracks must recover when Android returns.
 - The hook must sit behind its own debug define and must not pollute the SDK.
 - The user makes the iOS and Android builds. A later session confirms live logs and control, then runs one mode. This spec does not authorize that run by itself. Short is the mode to run when looking for a failure.
@@ -571,3 +574,5 @@ None of these block writing the hook. The device sequence stays blocked until th
 2026-12-16, device. The Android player logged `probe-ready` and `command-failed cmd=register` with `BroadcastReceiver is not an interface`. D13 replaces the proxy-as-receiver. `AdbTestReceiver` is the object passed to `registerReceiver`. Preflight still has not been run on a build that contains that class.
 
 2026-12-16, modes. Replaced phases A–I with short, mid, and long. The old pass was about two hours. Short is the default and usually finishes in 5–10 minutes. Settle windows are deadlines: pass on the first matching iOS line. D14.
+
+2026-12-16, review. The Android hook stores the last started call id in PlayerPrefs so process-death recovery can `join`. P8b sends `join` while the call is up. The removals table names the dropped 5-second leave cut, and it no longer treats a 1-second cut or a 45-second single-track row as part of short or mid. A paused radio cut is judged from the iOS line.

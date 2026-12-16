@@ -27,6 +27,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
             _app = app;
             Debug.Log("ADBTEST event name=probe-ready");
 #if UNITY_ANDROID && !UNITY_EDITOR
+            _lastCallId = ReadStoredCallId();
             Application.logMessageReceived += OnUnityLog;
             Application.logMessageReceivedThreaded += OnUnityLog;
 #endif
@@ -61,6 +62,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
             if (!string.IsNullOrEmpty(callId))
             {
                 _lastCallId = callId;
+                RememberCallId(callId);
             }
 
             _joinsInFlight++;
@@ -143,6 +145,10 @@ namespace StreamVideo.ExampleProject.UIToolkit
         private const int MaxQueuedCommands = 32;
         private const float JoinAfterLeaveTimeoutSeconds = 15f;
 
+        // Process death clears the field. Recovery joins this id with no UI tap.
+        // A missing value still fails the command with no-call-id.
+        private const string LastCallIdPrefKey = "stream.video.example.adbtest.lastCallId";
+
         private readonly object _gate = new object();
         private readonly Queue<PendingCommand> _pending = new Queue<PendingCommand>();
 
@@ -170,6 +176,38 @@ namespace StreamVideo.ExampleProject.UIToolkit
             public string Cmd;
             public bool HasEnabled;
             public bool Enabled;
+        }
+
+        private static string ReadStoredCallId()
+        {
+            try
+            {
+                return PlayerPrefs.GetString(LastCallIdPrefKey, "");
+            }
+            catch (Exception exception)
+            {
+                Debug.LogException(exception);
+                return "";
+            }
+        }
+
+        private static void RememberCallId(string callId)
+        {
+            try
+            {
+                if (PlayerPrefs.GetString(LastCallIdPrefKey, "") == callId)
+                {
+                    return;
+                }
+
+                PlayerPrefs.SetString(LastCallIdPrefKey, callId);
+                PlayerPrefs.Save();
+            }
+            catch (Exception exception)
+            {
+                // This process still has the id in memory. command-failed would stop the run.
+                Debug.LogException(exception);
+            }
         }
 
         private void TryRegister()

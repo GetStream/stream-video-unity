@@ -19,3 +19,5 @@ With the define set:
 Without the define, video still pauses on mobile, the foreground service is not started, and the iOS postprocessor does not add the audio background mode. The Android package still merges `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_MICROPHONE`, so Play Console may list those permissions. The service does nothing until the define starts it.
 
 The docs site page for this behavior is a follow-up. This note is the customer-facing description until that page exists.
+
+Returning from background or screen lock on Android and iOS restarts microphone capture and speaker playback when the call should still be publishing audio, then applies the current speaker mute again. This restart does not send a mute update. Audio while the app is still backgrounded still requires `STREAM_VIDEO_BACKGROUND_AUDIO`. Video still does not publish during background.

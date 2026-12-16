@@ -24,6 +24,7 @@ using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.Utils;
 using StreamVideo.Libs;
 using StreamVideo.Libs.AppInfo;
+using StreamVideo.Libs.iOSAudioManagers;
 using StreamVideo.Libs.Auth;
 using StreamVideo.Libs.Http;
 using StreamVideo.Libs.Logs;
@@ -227,6 +228,12 @@ namespace StreamVideo.Core
 
         public void Update()
         {
+            if (_iosAudioResumeRetryPending)
+            {
+                _iosAudioResumeRetryPending = false;
+                InternalLowLevelClient.RtcSession.RestartAudioDevicesAfterResume();
+            }
+
             InternalLowLevelClient.Update();
             _videoDeviceManager?.Update();
             _audioDeviceManager?.Update();
@@ -240,11 +247,51 @@ namespace StreamVideo.Core
 
         public void OnApplicationPause(bool pauseStatus)
         {
-            if (!IsMobilePlayer)
+            if (!RunsMobileApplicationPause)
             {
                 return;
             }
 
+            // Read the iOS session only on resume. IsHardwareNoiseCancellationActive throws
+            // unless IsSupported is true, and pause must not restart audio.
+            var iosSessionNeedsRetry = !pauseStatus && IosSessionNeedsResumeRetry();
+            ApplyMobileApplicationPause(pauseStatus, iosSessionNeedsRetry);
+        }
+
+        internal bool IosAudioResumeRetryPending => _iosAudioResumeRetryPending;
+
+        /// <summary>
+        /// Editor tests set this so <see cref="OnApplicationPause"/> runs the mobile body.
+        /// The player guard stays in place when it is false.
+        /// </summary>
+        internal void EnableMobilePauseForTests() => _runMobilePauseForTests = true;
+
+        /// <summary>
+        /// Editor tests set this because <see cref="IOSAudioManager.IsSupported"/> is false
+        /// off the iOS player. Null uses the real session check.
+        /// </summary>
+        internal bool? IosAudioResumeRetryForTests { get; set; }
+
+        internal static bool NeedsIosAudioResumeRetry(bool iosAudioSupported, bool hardwareVpioActive)
+            => iosAudioSupported && !hardwareVpioActive;
+
+        internal bool IosSessionNeedsResumeRetry()
+        {
+            if (IosAudioResumeRetryForTests.HasValue)
+            {
+                return IosAudioResumeRetryForTests.Value;
+            }
+
+            if (!IOSAudioManager.IsSupported)
+            {
+                return false;
+            }
+
+            return NeedsIosAudioResumeRetry(true, IOSAudioManager.IsHardwareNoiseCancellationActive);
+        }
+
+        internal void ApplyMobileApplicationPause(bool pauseStatus, bool iosSessionNeedsRetry)
+        {
             var rtcSession = InternalLowLevelClient.RtcSession;
             var suspendAudio = pauseStatus && _config.Audio.SuspendAudioOnBackground;
             // The keeper and the pause timer run only when STREAM_VIDEO_BACKGROUND_AUDIO is set.
@@ -256,6 +303,17 @@ namespace StreamVideo.Core
             rtcSession.SetPublisherVideoSuspended(pauseStatus);
             rtcSession.SetPublisherAudioSuspended(suspendAudio);
             rtcSession.SetAudioPlaybackSuspended(suspendAudio);
+
+            if (pauseStatus)
+            {
+                _iosAudioResumeRetryPending = false;
+            }
+            else
+            {
+                rtcSession.RestartAudioDevicesAfterResume();
+                _iosAudioResumeRetryPending = iosSessionNeedsRetry;
+            }
+
             _backgroundAudio.OnApplicationPauseAfterCapture(suspendAudio, Time.unscaledTime);
         }
 
@@ -280,6 +338,8 @@ namespace StreamVideo.Core
 #endif
             }
         }
+
+        private bool RunsMobileApplicationPause => IsMobilePlayer || _runMobilePauseForTests;
 
         public Task DisconnectAsync() => InternalLowLevelClient.DisconnectAsync();
 
@@ -551,6 +611,8 @@ namespace StreamVideo.Core
         private readonly StreamVideoDeviceManager _videoDeviceManager;
         private readonly StreamAudioDeviceManager _audioDeviceManager;
         private readonly CallBackgroundAudioSession _backgroundAudio;
+        private bool _iosAudioResumeRetryPending;
+        private bool _runMobilePauseForTests;
         private readonly IStreamClientConfig _config;
         private MonoBehaviour _captureCoroutineRunner;
 

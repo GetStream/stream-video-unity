@@ -19,3 +19,5 @@ With the define set:
 Without the define, video still pauses on mobile, the foreground service is not started, and the iOS postprocessor does not add the audio background mode. The Android package still merges `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_MICROPHONE`, so Play Console may list those permissions. The service does nothing until the define starts it.
 
 The docs site page for this behavior is a follow-up. This note is the customer-facing description until that page exists.
+
+Returning from background replaces the outgoing video track with one created from a new camera texture. Video still does not publish while the app is backgrounded. Audio during background still requires `STREAM_VIDEO_BACKGROUND_AUDIO`.

@@ -4,22 +4,22 @@
 > **Created/updated:** 2026-12-16
 > **Repository / scope:** Stream Video for Unity (`Packages/StreamVideo`). No Chat SDK and no native WebRTC fork change.
 > **Source snapshot:** Branch `bugfix/UNI-263-background-microphone`, commit `d1e9a0ae`, package `io.getstream.video` `0.11.0`. Inspected 2026-12-16. This branch is the background-microphone work. Implement the hook on a new branch after a Linear issue exists. Do not add it to `UNI-263`.
-> **Deliverable:** A sample-only, compiler-stripped Android command channel, a grep-stable probe line on Android and iOS, and three device-run modes (short, mid, long) that use that channel plus host `adb` radio and lifecycle commands. Short is the default bug hunt, about 5–10 minutes.
+> **Deliverable:** A development-only command channel that lives outside the shipped package, a grep-stable probe line on Android and iOS, and three device-run modes (short, mid, long) that use that channel plus host `adb` radio and lifecycle commands. Short is the default bug hunt, about 5–10 minutes.
 > **Intended reader:** A developer or AI agent who has **not** read the original discussion.
 
 > **Handoff rule:** This spec is the authoritative record of the agreed scope, background, decisions, and completion criteria. Read it completely before editing code. Do not assume undocumented context. Record material changes to the plan and the reasons in the decision log. Check off a task only when its acceptance and verification conditions pass.
 
 ## 1. Outcome and definition of done
 
-**Goal:** The UI Toolkit sample, when built with `STREAM_VIDEO_ADB_TEST_HOOK`, accepts a small set of `adb` broadcasts that mute and unmute the microphone and camera, leave the current call, and join that same call again. Both the Android and iOS builds emit `ADBTEST` log lines that say whether the Android participant is present and whether audio and video tracks are enabled. A later device run can then drive Android and judge recovery from those lines.
+**Goal:** A development build of this repository's UI Toolkit sample, built with `STREAM_VIDEO_ADB_TEST_HOOK`, accepts a small set of commands from `adb` that mute and unmute the microphone and camera, leave the current call, and join that same call again. Both the Android and iOS builds emit `ADBTEST` log lines that say whether the Android participant is present and whether audio and video tracks are enabled. A later device run can then drive Android and judge recovery from those lines.
 
-**User/customer impact:** None for a normal import. The new code is in the UI Toolkit sample and is compiled out unless the player scripting define is set on that build. Customers who never set the define keep the current sample behavior.
+**User/customer impact:** None. The hook is in `Assets/DevTools/AdbTestHook`, which is not part of `Packages/StreamVideo`, so it is never in the package customers install. The UI Toolkit sample is unchanged.
 
 **Definition of done:**
 
-- With the define off, the sample compiles and behaves as it does today. No new public SDK type, menu, manifest entry, changelog line, or scripting define is added to customer projects.
-- With the define on, an Android player logs `ADBTEST event name=hook-ready` after startup, and `adb shell am broadcast` can set audio, set video, leave, join the last call id, and request a status line.
-- An iOS player built with the same define logs `ADBTEST event name=probe-ready` and, once Android is in the call, a remote `ADBTEST` heartbeat that includes that user id, session id, and audio/video track flags.
+- `Packages/StreamVideo` has no diff. No new public SDK type, menu, manifest entry, Android library, changelog line, or scripting define reaches customer projects.
+- With the define on in a development build, an Android player logs `ADBTEST event name=hook-ready commandFile=<path>` after startup, and a command written to that file over `adb shell` can set audio, set video, leave, join the last call id, and request a status line.
+- An iOS player built the same way logs `hook-ready` and, once Android is in the call, a remote `ADBTEST` heartbeat that includes that user id, session id, and audio/video track flags.
 - Section 9 defines three executable modes: short (about 5–10 minutes, stop at 12), mid (about 15–25 minutes, stop at 30), and long (about 35–50 minutes, stop at 60). Running a mode is not part of the hook implementation task. Short is the run that looks for a failure. Mid and long repeat the same checks; they are not required to find the first one.
 
 ## 2. Problem statement and full background
@@ -64,7 +64,8 @@ The control surface was narrowed in this order:
 1. Direct WebRTC control from `adb` does not exist.
 2. Screen taps on the sample buttons are possible and were rejected for a long run because UI Toolkit has no view ids.
 3. An exported manifest receiver inside the SDK was rejected. It would ship to customers and any app on the device could mute a call.
-4. A dynamically registered receiver, compiled only with a new define, in the sample, works while the process is alive. That is the only time track and join commands are meaningful. Airplane mode and Home stay as host `adb` commands and need no sample code.
+4. A dynamically registered broadcast receiver in the sample was implemented first and then replaced. `BroadcastReceiver` is a Java class, so it needed a sample Android library. Unity ignores define constraints on native plugins, so that library would have been in the Gradle build of every customer who imported the sample. The receiver also had to be exported with a token that is public in this repository.
+5. A command file in the app's data directory, written with `adb shell` and read by a development-only `MonoBehaviour`, needs no Java and no exported component. It works while the process is alive, which is the only time track and join commands are meaningful. Airplane mode and Home stay as host `adb` commands.
 
 The pass/fail signal was narrowed the same way. Participant joined/left proves membership, not that a track was received. The sample can already see track objects and enabled flags, so the probe belongs in the sample rather than a new SDK log.
 
@@ -76,7 +77,7 @@ The reported failure is "tracks were not received by the other participant" afte
 
 **In scope**
 
-- Sample-only hook and probe behind `STREAM_VIDEO_ADB_TEST_HOOK`.
+- Development-only hook and probe in `Assets/DevTools/AdbTestHook`, behind `STREAM_VIDEO_ADB_TEST_HOOK` in a development build or the Editor.
 - Android commands: status, audio on/off, video on/off, leave, join last call, flip camera.
 - iOS and Android `ADBTEST` heartbeats and event lines.
 - Three device-run modes in section 9, one per session, after the user has installed both builds and preflight P1–P4 passes. Short is the default.
@@ -86,14 +87,14 @@ The reported failure is "tracks were not received by the other participant" afte
 
 - Changing reconnect, mute, or background-audio behavior.
 - Driving the iPhone. No airplane mode, no track toggle, and no backgrounding on iOS.
-- A public SDK API, editor menu, Android manifest receiver, changelog entry, or customer doc.
+- A public SDK API, editor menu, Android receiver or library, changelog entry, customer doc, or any change to the shipped sample.
 - Proving decoded video frames or non-silent PCM. The public track interface exposes `IsEnabled` and `IsPausedByServer`, not a frame counter or audio energy requirement.
-- Automated EditMode coverage of `AndroidJavaProxy`. There is no device in CI for this.
+- Automated EditMode coverage of the hook. There is no device in CI for this.
 - Implementing or running the sequence in the same change as the hook. The user makes the builds, then a later session confirms live logs and runs the sequence.
 
 **Must preserve**
 
-- Sample behavior with the define unset: same buttons, same join/leave, no receiver.
+- The UI Toolkit sample in `Samples~` and its copy in `Assets/Samples` stay byte-identical to `main`.
 - SDK recovery limits, including the 10-rejoin / 120-second window. A mode must not treat an expected give-up as a product bug. Cuts of 20 seconds or longer are separated by 30 seconds of healthy `Joined` so the run does not trip that cap by accident. No mode tries to trip the cap. The editor harness already covers it.
 - `SuspendAudioOnBackground` left at its default false on these builds.
 - **Unity Editor support floor and documented range:** Oldest supported editor is Unity 2021.3 (`Packages/StreamVideo/package.json` `"unity": "2021.3"` and `README.md`). README CI names 2021.3.36f1, 2021.3.45f2, 2022.3.62f2, 2023.2.20f1, 6000.0.63f1, 6000.1.17f1, and 6000.2.12f1, and says Unity 6000.6 opens the project. Do not raise that floor. The website platform overview was not re-fetched for this spec.
@@ -103,20 +104,23 @@ The reported failure is "tracks were not received by the other participant" afte
 | ID | Decision (confirmed/provisional) | Why / evidence | Alternatives rejected and why |
 | --- | --- | --- | --- |
 | D01 | Confirmed. One new player define, `STREAM_VIDEO_ADB_TEST_HOOK`. No Tools menu. | The user asked for a debug compiler flag so the SDK stays clean. `STREAM_DEBUG_ENABLED` and `STREAM_VIDEO_BACKGROUND_AUDIO` already mean other things. | Reusing `STREAM_DEBUG_ENABLED` would turn on RPC dumps and other debug logs and would still not register a receiver. An editor menu would put a test switch next to the customer background-audio switch. |
-| D02 | Confirmed. Code lives only in `Packages/StreamVideo/Samples~/VideoChatUIToolkit`, namespace `StreamVideo.ExampleProject.UIToolkit`. | The sample already owns join, leave, and the device managers. `Samples~` is not compiled until the sample is imported. | A type in `StreamVideo.Core` would ship in every customer build even behind `#if`, as source in the package, and it would be a new runtime surface. A manifest `<receiver>` cannot be stripped by `#if`. |
-| D03 | Confirmed. Register the receiver at runtime from C# while the define and `UNITY_ANDROID && !UNITY_EDITOR` are set. | `adb shell am broadcast` reaches a dynamically registered exported receiver while the process lives. Process death is itself a result the run must record. | Exported manifest receiver. Coordinate taps. A localhost debug socket, which needs `adb forward` and more code for the same commands. |
+| D02 | Superseded by D16. Code lived in `Packages/StreamVideo/Samples~/VideoChatUIToolkit`. | | |
+| D03 | Superseded by D17. Register a broadcast receiver at runtime from C#. | | |
 | D04 | Confirmed. Host `adb` keeps airplane mode, Home, and relaunch. The app hook does not duplicate them. | Those commands already work and do not depend on the Unity player. | Putting airplane mode inside the app would require a permission the sample should not hold. |
 | D05 | Confirmed. Pass/fail uses `ADBTEST` lines from the sample, not the existing `Participant:` lines alone. | Joined/left does not say that audio or video was received. Subscriber-stream logs need `STREAM_DEBUG_ENABLED` and omit the user id. | Parsing only the current SDK logs. Adding a new SDK info log for this test. |
 | D06 | Confirmed. Classify fast vs full rejoin by session id, not by assuming a 30-second deadline. | `FastReconnectDeadlineSeconds` is copied from the join response. The 30-second value exists only in the editor harness. | Hardcoding 20 seconds as "fast" and 50 seconds as "rejoin". A 20-second cut can be either, depending on the server value. |
 | D07 | Confirmed. Android stress build sets `STREAM_VIDEO_BACKGROUND_AUDIO`. iOS is not backgrounded. | The user wants the Android microphone to survive background and to recover on return. That keep-alive path is the define. Video is still suspended while paused. This is current code in `StreamVideoClient.OnApplicationPause`. | Asserting background audio on a build without the define. Backgrounding iOS, which would pause the observer. |
 | D08 | Confirmed, revised 2026-12-16. The long mix is the fixed cycle in section 9, written to the host log as `cycle=20261216`. It is not a random walk and not a seeded PRNG. | A failure has to be the same steps on the next run. A fixed cycle does not depend on which language generated the numbers. | Unseeded randomness. A seeded PRNG. The previous 40-minute soak. |
-| D09 | Provisional. Broadcast token extra `token=stream-adb-test`. Do not set `STREAM_VIDEO_ADB_TEST_HOOK` on a player that ships. | A running debug build still accepts local broadcasts. The token stops accidental matches. This is not a security boundary. The receiver is exported and the token is in the public repository, so any app on the device can send commands while the define is on. | A signature permission, which `adb shell am broadcast` does not hold. `RECEIVER_NOT_EXPORTED`, which blocks `adb` as well. |
-| D10 | Confirmed. The receiver, command queue, and local heartbeat compile only when `STREAM_VIDEO_ADB_TEST_HOOK` and `UNITY_ANDROID && !UNITY_EDITOR` are both set. `STREAM_DEBUG_ENABLED` does not register the receiver and is not required for it. iOS and the Editor, with only the hook define, get the probe. | The user asked that ADB control not sit under the regular debug flag. The Android player flag keeps the Java proxy out of iOS and the Editor. | Gating the receiver on `STREAM_DEBUG_ENABLED`, or on `STREAM_DEBUG_ENABLED && UNITY_ANDROID`. That still ties a test receiver to the debug-log switch. |
+| D09 | Superseded by D17. A broadcast token, `stream-adb-test`. The command file needs no token. | | |
+| D10 | Superseded by D16. The receiver compiled only on the Android player. The hook now compiles on every platform where its assembly's define constraints pass, and the command file works anywhere `persistentDataPath` is writable. | | |
 | D11 | Confirmed. Local `state=` is parsed from the existing info line `Call state changed from: `{previous}` to: `{current}``. Until the first change after the probe starts, the value is `Unknown`. | `RtcSession.CallState` is internal. Adding a getter would be a runtime package change, which T04 forbids. The UI Toolkit sample already creates the client with `StreamLogLevel.All`, so the info line is emitted without `STREAM_DEBUG_ENABLED`. | A public or define-gated SDK property. |
-| D12 | Confirmed. The same scripts are kept in `Assets/Samples/.../Video Chat UI Toolkit Example` as well as `Samples~`. | Unity compiles the imported sample. `Samples~` is ignored until import. The two trees were already identical. | Updating only `Samples~`, which would leave a build of this project without the hook. |
-| D13 | Confirmed. The receiver is the sample class `io.getstream.video.unity.adbtest.AdbTestReceiver`. `AndroidJavaProxy` implements only its `Listener` interface. The library is `VideoChatUIToolkit/Plugins/Android/AdbTestHook.androidlib`, included on Android when `STREAM_VIDEO_ADB_TEST_HOOK` is set. Its manifest declares the package and no component. Its namespace is not `io.getstream.video.unity`. | A device build logged `command-failed cmd=register error=java.lang.IllegalArgumentException: android.content.BroadcastReceiver is not an interface`. `AndroidJavaProxy` can only implement a Java interface, and `BroadcastReceiver` is a class. The microphone library already owns the `io.getstream.video.unity` namespace. | Passing the proxy to `registerReceiver`. Adding the class to `StreamCallMicrophone.androidlib`. Declaring a manifest `<receiver>`. |
+| D12 | Superseded by D16. The hook was copied into both sample trees. Neither tree has it now. | | |
+| D13 | Superseded by D17. The receiver was a sample Java class, `AdbTestReceiver`, in `AdbTestHook.androidlib`, because `AndroidJavaProxy` cannot extend `BroadcastReceiver`. The library's `defineConstraints` did not gate it: Unity applies define constraints to managed plugins only, so the library would have been in every Android build of a project that imported the sample. | | |
 | D14 | Confirmed. Three modes replace the single A–I sequence. Short is the default. Pass when the iOS line matches; do not sleep out the rest of the settle window. | A–I was about two hours: five repeats of every short cut, three 50-second cuts, two 120-second cuts, the full matrix on both a 3-second and a 50-second cut, three backgrounds at each of 2, 10, 30, 60, and 180 seconds, a 40-minute soak, and a rejoin-cap phase. The extra repeats did not add a bug class. Short walks each mechanism once, including one 45-second cut, and usually finishes in 5–10 minutes. Mid repeats the short cuts and runs the track matrix once (about 15–25 minutes, stop at 30). Long adds a 60-second background, one 90-second cut only when every 45-second cut kept the session, a longer toggle burst, and 15 minutes of the fixed cycle (about 35–50 minutes, stop at 60). | Keeping A–I as the only run. Putting a 120-second cut or the rejoin cap into the short mode. Chaining all three modes in one sitting. |
-| D15 | Confirmed. The Android player writes the last started join's call id to PlayerPrefs (`stream.video.example.adbtest.lastCallId`) and reads it when the hook is created. | A process death clears the in-memory id, so the recovery `join` logged `no-call-id` and the verdict table counts that as a failure. The run already says to relaunch and `join`. | Rejoining through the UI after every process death. The hook exists so that recovery does not need a tap. Clearing the stored id on leave, which would drop it if the process dies during a rejoin. |
+| D15 | Confirmed, revised 2026-12-16. The hook writes the id of the last started call to PlayerPrefs (`stream.video.devtools.adbtest.lastCallId`) on `CallStarted` and reads it on startup. | A process death clears the in-memory id, so the recovery `join` logged `no-call-id` and the verdict table counts that as a failure. The run already says to relaunch and `join`. The id is now stored when the call starts rather than when a join starts, because the hook no longer sees inside `VideoChatApp.JoinCallAsync`. A first join that fails before the call starts leaves no id. | Rejoining through the UI after every process death. Clearing the stored id on leave, which would drop it if the process dies during a rejoin. |
+| D16 | Confirmed. The hook lives in `Assets/DevTools/AdbTestHook` with its own assembly, `StreamVideo.DevTools.AdbTestHook`. Its define constraints are `STREAM_VIDEO_ADB_TEST_HOOK` and `UNITY_EDITOR \|\| DEVELOPMENT_BUILD`. It references `StreamVideo.Core` and the UI Toolkit sample assembly and is not auto-referenced. | Only `Packages/StreamVideo` ships, so nothing under `Assets/` reaches customers. Define constraints on an assembly definition are honored, unlike on native plugins. Requiring a development build means a release build cannot include the hook even with the define set. | Keeping the hook in `Samples~`, which ships 1,000 lines of test code to every customer who imports the sample. An `#if` in the sample, which still needs `VideoChatApp` edits. A private repository, which is unnecessary because the hook has no backend details. |
+| D17 | Confirmed. Commands arrive through a file, `adbtest-cmd`, in `Application.persistentDataPath`. The host replaces it with one line, `<id> <cmd> [0\|1]`. The hook reads it every 0.25 seconds on the main thread and applies a command when the content changes. The content present at startup is not applied. | No Java, no Android library, and no exported component. Any app could send commands to the exported receiver. Other apps cannot write to the app's external data directory on Android 11 and later. Whether `adb shell` can write there on the test phone is Q08. The id makes repeated commands distinct. Ignoring the startup content keeps a stale command from replaying after a cold start. | The broadcast receiver from D03 and D13. A localhost socket, which needs `adb forward` and more code. Deleting the file after reading, which depends on the app being allowed to delete a file `adb` created. |
+| D18 | Confirmed. The hook is a separate `MonoBehaviour` created by `RuntimeInitializeOnLoadMethod`. It finds `VideoChatApp` and uses only its public members (`Client`, `JoinCallAsync`, `LeaveCall`, `SwitchCamera`) and the client's `CallStarted` and `CallEnded` events. `join` while a call is up awaits `ActiveCall.LeaveAsync()` and then `JoinCallAsync`. A `join` while the previous `join` command is still running fails with `busy`. | The sample needs no edits. `LeaveAsync` returns a task, so a failed leave is reported directly. That replaces the 15-second `leave-timeout` wait and the `cancelled` handling, which existed only because `VideoChatApp.LeaveCall` is `async void`. | Hooks inside `VideoChatApp`. Polling `ActiveCall` after `LeaveCall`. |
 
 ## 5. Repository context and existing implementation
 
@@ -124,9 +128,10 @@ The reported failure is "tracks were not received by the other participant" afte
 
 | Repository / file / symbol | Current role and behavior | Planned change / reason |
 | --- | --- | --- |
-| `Packages/StreamVideo/Samples~/VideoChatUIToolkit/Scripts/VideoChatApp.cs` | MonoBehaviour. `JoinCallAsync(callId, create)`, `LeaveCall`, `SwitchCamera`. Owns the client. | Remember the last joined call id, including across process death on Android. Drain queued hook commands from `Update` on the main thread. Subscribe the probe. |
+| `Packages/StreamVideo/Samples~/VideoChatUIToolkit/Scripts/VideoChatApp.cs` | MonoBehaviour. `Client`, `JoinCallAsync(callId, create)`, `LeaveCall`, `SwitchCamera`, all public. Owns the client. | No edit. The hook finds it and calls the public members. |
 | `CallScreen` / `LobbyScreen` | Buttons call `AudioDeviceManager.SetEnabled` and `VideoDeviceManager.SetEnabled`. | Hook calls the same methods. Buttons stay. |
-| `StreamVideo.ExampleProject.UIToolkit.asmdef` | References `StreamVideo.Core` and `StreamVideo.Libs`. No define constraints. | Do not add a define constraint. The `#if` is inside the new file so an unset define still compiles the sample. |
+| `StreamVideo.ExampleProject.UIToolkit.asmdef` | References `StreamVideo.Core` and `StreamVideo.Libs`. No define constraints. | No edit. The hook's assembly references it by name. |
+| `Assets/DevTools/AdbTestHook/` | New. `AdbTestHook.cs` and `StreamVideo.DevTools.AdbTestHook.asmdef`. | The whole hook. Not part of the package. |
 | `RtcSession` participant and subscriber logs | Info join/leave always. Subscriber stream warning only under `STREAM_DEBUG_ENABLED`. | No edit. Keep building the iOS player with `STREAM_DEBUG_ENABLED` so those lines remain available as secondary evidence. |
 | `RtcSession.OnNetworkAvailabilityChanged` | Fast vs rejoin from offline duration vs the SFU deadline. | No edit. |
 | `MaxRejoinAttemptsPerWindow` / `RejoinAttemptWindow` | 10 rejoins per 120 seconds, then the call is left. | No edit. The sequence accounts for it. |
@@ -135,10 +140,10 @@ The reported failure is "tracks were not received by the other participant" afte
 
 **Key interfaces, dependencies, and data flow:**
 
-1. On Android the hook reads the stored call id at startup. The user joins a call manually once, and that join replaces the stored id.
-2. On Android, under the define, `Update` registers `io.getstream.video.unity.adbtest.AdbTestReceiver` on the current activity with action `io.getstream.video.unity.ADB_TEST`. The proxy implements that class's `Listener` and only forwards the intent. API 33+ uses `RECEIVER_EXPORTED`. Older Android uses the legacy `registerReceiver(receiver, filter)`.
-3. `onReceive` checks the token, parses extras, and enqueues a command. It does not call Unity APIs. `VideoChatApp.Update` dequeues on the main thread.
-4. Commands call `SetEnabled`, `LeaveCall`, `JoinCallAsync(lastId, create: false)`, or `SwitchCamera`.
+1. After the first scene loads, the hook creates its own `GameObject`, reads the stored call id and the current command file, and looks for `VideoChatApp` once a second. When it finds the app with a client, it subscribes to `CallStarted` and `CallEnded` and logs `hook-ready` with the command file path.
+2. The user joins a call manually once. `CallStarted` replaces the stored id.
+3. `Update` reads the command file every 0.25 seconds on the main thread. New, complete content is parsed and applied.
+4. Commands call `SetEnabled`, `LeaveCall`, `ActiveCall.LeaveAsync` followed by `JoinCallAsync(lastId, create: false)`, or `SwitchCamera`.
 5. The probe, on both players, writes `ADBTEST` lines through `Debug.Log` so they appear in `adb logcat` (`Unity`) and in the iOS device syslog.
 
 **Evidence and source snapshot:** Commit `d1e9a0ae`. Package version `0.11.0`. Unity floor from `package.json` and `README.md`. Recovery constants from `RtcSession`. Pause behavior from `StreamVideoClient.OnApplicationPause` and the changelog entry for `STREAM_VIDEO_BACKGROUND_AUDIO`.
@@ -147,41 +152,42 @@ The reported failure is "tracks were not received by the other participant" afte
 
 **Design:**
 
-New file `Packages/StreamVideo/Samples~/VideoChatUIToolkit/Scripts/AdbTestHook.cs`, wrapped so the whole type exists only when `STREAM_VIDEO_ADB_TEST_HOOK` is set. A second small type, or the same file, holds the probe and is also under that define. `VideoChatApp` calls into it from `Update`, `OnApplicationPause`, join, and leave through `#if STREAM_VIDEO_ADB_TEST_HOOK` so the define-off sample does not reference the type.
+`Assets/DevTools/AdbTestHook/AdbTestHook.cs`, an internal `MonoBehaviour` in namespace `StreamVideo.DevTools`, in assembly `StreamVideo.DevTools.AdbTestHook` (D16). The file has no `#if`; the assembly's define constraints decide whether it compiles. It creates itself with `RuntimeInitializeOnLoadMethod(AfterSceneLoad)` and finds `VideoChatApp` (D18).
 
-Broadcast:
+Command file (D17):
 
-- Action: `io.getstream.video.unity.ADB_TEST`
-- Extra `token` must equal `stream-adb-test`
-- Extra `cmd`: `status`, `audio`, `video`, `leave`, `join`, `flip-camera`
-- Extra `enabled` (`--ez`) required for `audio` and `video`
+- Path: `Path.Combine(Application.persistentDataPath, "adbtest-cmd")`, logged in `hook-ready`. On Android this is usually `/storage/emulated/0/Android/data/<package>/files/adbtest-cmd`. Use the logged path.
+- Content: one line ending in a newline, `<id> <cmd> [0|1]`. `<id>` is any token without spaces and must differ from the previous write. `<cmd>` is `status`, `audio`, `video`, `leave`, `join`, or `flip-camera`. `0|1` is required for `audio` and `video`.
+- Content without a final newline is treated as a partial write and read again on the next poll. Complete content that does not parse logs `command-failed cmd=file error=bad-format` once.
+- The host writes a temporary file and renames it over `adbtest-cmd`, so the hook never sees a half-written line.
 
 Log lines, one physical line, prefix `ADBTEST` so `grep` is enough:
 
-- `ADBTEST event name=hook-ready` once the Android receiver is registered.
-- `ADBTEST event name=probe-ready` once on both players when the probe starts.
+- `ADBTEST event name=hook-ready commandFile=<path>` once, when the hook has found `VideoChatApp` and its client. Commands work from then on.
 - `ADBTEST event name=command cmd=<cmd> enabled=<0|1|na>` when a command is accepted.
-- `ADBTEST event name=command-failed cmd=<cmd> error=<message>` when it throws.
+- `ADBTEST event name=command-failed cmd=<cmd> error=<message>` when it fails.
 - `ADBTEST event name=pause value=<0|1>` from `OnApplicationPause`.
 - `ADBTEST event name=participant-joined user=<id> session=<id>` and `participant-left`, `track-added`, `track-enabled` for remote participants. `track-enabled` includes `kind=audio|video` and `enabled=0|1`.
-- Heartbeat every 2 seconds while a call is active:
-  - Android: `ADBTEST local call=<id> state=<CallingState> session=<id> audioWanted=<0|1> videoWanted=<0|1> audio=<0|1> video=<0|1> paused=<0|1>`
-  - iOS, one line per remote participant: `ADBTEST remote user=<id> session=<id> audio=<0|1> video=<0|1> audioTrack=<0|1> videoTrack=<0|1> audioEnabled=<0|1> videoEnabled=<0|1> videoPausedByServer=<0|1>`
+- Heartbeat every 2 seconds while a call is active, on every player:
+  - `ADBTEST local call=<id> state=<CallingState> session=<id> audioWanted=<0|1> videoWanted=<0|1> audio=<0|1> video=<0|1> paused=<0|1>`
+  - One line per remote participant: `ADBTEST remote user=<id> session=<id> audio=<0|1> video=<0|1> audioTrack=<0|1> videoTrack=<0|1> audioEnabled=<0|1> videoEnabled=<0|1> videoPausedByServer=<0|1>`
+- `status` logs the command line, then one `local` line and the `remote` lines.
+
+The run judges Android from its `local` lines and iOS from its `remote` lines for the Android user. The other two kinds are extra evidence and are not part of a verdict.
 
 `audio` / `video` on the local line are the local participant `IsAudioEnabled` / `IsVideoEnabled`. `audioWanted` / `videoWanted` are the device-manager flags the hook and the buttons set. On the remote line, `audio` / `video` are `IsAudioEnabled` / `IsVideoEnabled`, `audioTrack` / `videoTrack` are whether the track object exists, and `audioEnabled` / `videoEnabled` are `IStreamTrack.IsEnabled`.
 
 `state` is the calling-state name from the SDK's existing info line `Call state changed from: `{previous}` to: `{current}``. See D11. It is `Unknown` until that line has been seen.
 
-Root the Java receiver and the listener proxy on the MonoBehaviour so they are not collected. Unregister the receiver on destroy. Ignore a broadcast with the wrong token and log `ADBTEST event name=rejected` once per occurrence.
+`CallStarted` stores the call id in memory and in PlayerPrefs (`stream.video.devtools.adbtest.lastCallId`), and startup reads it back, so a cold start can `join` the same call (D15). `leave` calls `VideoChatApp.LeaveCall`, which also cancels a join that has no active call yet. A `join` command with no stored id logs `command-failed ... error=no-call-id` and does not create a new call. A `join` while a call is up awaits `ActiveCall.LeaveAsync()`, then calls `JoinCallAsync(lastId, create: false)`. A leave that throws logs `command-failed cmd=join` with the exception message and does not join. A UI join still in flight is cancelled by `JoinCallAsync` itself. A `join` while the previous `join` command is still running logs `command-failed cmd=join error=busy`.
 
-Join stores the call id before `JoinCallAsync`. On the Android player that id is also written to PlayerPrefs (`stream.video.example.adbtest.lastCallId`) and read when the hook is created, so a cold start can `join` the same call. Leave while still joining cancels the join, which `LeaveCall` already does. A `join` command with no stored id logs `command-failed` and does not create a new random call. A `join` that has to leave first waits until that call is gone, then joins. If the call is still up after 15 seconds of foreground time, it logs `command-failed` with `leave-timeout` and does not join. Time spent paused does not count. A later `LeaveCall` the hook did not just start, including the UI button, cancels that wait so the leave does not rejoin.
-
-**Compatibility / migration:** No public API, no serialized field, no package version bump, no changelog. Upgrading the SDK does nothing until someone imports the sample and sets the define on a player.
+**Compatibility / migration:** No public API, no serialized field, no package version bump, no changelog, no change under `Packages/StreamVideo`.
 
 **Failure modes and caveats:**
 
-- `command-failed` with `leave-timeout` means the hook stopped waiting for the call to end after 15 seconds of foreground time. It is not an SDK leave error. Send `join` again once the local line shows the call is gone. `cancelled` means a later leave, including the UI button, dropped a join that was waiting to rejoin.
-- A broadcast sent while the process is dead is dropped. After every foreground, the runner waits for an `ADBTEST local` line. If none arrives, the process was killed. Record that, cold-start, wait until `hook-ready` is in the log, then `join` the stored id. If the sample logs an exception from that join because the player has not finished connecting, send `join` once more. Do not count it as a track-recovery failure.
+- `JoinCallAsync` in the sample catches join errors itself and shows the lobby with an error. Those failures do not reach the hook. They appear as the sample's logged exception and as a `local` line with no call. Treat a missing call after the settle deadline as a failed step.
+- A command written while the process is dead is not applied: the hook ignores the content it finds at startup. After every foreground, the runner waits for an `ADBTEST local` line. If none arrives, the process was killed. Record that, cold-start, wait until `hook-ready` is in the log, then `join` the stored id. If the sample logs an exception from that join because the player has not finished connecting, send `join` once more. Do not count it as a track-recovery failure.
+- While Android is paused, `Update` does not run, so a command written during a background hold may be applied only after resume. M5c relies on this, as it did with the broadcast queue.
 - Airplane mode for a fraction of a second may return before the radio actually drops. The iteration counts only if Android logs `Going Offline` or the call state becomes `Offline` or `Reconnecting`. Otherwise mark it `inconclusive`, not pass.
 - `cmd connectivity airplane-mode` varies by OEM. Preflight tries it once. If the radios stay up, the runner switches to `svc wifi` and `svc data` for the rest of the run and writes that choice into the host log.
 - iOS auto-lock can pause the observer. The phone must stay unlocked with auto-lock disabled for the run.
@@ -194,16 +200,16 @@ Join stores the call id before `JoinCallAsync`. On the Android player that id is
 
 This section is mandatory for changes to Stream's Unity Video SDK, Unity Chat SDK, or its custom WebRTC fork. **The SDK is a plugin installed into customers' existing Unity projects.** The implementation must minimize conflicts with customer assemblies, third-party plugins, project settings, and build tooling. Working in the SDK sample/editor alone is insufficient.
 
-- **Namespace and symbol hygiene:** New types stay in `StreamVideo.ExampleProject.UIToolkit`. The define name is `STREAM_VIDEO_ADB_TEST_HOOK`. No public type on `StreamVideo.Core`. No editor menu. No global namespace.
-- **Assembly isolation:** Edit only the existing sample asmdef's scripts. Do not add an asmdef reference, a define constraint, or a runtime dependency on editor code. The runtime package does not reference the sample.
-- **Managed dependency coexistence:** No new package and no new precompiled DLL. Not applicable beyond that.
-- **Native dependency coexistence and Unity-version parity:** No native or WebRTC change. The receiver is a sample Android library, and `AndroidJavaProxy` implements its listener interface only. Not applicable to fork ABI. Do not take this as permission to touch `Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc`.
-- **Distribution and installation:** The hook lives under `Samples~`, so a UPM install does not compile it until the user imports the Video Chat UI Toolkit sample. The Java class is `AdbTestHook.androidlib` inside that sample, not `StreamCallMicrophone.androidlib` or any other shipped SDK library. The plugin importer enables it for Android only, and only when `STREAM_VIDEO_ADB_TEST_HOOK` is set. Do not change customer scripting defines from an editor script.
-- **Supported Unity Editor versions:** `AndroidJavaProxy`, `Debug.Log`, and runtime `registerReceiver` exist on Unity 2021.3. `RECEIVER_EXPORTED` is an Android API 33 constant; call it only when `SDK_INT >= 33`. No new C# language feature beyond what the sample already uses. No `package.json` floor change.
-- **Supported-platform accuracy:** The receiver is Android player only. The probe string runs on Android and iOS players. The Editor, Standalone, and other players compile the sample with the define off, and with the define on they get the probe only where the `#if` allows. No WebGL, Linux, or iOS simulator claim.
-- **Unity lifecycle, stability, and footprint:** Receiver registration and `SetEnabled` run on the Unity main thread. The Java receiver and the listener proxy are rooted, and the receiver is unregistered on destroy. Command work is a no-op when no call exists, apart from the failure log. Heartbeats stop when there is no active call.
-- **Backwards compatibility:** Define off means the sample source matches today's behavior. No serialized UI change.
-- **Customer-project smoke test:** A consumer project that does not set the define is unaffected. The device builds for this test are the SDK sample, which is the intended host. A clean empty project import is not required for a sample-only `#if` that is off by default. Do not claim a fresh-project device run was done unless it was.
+- **Namespace and symbol hygiene:** The hook is internal, in `StreamVideo.DevTools`. The define name is `STREAM_VIDEO_ADB_TEST_HOOK`. No public type on `StreamVideo.Core`. No editor menu. No global namespace.
+- **Assembly isolation:** A separate assembly, `StreamVideo.DevTools.AdbTestHook`, under `Assets/`, not auto-referenced, with define constraints (D16). No edit to the sample assembly. The runtime package and the sample do not reference it.
+- **Managed dependency coexistence:** No new package and no new precompiled DLL.
+- **Native dependency coexistence and Unity-version parity:** No native, Java, or WebRTC change. No Android library. Do not take this as permission to touch `Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc`.
+- **Distribution and installation:** Nothing under `Assets/` is in the UPM package, and no CI step exports `Assets/`. Customers never receive the hook. Do not change customer scripting defines from an editor script.
+- **Supported Unity Editor versions:** `File`, `PlayerPrefs`, `RuntimeInitializeOnLoadMethod`, and `FindObjectOfType` exist on Unity 2021.3. Unity 2023.1 and later use `FindFirstObjectByType`, behind `UNITY_2023_1_OR_NEWER`. C# 9. No `package.json` floor change.
+- **Supported-platform accuracy:** The hook compiles wherever its define constraints pass. Only Android has a host channel (`adb`) that can write the command file. On iOS the hook is the probe only. No WebGL, Linux, or iOS simulator claim.
+- **Unity lifecycle, stability, and footprint:** File reads, `SetEnabled`, join, and leave run on the Unity main thread. The command file is read at most four times a second and is capped at 128 characters. The log callback only stores the call-state string. Heartbeats stop when there is no active call.
+- **Backwards compatibility:** The shipped sample is unchanged.
+- **Customer-project smoke test:** Not applicable. No file under `Packages/StreamVideo` changed.
 
 ### Mandatory Unity Editor version-range compatibility matrix
 
@@ -217,64 +223,64 @@ This section is mandatory for changes to Stream's Unity Video SDK, Unity Chat SD
 | Video SDK | Unity 2021.3. `package.json` `unity` field and `README.md` "The minimum editor is Unity 2021.3." | README CI: 2021.3.36f1, 2021.3.45f2, 2022.3.62f2, 2023.2.20f1, 6000.0.63f1, 6000.1.17f1, 6000.2.12f1 | README: Unity 6000.6 opens the project. CI's newest named editor is 6000.2.12f1. | No new dependency. Android Java calls only. | Confirmed from repo files. Website not re-fetched. |
 | Native Unity WebRTC fork | Not modified. Must stay on the Video range. | Unchanged | Unchanged | No binary change | Not applicable for this change |
 
-**Oldest-version API and dependency audit:** No Unity 2022+ API. `AndroidJavaObject` / `AndroidJavaProxy` are available on 2021.3. The only version branch is Android OS API 33 versus older, at runtime, owned by T02. No IL2CPP issue beyond normal `AndroidJavaProxy`, which this package already uses.
+**Oldest-version API and dependency audit:** No Unity 2022+ API without a version branch. The only branch is `FindFirstObjectByType` on 2023.1 and later. No reflection, so nothing for IL2CPP stripping to remove.
 
 **Required verification approach:** The hook has no Editor-version-sensitive API. Compile the sample on the editor that produces the device builds (the user's installed editor, record the exact version). Do not require a six-editor matrix for this sample file. Do not raise the package floor. Oldest-editor compile of the sample is **Planned** only if that editor is the one used for the device build; otherwise mark it Unavailable and do not claim it passed.
 
 **Version-range release gate:** No `package.json` change. Sample still compiles with the define unset. No native rebuild. A failure to compile the sample on the editor used for the Android and iOS players blocks the device run.
 
-**Applicability and decisions for this change:** D01 and D02 keep the change out of the runtime package. T02 owns the API 33 receiver flag. T01 owns the define-off compile.
+**Applicability and decisions for this change:** D16 keeps the change out of the package. T01 owns the compile checks.
 
 ## 8. Ordered implementation tasks
 
-- [ ] **T01 — Add the `ADBTEST` probe to the UI Toolkit sample**
-  - **Why / background:** iOS info logs show join and leave, not whether audio and video tracks exist. The stress run needs one stable line. D05.
-  - **Work:** Under `#if STREAM_VIDEO_ADB_TEST_HOOK`, log `probe-ready`, remote join/leave/track events, pause events, and a 2-second heartbeat in the format in section 6. Subscribe when a call is bound and unsubscribe on leave and destroy. Heartbeat uses `Time.unscaledTime` so a paused Android player does not need `Update` to keep the iOS side useful. On Android the local heartbeat also runs from `Update` while the player is in the foreground. While Android is paused, `Update` does not run; the pause event plus the iOS remote heartbeat are the record for that interval. Do not start a background thread to log.
-  - **Touchpoints:** `Packages/StreamVideo/Samples~/VideoChatUIToolkit/Scripts/AdbTestHook.cs`, `VideoChatApp.cs`. Locate `OnCallStarted` / call bind before editing.
+- [ ] **T01 — Add the `ADBTEST` probe as a development-only `MonoBehaviour`**
+  - **Why / background:** iOS info logs show join and leave, not whether audio and video tracks exist. The stress run needs one stable line. D05, D16, D18.
+  - **Work:** In `Assets/DevTools/AdbTestHook`, with its own assembly and define constraints, create the hook after the first scene loads, find `VideoChatApp`, log `hook-ready`, remote join/leave/track events, pause events, and a 2-second heartbeat in the format in section 6. Subscribe on `CallStarted` and unsubscribe on `CallEnded` and destroy. While Android is paused, `Update` does not run; the pause event plus the iOS remote heartbeat are the record for that interval. Do not start a background thread to log.
+  - **Touchpoints:** `Assets/DevTools/AdbTestHook/AdbTestHook.cs`, `StreamVideo.DevTools.AdbTestHook.asmdef`.
   - **Dependencies:** None.
-  - **Caveats:** Do not log tokens, API keys, or credentials. Do not add SDK logs. Keep `SuspendAudioOnBackground` unchanged.
-  - **Done when:** Define off, the sample compiles and the new file's type is not in the assembly. Define on, both players log `probe-ready`, and a joined remote participant produces `ADBTEST remote` lines.
-  - **Verify:** Compile the sample both ways. Device check waits for the user's builds (section 9 preflight).
+  - **Caveats:** Do not log API keys or credentials. Do not add SDK logs. Do not edit the sample. Keep `SuspendAudioOnBackground` unchanged.
+  - **Done when:** The SDK and sample compile with the hook on Unity 2021.3 and Unity 6 references, for an Android development player, an iOS development player, and the Editor. Without the define, the assembly is not built. On device, both players log `hook-ready`, and a joined remote participant produces `ADBTEST remote` lines.
+  - **Verify:** Compile checks done 2026-12-16 (progress notes). The asmdef define constraints are evaluated only by Unity; confirm in the Editor that the assembly appears with the define and disappears without it. Device check waits for the user's builds (section 9 preflight).
 
-- [ ] **T02 — Register the Android broadcast receiver**
-  - **Why / background:** Track and membership commands have to reach the running player without screen taps and without a shipped manifest component. D02, D03, D09.
-  - **Work:** On the Android player, register `AdbTestReceiver` for action `io.getstream.video.unity.ADB_TEST` with `RECEIVER_EXPORTED` when `SDK_INT >= 33`, otherwise the two-argument `registerReceiver`. The proxy implements `AdbTestReceiver.Listener` and is not itself the receiver. Hold both on `VideoChatApp`. Unregister on destroy. Reject a missing or wrong `token`. Parse `cmd` and `enabled` on the binder thread into a plain struct queue. Do not touch `UnityEngine` APIs in `onReceive`. Log `hook-ready` after registration.
-  - **Touchpoints:** Same new file and `VideoChatApp`.
+- [ ] **T02 — Read commands from the command file**
+  - **Why / background:** Track and membership commands have to reach the running player without screen taps and without a shipped component. D17.
+  - **Work:** Read `adbtest-cmd` in `persistentDataPath` every 0.25 seconds on the main thread. Ignore the content present at startup. Apply new content only when it ends in a newline. Parse `<id> <cmd> [0|1]`. Log `bad-format` once for complete content that does not parse. Log a read error once until a read succeeds again.
+  - **Touchpoints:** Same file.
   - **Dependencies:** T01.
-  - **Caveats:** Unity 2021.3 is the floor; do not use a newer C# or Unity API. Do not add an `AndroidManifest` receiver. Do not put this in the microphone androidlib.
-  - **Done when:** `adb shell am broadcast -a io.getstream.video.unity.ADB_TEST --es token stream-adb-test --es cmd status` prints a fresh `ADBTEST local` or `ADBTEST event name=command cmd=status` while the app process is running. A wrong token logs `rejected` and does not change tracks.
-  - **Verify:** Device preflight after the user installs the build. No EditMode test of the Java proxy.
+  - **Caveats:** Unity 2021.3 is the floor; do not use a newer C# or Unity API without a version branch. No Java, no Android library, no manifest change.
+  - **Done when:** Writing `<id> status` over `adb shell` (section 9 command form) prints `ADBTEST event name=command cmd=status` and a fresh `ADBTEST local` while the app process is running. Writing the same content again does nothing.
+  - **Verify:** Device preflight P2 after the user installs the build. That also answers Q08.
 
 - [ ] **T03 — Apply audio, video, leave, join, and flip-camera on the main thread**
   - **Why / background:** These are the actions the stress sequence cannot do from `adb` alone. They must call the same sample methods as the buttons.
-  - **Work:** Drain the queue at the start of `VideoChatApp.Update`. `audio` and `video` call `SetEnabled` with the `enabled` extra. Missing `enabled` logs `command-failed`. `leave` calls `LeaveCall`. `join` calls `JoinCallAsync` with the stored call id and `create: false`. `flip-camera` calls `SwitchCamera`. `status` only requests an immediate local heartbeat. Log `command` before the call and `command-failed` on exception. Store the call id when a join starts. On Android that store survives process death.
-  - **Touchpoints:** `VideoChatApp.JoinCallAsync`, `LeaveCall`, `SwitchCamera`, device managers.
+  - **Work:** `audio` and `video` call `SetEnabled` with the `0|1` argument. A missing argument logs `missing-enabled`. `leave` calls `VideoChatApp.LeaveCall`. `join` awaits `ActiveCall.LeaveAsync()` when a call is up, then `JoinCallAsync` with the stored call id and `create: false`. `flip-camera` calls `SwitchCamera`. `status` logs the local and remote lines at once. Log `command` before the call and `command-failed` on exception. Store the call id on `CallStarted`, in PlayerPrefs as well, so it survives process death.
+  - **Touchpoints:** `VideoChatApp.JoinCallAsync`, `LeaveCall`, `SwitchCamera`, `Client.ActiveCall`, device managers. All public. No edit to them.
   - **Dependencies:** T02.
-  - **Caveats:** Join and leave are already async and re-entrant in the sample. Do not add a second join path. A `join` during an active call should leave first only if `ActiveCall` is non-null, then join the stored id, so the command means "be in this call" after a failed recovery. If a join is already in progress, cancel it the way `LeaveCall` does, then join again. `LeaveCall` does not report an async failure. Wait until the call is gone. If it is still up after 15 seconds of foreground time, log `leave-timeout` and clear the wait. A later UI leave clears the wait too. Log each step.
+  - **Caveats:** Do not add a second join path. A `join` while the previous `join` command is running logs `busy`. A UI join in flight is cancelled by `JoinCallAsync` itself.
   - **Done when:** From a joined call, the four mutating commands change the matching `ADBTEST local` fields, and iOS `ADBTEST remote` follows audio and video within the settle window in section 9. Leave produces `participant-left` on iOS. Join produces `participant-joined` and, when the wanted flags are 1, both tracks. A `join` sent while that call is still up leaves first and then joins the stored id (P8b).
   - **Verify:** Section 9 preflight, steps P6–P9, including P8b.
 
 - [x] **T04 — Keep the hook out of the customer surface**
-  - **Why / background:** D01 and the user requirement that this not pollute the SDK.
-  - **Work:** Confirm there is no changelog edit, no `Tools/Stream` menu, no runtime public type, and no manifest receiver. Set the define only on the player used for these builds (Android and iOS Player Settings scripting defines), not by an editor script that writes every customer's project.
-  - **Touchpoints:** `Packages/StreamVideo/CHANGELOG.md`, `Packages/StreamVideo/Editor`.
+  - **Why / background:** D01, D16, and the user requirement that this not pollute the SDK.
+  - **Work:** Confirm that nothing under `Packages/StreamVideo` changed: no sample edit, no Android library, no changelog, no menu, no runtime type. Set the define only in the Player Settings of the builds used for this test, not from an editor script.
+  - **Touchpoints:** `Packages/StreamVideo`.
   - **Dependencies:** T01, T02, T03.
   - **Caveats:** `STREAM_VIDEO_BACKGROUND_AUDIO` stays a separate manual define for the Android test build. Do not toggle it from this work.
-  - **Done when:** Diff against the runtime package and Editor folder is empty. Sample diff is the hook scripts, `AdbTestHook.androidlib`, and the `VideoChatApp` calls. The androidlib manifest has no `<receiver>`.
-  - **Verify:** `git diff` limited to `Packages/StreamVideo/Runtime` and `Packages/StreamVideo/Editor` is empty.
+  - **Done when:** `git diff origin/main...HEAD -- Packages/StreamVideo Assets/Samples` is empty.
+  - **Verify:** That diff, 2026-12-16: empty.
 
 ## 9. Verification plan and acceptance matrix
 
-**Automated tests:** None. The behavior is a device broadcast and a real call. Do not add an EditMode test that mocks `AndroidJavaProxy`.
+**Automated tests:** None. The behavior is a command file on a device and a real call.
 
-**Manual integration / package-install checks:** The user produces two player builds of the UI Toolkit sample. The agent does not start a mode until preflight P1–P3 pass.
+**Manual integration / package-install checks:** The user produces two player builds of the UI Toolkit sample from this repository, with **Development Build** ticked. Without it the hook's assembly is not compiled. The agent does not start a mode until preflight P1–P3 pass.
 
 Build defines:
 
 | Player | Scripting defines |
 | --- | --- |
-| Android | `STREAM_VIDEO_ADB_TEST_HOOK`, `STREAM_DEBUG_ENABLED`, `STREAM_VIDEO_BACKGROUND_AUDIO` |
-| iOS | `STREAM_VIDEO_ADB_TEST_HOOK`, `STREAM_DEBUG_ENABLED` |
+| Android, development build | `STREAM_VIDEO_ADB_TEST_HOOK`, `STREAM_DEBUG_ENABLED`, `STREAM_VIDEO_BACKGROUND_AUDIO` |
+| iOS, development build | `STREAM_VIDEO_ADB_TEST_HOOK`, `STREAM_DEBUG_ENABLED` |
 
 `SuspendAudioOnBackground` stays false. Both clients join one call. iOS stays unlocked and in the foreground. Android USB debugging stays authorized.
 
@@ -285,25 +291,29 @@ Choose `short`, `mid`, or `long` before P1. Write `mode=` in the host log. Run t
 | Step | Action | Pass |
 | --- | --- | --- |
 | P1 | Stream iOS syslog and Android `adb logcat -v time` (`Unity` tag) to files at the same time. | Both streams move while the apps are in the foreground. |
-| P2 | Confirm `probe-ready` on both and `hook-ready` on Android. | All three lines present. If any is missing, the define or the build is wrong. Stop. |
+| P2 | Confirm `hook-ready` on both. Set `D` to the directory of the Android `commandFile` path. Send `status`. | `hook-ready` on both, then `command cmd=status` and an `ADBTEST local` line on Android. If `hook-ready` is missing, the define or the development build is wrong. If `status` does not appear, `adb shell` cannot write the file on this phone (Q08). Stop either way. |
 | P3 | User joins both clients to the same call with mic and camera on. | iOS `ADBTEST remote` shows the Android user id with `audio=1`, `video=1`, `audioTrack=1`, `videoTrack=1`. |
 | P4 | `adb shell cmd connectivity airplane-mode enable`, wait until Android shows offline or reconnecting, then `disable`. Wait at most 15 seconds for the drop. If the command fails or the radio never drops, switch the whole run to `svc wifi` and `svc data`. | Radios drop and return, USB `adb` still accepts `status`, and iOS returns to `audio=1 video=1` with the same session id or with a new session id after left/joined. Record which, and record `radio=airplane` or `radio=svc`. |
 | P5 | `input keyevent KEYCODE_HOME` for 5 seconds, then launcher `am start`. | `pause value=1` then `pause value=0`. During pause, iOS `audio=1` and `video=0`. After resume, both return to 1 on the same or a new session. |
-| P6 | Broadcast `audio` enabled false, then true. | iOS `audio` follows both values. `video` stays 1. |
-| P7 | Broadcast `video` enabled false, then true. | iOS `video` and `videoTrack` follow. After re-enable, `videoTrack=1` and `videoEnabled=1`. |
-| P8 | Broadcast `leave`, then `join`. | iOS sees left, then joined, then both tracks because wanted flags stay 1. |
-| P8b | Broadcast `join` while the call is still up. | The hook leaves, then joins the stored id. iOS sees left, then joined, then both tracks 1. No `command-failed`. |
-| P9 | Broadcast `flip-camera`. | Command does not fail. Tracks still 1 after 10 seconds. |
+| P6 | Send `audio 0`, then `audio 1`. | iOS `audio` follows both values. `video` stays 1. |
+| P7 | Send `video 0`, then `video 1`. | iOS `video` and `videoTrack` follow. After re-enable, `videoTrack=1` and `videoEnabled=1`. |
+| P8 | Send `leave`, then `join`. | iOS sees left, then joined, then both tracks because wanted flags stay 1. |
+| P8b | Send `join` while the call is still up. | The hook leaves, then joins the stored id. iOS sees left, then joined, then both tracks 1. No `command-failed`. |
+| P9 | Send `flip-camera`. | Command does not fail. Tracks still 1 after 10 seconds. |
 
-Broadcast form:
+Command form. `D` is the directory from the `hook-ready` line. Each call writes a new id, so the same command can be sent twice. The rename makes the write atomic.
 
-```text
-adb shell am broadcast -a io.getstream.video.unity.ADB_TEST --es token stream-adb-test --es cmd status
-adb shell am broadcast -a io.getstream.video.unity.ADB_TEST --es token stream-adb-test --es cmd audio --ez enabled false
-adb shell am broadcast -a io.getstream.video.unity.ADB_TEST --es token stream-adb-test --es cmd video --ez enabled true
-adb shell am broadcast -a io.getstream.video.unity.ADB_TEST --es token stream-adb-test --es cmd leave
-adb shell am broadcast -a io.getstream.video.unity.ADB_TEST --es token stream-adb-test --es cmd join
-adb shell am broadcast -a io.getstream.video.unity.ADB_TEST --es token stream-adb-test --es cmd flip-camera
+```sh
+D=/storage/emulated/0/Android/data/<package>/files
+N=0
+adbtest() { N=$((N+1)); adb shell "echo '$(date +%s)-$N $*' > $D/adbtest-cmd.tmp && mv $D/adbtest-cmd.tmp $D/adbtest-cmd"; }
+
+adbtest status
+adbtest audio 0
+adbtest video 1
+adbtest leave
+adbtest join
+adbtest flip-camera
 ```
 
 Foreground:
@@ -509,7 +519,7 @@ A passing long run is the thorough device check. It is still one session, not th
 | --- | --- | --- | --- | --- |
 | Android player, define on, USB | Video 0.11.0 sample | Hook commands and local heartbeat | Preflight P2–P9 | Not run |
 | iOS player, define on, USB, foreground | Video 0.11.0 sample | Remote heartbeat matches Android | Preflight P3 and the selected mode | Not run |
-| Sample imported, define off | Same | No receiver, current UI | T01 compile | Not run |
+| Build without the define, or a release build | Same | Hook assembly not compiled, current UI | Unity Editor: the assembly is absent from the compiled assemblies | Not run |
 | Customer project that does not import the sample | Same | No change | Diff does not touch Runtime or Editor (T04) | Not run |
 | iOS airplane, iOS background, pixel taps | Not in this plan | Not used | Excluded | Excluded |
 
@@ -523,13 +533,14 @@ A passing long run is the thorough device check. It is still one session, not th
 | --- | --- | --- |
 | Radio-off command never drops the socket | A short cut is marked pass when the call never left | Inconclusive unless Android went offline within 15 seconds. Shared run rules. |
 | 10 rejoins inside 120 seconds | SDK leaves the call on purpose, and the log looks like a lost track | 30 seconds of healthy `Joined` after every cut of 20 seconds or longer. No mode tries to trip the cap. If Android leaves because of the cap anyway, record `rejoin-cap`, send `join`, and continue only when both tracks return. |
-| Process killed in background | Broadcasts vanish and the call is gone | `ADBTEST local` absence after foreground. Relaunch, wait for `hook-ready`, then `join` the stored id. Count `process-died`, not a track bug. |
+| Process killed in background | Commands written meanwhile are ignored at startup, and the call is gone | `ADBTEST local` absence after foreground. Relaunch, wait for `hook-ready`, then `join` the stored id. Count `process-died`, not a track bug. |
 | OEM airplane command differs | Every radio step is inconclusive | Preflight P4 chooses `svc` for the rest of the run. |
 | iOS locks | Observer pauses and the log goes quiet | Auto-lock off before P1. If the remote heartbeat stops while Android is healthy, stop and fix the phone. Do not count those minutes. |
 | Mute during rejoin restores the wrong track state | The bug class the user described | Short S2 and S3. Mid M2 and M3. Long mix step 11. |
 | Video looks failed during background | Video suspend on pause is current behavior | Expect `video=0` only while `pause=1`. |
 | Server pauses video | `videoPausedByServer=1` after the network is back | Fail that iteration, keep the line in the log. |
-| Dynamic receiver collected or registered twice | Commands stop, or duplicates apply | Root the Java receiver and the listener proxy. Register once. Unregister on destroy. T02. |
+| Same command sent twice, or a half-written file | The second command is ignored, or a partial line is parsed | Every write has a new id. The host writes a temporary file and renames it, and the hook applies only content that ends in a newline. T02. |
+| `adb shell` cannot write the app's data directory | No command reaches the app | P2 sends `status` before anything else and stops the run if it does not appear. Q08. |
 | `join` with a forgotten call id | Creates the wrong call or none | Store the id when a join starts, including across process death. Refuse `join` when nothing has been stored. T03. |
 
 ## 11. Open questions, assumptions, and blockers
@@ -543,6 +554,8 @@ A passing long run is the thorough device check. It is still one session, not th
 | Q05 | Non-blocking | Exact Unity patch for the device build is not recorded yet. | Write it into the host log at preflight. Do not bump `package.json`. |
 | Q06 | Resolved | The hook is on `feature/UNI-325-android-adb-test-hook`, not on UNI-263. | Do not move this spec onto the throwaway device-test branch as its own PR. |
 | Q07 | Assumed | One pass of each mechanism finds the lost-track failure. Repeating for two hours does not add a class of failure that short and mid miss, apart from a rare timing fault, which is what the long mix is for. | If a bug appears only after many minutes, that shows up in the long mix. Do not put that wait back into short. |
+
+| Q08 | Unverified | `adb shell` can create and rename files in `/storage/emulated/0/Android/data/<package>/files` on the test phone, and the app can read them. This is expected for the shell user, including on Android 11 and later, but it has not been tried on this phone. | P2. If it fails, try `adb push` of the file to the same path. If that also fails, stop and revisit D17. |
 
 None of these block writing the hook. The device sequence stays blocked until the user installs the builds and P1–P3 pass.
 
@@ -576,3 +589,5 @@ None of these block writing the hook. The device sequence stays blocked until th
 2026-12-16, modes. Replaced phases A–I with short, mid, and long. The old pass was about two hours. Short is the default and usually finishes in 5–10 minutes. Settle windows are deadlines: pass on the first matching iOS line. D14.
 
 2026-12-16, review. The Android hook stores the last started call id in PlayerPrefs so process-death recovery can `join`. P8b sends `join` while the call is up. The removals table names the dropped 5-second leave cut, and it no longer treats a 1-second cut or a 45-second single-track row as part of short or mid. A paused radio cut is judged from the iOS line.
+
+2026-12-16, moved out of the sample. Review found that `AdbTestHook.androidlib` was not gated: Unity ignores define constraints on native plugins, so every customer who imported the UI Toolkit sample would have had the library in their Gradle build. The hook moved to `Assets/DevTools/AdbTestHook` with its own assembly, which needs the define and a development build or the Editor (D16). The broadcast receiver, Java class, and token were replaced by a command file (D17). The hook is now a separate `MonoBehaviour` that uses only `VideoChatApp`'s public members, and `join` awaits `LeaveAsync` instead of waiting out `leave-timeout` (D18). `Packages/StreamVideo` and `Assets/Samples` have no diff against `main`. Unity 6000.2.4f1's `csc` with language version 9 compiled the SDK runtime, the UI Toolkit sample, and the hook as one assembly against Unity 2021.3.21f1 references, for an Android development player, an iOS development player, and the Editor, with no errors or warnings from the hook. It compiled the same way against 6000.2.4f1 references with `UNITY_2023_1_OR_NEWER`. Not verified: Unity's evaluation of the asmdef define constraints, and the device steps. CI builds without the define, so CI does not compile the hook.

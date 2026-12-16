@@ -1,2 +1,0 @@
--keep class io.getstream.video.unity.adbtest.AdbTestReceiver { *; }
--keep class io.getstream.video.unity.adbtest.AdbTestReceiver$Listener { *; }

@@ -1,0 +1,20 @@
+{
+    "name": "StreamVideo.DevTools.AdbTestHook",
+    "rootNamespace": "StreamVideo.DevTools",
+    "references": [
+        "StreamVideo.Core",
+        "StreamVideo.ExampleProject.UIToolkit"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "STREAM_VIDEO_ADB_TEST_HOOK",
+        "UNITY_EDITOR || DEVELOPMENT_BUILD"
+    ],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

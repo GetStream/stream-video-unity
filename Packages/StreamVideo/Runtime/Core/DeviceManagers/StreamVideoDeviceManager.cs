@@ -9,6 +9,7 @@ using StreamVideo.Core.BackgroundFilters;
 using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.Utils;
 using StreamVideo.Libs.Logs;
+using StreamVideo.Libs.Utils;
 using UnityEngine;
 using Object = UnityEngine.Object;
 
@@ -59,9 +60,6 @@ namespace StreamVideo.Core.DeviceManagers
             {
                 throw new ArgumentException($"{nameof(device)} argument is not valid. The device name is empty.");
             }
-
-            // A new selection owns the camera. A pending resume replacement must not overwrite it.
-            _resumeCameraRetryPending = false;
             
             var deviceChanged = SelectedDevice != device;
             var newInstanceNeeded = IsNewInstanceNeeded(device, requestedResolution);
@@ -114,14 +112,10 @@ namespace StreamVideo.Core.DeviceManagers
         public Texture GetLocalPreviewTexture() => RtcSession.LocalPreview.GetOrCreate();
 
         internal StreamVideoDeviceManager(RtcSession rtcSession, IInternalStreamVideoClient client, ILogs logs,
-            Func<float> unscaledTime = null,
-            Func<string, int, int, int, IResumeCameraCapture> createResumeCamera = null,
-            Action<WebCamTexture> releaseCamera = null)
+            Func<WebCamTexture, WebCamTexture> startReplacementCamera = null)
             : base(rtcSession, client, logs)
         {
-            _unscaledTime = unscaledTime ?? (() => Time.unscaledTime);
-            _createResumeCamera = createResumeCamera ?? CreateWebCamResumeCamera;
-            _releaseCamera = releaseCamera ?? (texture => Object.Destroy(texture));
+            _startReplacementCamera = startReplacementCamera ?? StartReplacementCamera;
             RtcSession.PublisherVideoTrackIsEnabledChanged += OnPublisherVideoTrackIsEnabledChanged;
             RtcSession.PublisherVideoTrackChanged += OnPublisherVideoTrackChanged;
             RtcSession.PublisherVideoSuspendedChanged += OnPublisherVideoSuspendedChanged;
@@ -215,25 +209,33 @@ namespace StreamVideo.Core.DeviceManagers
             RtcSession.PublisherVideoSuspendedChanged -= OnPublisherVideoSuspendedChanged;
 
             
-            _resumeCameraRetryPending = false;
+            _resumeRetryCamera = null;
             if (_activeCamera != null)
             {
-                ReleaseCamera(_activeCamera);
+                if (_activeCamera.isPlaying)
+                {
+                    _activeCamera.Stop();
+                }
+                
+                _activeCamera.SmartDestroy();
                 _activeCamera = null;
             }
             
             base.OnDisposing();
         }
 
-        internal const float ResumeCameraRetryWindowSeconds = 2f;
+        /// <summary>
+        /// Returns a playing copy of the given camera, or null if the copy did not start.
+        /// </summary>
+        private readonly Func<WebCamTexture, WebCamTexture> _startReplacementCamera;
 
         private WebCamTexture _activeCamera;
         private Stopwatch _stopwatch;
-        private readonly Func<float> _unscaledTime;
-        private readonly Func<string, int, int, int, IResumeCameraCapture> _createResumeCamera;
-        private readonly Action<WebCamTexture> _releaseCamera;
-        private bool _resumeCameraRetryPending;
-        private float _resumeCameraUnsuspendTime;
+
+        /// <summary>
+        /// The camera whose resume replacement failed. The next <see cref="OnUpdate"/> retries once.
+        /// </summary>
+        private WebCamTexture _resumeRetryCamera;
 
         private bool IsNewInstanceNeeded(CameraDeviceInfo device, VideoResolution resolution, int fps = 30)
         {
@@ -296,11 +298,6 @@ namespace StreamVideo.Core.DeviceManagers
         
         private void OnPublisherVideoTrackIsEnabledChanged(bool isEnabled)
         {
-            if (!RtcSession.IsPublisherVideoPublished)
-            {
-                _resumeCameraRetryPending = false;
-            }
-
             UpdateVideoHandling();
             IsEnabledChanged.SafeInvoke(isEnabled, Logs);
         }
@@ -309,127 +306,79 @@ namespace StreamVideo.Core.DeviceManagers
 
         private void OnPublisherVideoSuspendedChanged()
         {
-            if (!RtcSession.IsPublisherVideoPublished)
+            _resumeRetryCamera = null;
+
+            if (_activeCamera == null || !RtcSession.IsPublisherVideoPublished)
             {
-                _resumeCameraRetryPending = false;
                 UpdateVideoHandling();
                 return;
             }
 
-            // Same-instance Play never raises VideoInputChanged, so the publisher track stays on the
-            // camera the OS stopped. Allocate a new texture and let that path replace the track.
-            _resumeCameraUnsuspendTime = _unscaledTime();
-            _resumeCameraRetryPending = false;
-            if (!TryReplaceCameraAfterUnsuspend())
+            // Same-instance Play never raises VideoInputChanged, so the publisher track would stay on the
+            // camera the OS stopped. A new texture goes through that path and replaces the track.
+            if (!TryReplaceActiveCamera())
             {
-                _resumeCameraRetryPending = true;
+                // Keep the previous camera stopped so it does not hold the device during the retry.
+                _resumeRetryCamera = _activeCamera;
             }
         }
 
         protected override void OnUpdate()
         {
-            if (!_resumeCameraRetryPending)
-            {
-                return;
-            }
-
-            var windowExpired = _unscaledTime() - _resumeCameraUnsuspendTime > ResumeCameraRetryWindowSeconds;
-            _resumeCameraRetryPending = false;
-            if (windowExpired || !TryReplaceCameraAfterUnsuspend())
-            {
-                // The new camera never started. Play the one still assigned.
-                UpdateVideoHandling();
-            }
-        }
-
-        /// <summary>
-        /// Returns false only when a new camera was created and did not start, so one later
-        /// <see cref="OnUpdate"/> may try again.
-        /// </summary>
-        private bool TryReplaceCameraAfterUnsuspend()
-        {
-            if (_activeCamera == null || !RtcSession.IsPublisherVideoPublished)
-            {
-                return true;
-            }
-
-            var deviceName = _activeCamera.deviceName;
-            var width = _activeCamera.requestedWidth;
-            var height = _activeCamera.requestedHeight;
-            var fps = Mathf.RoundToInt(_activeCamera.requestedFPS);
-            var candidate = _createResumeCamera(deviceName, width, height, fps);
-            candidate.Play();
-            if (!candidate.IsPlaying)
-            {
-                candidate.Stop();
-                candidate.Destroy();
-                return false;
-            }
-
-            var previous = _activeCamera;
-            // Assign before SetCameraInputSource. That call replaces the publisher track
-            // synchronously, and the track-changed handler plays whatever camera is active.
-            _activeCamera = candidate.Texture;
-            Client.SetCameraInputSource(candidate.Texture);
-            // Stop even when isPlaying is already false. Suspend stopped it, and Stop is safe to repeat.
-            previous.Stop();
-            _releaseCamera(previous);
-            return true;
-        }
-
-        private void ReleaseCamera(WebCamTexture camera)
-        {
+            var camera = _resumeRetryCamera;
             if (camera == null)
             {
                 return;
             }
 
-            if (camera.isPlaying)
+            _resumeRetryCamera = null;
+
+            // A device selection, camera-off, or track change since the failure already decided what plays.
+            if (camera != _activeCamera || camera.isPlaying || !RtcSession.IsPublisherVideoPublished)
             {
-                camera.Stop();
+                return;
             }
 
-            _releaseCamera(camera);
+            if (!TryReplaceActiveCamera())
+            {
+                UpdateVideoHandling();
+            }
         }
 
-        private static IResumeCameraCapture CreateWebCamResumeCamera(string deviceName, int width, int height, int fps)
-            => new WebCamResumeCameraCapture(deviceName, width, height, fps);
-
-        internal interface IResumeCameraCapture
+        /// <summary>
+        /// Assigns a new texture for the active camera's device and requested settings.
+        /// Returns false and keeps the active camera when the new texture does not start.
+        /// </summary>
+        private bool TryReplaceActiveCamera()
         {
-            WebCamTexture Texture { get; }
-            bool IsPlaying { get; }
-            void Play();
-            void Stop();
-            void Destroy();
+            var replacement = _startReplacementCamera(_activeCamera);
+            if (replacement == null)
+            {
+                return false;
+            }
+
+            var previous = _activeCamera;
+            // Assign first. SetCameraInputSource replaces the publisher track synchronously, and the
+            // track-changed handler plays whichever camera is active.
+            _activeCamera = replacement;
+            Client.SetCameraInputSource(replacement);
+            previous.Stop();
+            previous.SmartDestroy();
+            return true;
         }
 
-        private sealed class WebCamResumeCameraCapture : IResumeCameraCapture
+        private static WebCamTexture StartReplacementCamera(WebCamTexture camera)
         {
-            public WebCamResumeCameraCapture(string deviceName, int width, int height, int fps)
+            var replacement = new WebCamTexture(camera.deviceName, camera.requestedWidth, camera.requestedHeight,
+                Mathf.RoundToInt(camera.requestedFPS));
+            replacement.Play();
+            if (replacement.isPlaying)
             {
-                Texture = new WebCamTexture(deviceName, width, height, fps);
+                return replacement;
             }
 
-            public WebCamTexture Texture { get; }
-
-            public bool IsPlaying => Texture.isPlaying;
-
-            public void Play() => Texture.Play();
-
-            public void Stop()
-            {
-                if (Texture.isPlaying)
-                {
-                    Texture.Stop();
-                }
-            }
-
-            public void Destroy()
-            {
-                Stop();
-                Object.Destroy(Texture);
-            }
+            replacement.SmartDestroy();
+            return null;
         }
     }
 }

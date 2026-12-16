@@ -231,7 +231,11 @@ namespace StreamVideo.Core
             if (_iosAudioResumeRetryPending)
             {
                 _iosAudioResumeRetryPending = false;
-                InternalLowLevelClient.RtcSession.RestartAudioDevicesAfterResume();
+                // The resume restart may have configured the session. Retry only if it is still down.
+                if (IosSessionNeedsResumeRetry())
+                {
+                    InternalLowLevelClient.RtcSession.RestartAudioDevicesAfterResume();
+                }
             }
 
             InternalLowLevelClient.Update();
@@ -252,10 +256,9 @@ namespace StreamVideo.Core
                 return;
             }
 
-            // Read the iOS session only on resume. IsHardwareNoiseCancellationActive throws
-            // unless IsSupported is true, and pause must not restart audio.
-            var iosSessionNeedsRetry = !pauseStatus && IosSessionNeedsResumeRetry();
-            ApplyMobileApplicationPause(pauseStatus, iosSessionNeedsRetry);
+            // Pause must not read the iOS session or restart audio. The resume read happens
+            // after the restart: IsHardwareNoiseCancellationActive throws unless IsSupported is true.
+            ApplyMobileApplicationPause(pauseStatus);
         }
 
         internal bool IosAudioResumeRetryPending => _iosAudioResumeRetryPending;
@@ -290,7 +293,7 @@ namespace StreamVideo.Core
             return NeedsIosAudioResumeRetry(true, IOSAudioManager.IsHardwareNoiseCancellationActive);
         }
 
-        internal void ApplyMobileApplicationPause(bool pauseStatus, bool iosSessionNeedsRetry)
+        internal void ApplyMobileApplicationPause(bool pauseStatus)
         {
             var rtcSession = InternalLowLevelClient.RtcSession;
             var suspendAudio = pauseStatus && _config.Audio.SuspendAudioOnBackground;
@@ -311,7 +314,9 @@ namespace StreamVideo.Core
             else
             {
                 rtcSession.RestartAudioDevicesAfterResume();
-                _iosAudioResumeRetryPending = iosSessionNeedsRetry;
+                // A lock often leaves the session non-VPIO before this restart, which then
+                // configures it. Reading that earlier value would always schedule a second restart.
+                _iosAudioResumeRetryPending = IosSessionNeedsResumeRetry();
             }
 
             _backgroundAudio.OnApplicationPauseAfterCapture(suspendAudio, Time.unscaledTime);

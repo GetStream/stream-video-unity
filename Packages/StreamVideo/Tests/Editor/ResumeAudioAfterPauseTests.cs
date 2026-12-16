@@ -45,6 +45,7 @@ namespace StreamVideo.Tests.Editor
         public void When_published_microphone_resumes_expect_stop_then_start_and_no_mute_request()
         {
             PublishMicrophone(CallingState.Joined);
+            _session.SetNativeAudioPlaybackOpenForTests(true);
             var audioGeneration = Field<int>("_audioMuteGeneration");
             var videoGeneration = Field<int>("_videoMuteGeneration");
 
@@ -67,17 +68,19 @@ namespace StreamVideo.Tests.Editor
             _session.PublisherAudioTrackPresent = true;
             _session.SetAudioRecordingDevice(Microphone);
             _session.CallState = CallingState.Joined;
+            _session.SetNativeAudioPlaybackOpenForTests(true);
 
             _session.RestartAudioDevicesAfterResume(nativeAudioInUse: true);
 
             AssertSteps(PlaybackOnly,
-                "A user-muted microphone must not be stopped or started. Playback still restarts for a joined call.");
+                "A user-muted microphone must not be stopped or started. Playback still restarts while the playback device is open.");
         }
 
         [Test]
         public void When_microphone_is_suspended_expect_capture_is_not_restarted()
         {
             PublishMicrophone(CallingState.Joined);
+            _session.SetNativeAudioPlaybackOpenForTests(true);
             _session.SetPublisherAudioSuspended(true);
 
             _session.RestartAudioDevicesAfterResume(nativeAudioInUse: true);
@@ -97,6 +100,7 @@ namespace StreamVideo.Tests.Editor
             _session.TrySetPublisherAudioTrackEnabled(true);
             _session.SetAudioRecordingDevice(Microphone);
             _session.CallState = CallingState.Joined;
+            _session.SetNativeAudioPlaybackOpenForTests(true);
 
             _session.RestartAudioDevicesAfterResume(nativeAudioInUse: true);
 
@@ -110,6 +114,7 @@ namespace StreamVideo.Tests.Editor
             _session.PublisherAudioTrackPresent = true;
             _session.TrySetPublisherAudioTrackEnabled(true);
             _session.CallState = CallingState.Joined;
+            _session.SetNativeAudioPlaybackOpenForTests(true);
 
             _session.RestartAudioDevicesAfterResume(nativeAudioInUse: true);
 
@@ -121,6 +126,7 @@ namespace StreamVideo.Tests.Editor
         public void When_speaker_was_paused_expect_playback_restart_reapplies_mute()
         {
             PublishMicrophone(CallingState.Joined);
+            _session.SetNativeAudioPlaybackOpenForTests(true);
             _session.PauseMobileAudioPlayback();
             var audioGeneration = Field<int>("_audioMuteGeneration");
             var videoGeneration = Field<int>("_videoMuteGeneration");
@@ -134,26 +140,39 @@ namespace StreamVideo.Tests.Editor
             AssertNoMuteRpc(audioGeneration, videoGeneration);
         }
 
-        [TestCase(CallingState.Joined, true)]
-        [TestCase(CallingState.Reconnecting, true)]
-        [TestCase(CallingState.Migrating, true)]
-        [TestCase(CallingState.Offline, true)]
-        [TestCase(CallingState.ReconnectingFailed, true)]
-        [TestCase(CallingState.Joining, false)]
-        [TestCase(CallingState.Leaving, false)]
-        [TestCase(CallingState.Left, false)]
-        [TestCase(CallingState.Idle, false)]
-        [TestCase(CallingState.Unknown, false)]
-        [TestCase(CallingState.Ringing, false)]
-        public void When_call_state_changes_expect_playback_restart_only_after_it_was_started(
-            CallingState state, bool playbackWasStarted)
+        [TestCase(CallingState.Joined)]
+        [TestCase(CallingState.Reconnecting)]
+        [TestCase(CallingState.Migrating)]
+        [TestCase(CallingState.Offline)]
+        [TestCase(CallingState.ReconnectingFailed)]
+        [TestCase(CallingState.Joining)]
+        public void When_playback_is_open_expect_resume_restarts_it(CallingState state)
+        {
+            PublishMicrophone(state);
+            _session.SetNativeAudioPlaybackOpenForTests(true);
+
+            _session.RestartAudioDevicesAfterResume(nativeAudioInUse: true);
+
+            AssertSteps(CaptureAndPlayback,
+                "Resume stop-starts playback while the device from the last successful join is still open, including a rejoin that is currently Joining. State: " + state + ".");
+        }
+
+        [TestCase(CallingState.Joined)]
+        [TestCase(CallingState.Joining)]
+        [TestCase(CallingState.Reconnecting)]
+        [TestCase(CallingState.Leaving)]
+        [TestCase(CallingState.Left)]
+        [TestCase(CallingState.Idle)]
+        [TestCase(CallingState.Unknown)]
+        [TestCase(CallingState.Ringing)]
+        public void When_playback_was_never_started_expect_resume_does_not_restart_it(CallingState state)
         {
             PublishMicrophone(state);
 
             _session.RestartAudioDevicesAfterResume(nativeAudioInUse: true);
 
-            AssertSteps(playbackWasStarted ? CaptureAndPlayback : CaptureOnly,
-                "Playback stop/start runs only for a call whose playback device is still open. State: " + state + ".");
+            AssertSteps(CaptureOnly,
+                "Resume does not stop or start playback before a join has opened it. State: " + state + ".");
         }
 
         [Test]
@@ -238,7 +257,7 @@ namespace StreamVideo.Tests.Editor
             Assert.That(_session.RestartCalls, Is.EqualTo(1),
                 "Resume restarts audio once before the next Update.");
             Assert.That(_client.IosAudioResumeRetryPending, Is.True,
-                "An iOS session that is not hardware-VPIO-ready schedules one retry.");
+                "An iOS session that is still not hardware-VPIO-ready after the restart schedules one retry.");
 
             _client.Update();
 
@@ -251,6 +270,50 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(_session.RestartCalls, Is.EqualTo(2),
                 "The iOS retry must not loop.");
+        }
+
+        [Test]
+        public void When_ios_session_becomes_ready_during_restart_expect_no_second_restart()
+        {
+            _client.EnableMobilePauseForTests();
+            _client.IosAudioResumeRetryForTests = true;
+            _session.OnRestart = () => _client.IosAudioResumeRetryForTests = false;
+            PublishMicrophone(CallingState.Joined);
+
+            _client.OnApplicationPause(false);
+
+            Assert.That(_session.RestartCalls, Is.EqualTo(1),
+                "Resume restarts audio once.");
+            Assert.That(_client.IosAudioResumeRetryPending, Is.False,
+                "The retry is decided after the restart. A session that became hardware-VPIO-ready must not schedule another restart.");
+
+            _client.Update();
+
+            Assert.That(_session.RestartCalls, Is.EqualTo(1),
+                "Update must not restart audio when the resume restart left the session hardware-VPIO-ready.");
+        }
+
+        [Test]
+        public void When_ios_session_becomes_ready_before_update_expect_retry_is_skipped()
+        {
+            _client.EnableMobilePauseForTests();
+            _client.IosAudioResumeRetryForTests = true;
+            PublishMicrophone(CallingState.Joined);
+
+            _client.OnApplicationPause(false);
+
+            Assert.That(_client.IosAudioResumeRetryPending, Is.True,
+                "A session that is still not hardware-VPIO-ready after the restart schedules one retry.");
+            Assert.That(_session.RestartCalls, Is.EqualTo(1),
+                "Resume restarts audio once before Update re-checks the session.");
+
+            _client.IosAudioResumeRetryForTests = false;
+            _client.Update();
+
+            Assert.That(_session.RestartCalls, Is.EqualTo(1),
+                "Update reads the session again and skips the retry when it is now hardware-VPIO-ready.");
+            Assert.That(_client.IosAudioResumeRetryPending, Is.False,
+                "A skipped retry does not stay pending.");
         }
 
         [Test]
@@ -435,6 +498,8 @@ namespace StreamVideo.Tests.Editor
 
             public int RestartCalls { get; private set; }
 
+            public Action OnRestart { get; set; }
+
             public bool PublisherAudioTrackPresent { get; set; }
 
             public ICallMicrophoneForegroundService ForegroundService { get; set; }
@@ -443,6 +508,7 @@ namespace StreamVideo.Tests.Editor
 
             internal override void RestartAudioDevicesAfterResume()
             {
+                OnRestart?.Invoke();
                 RestartCalls++;
                 if (ForegroundService != null)
                 {

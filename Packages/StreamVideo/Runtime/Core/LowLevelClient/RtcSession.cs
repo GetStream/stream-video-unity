@@ -992,6 +992,7 @@ namespace StreamVideo.Core.LowLevelClient
                     EnsureIOSAudioSessionReadyForVPIO($"{nameof(DoJoin)} StartAudioPlayback");
 
                     WebRTC.StartAudioPlayback(AudioOutputSampleRate);
+                    NoteNativeAudioPlaybackOpened();
 #endif
                 }
 
@@ -1162,6 +1163,7 @@ namespace StreamVideo.Core.LowLevelClient
                 // iOS order: stop playback + capture (closes the duplex VPIO unit),
                 // THEN deactivate AVAudioSession. Reverse order returns IsBusy.
                 WebRTC.StopAudioPlayback();
+                NoteNativeAudioPlaybackClosed();
 
 #if UNITY_IOS && !UNITY_EDITOR
                 if (Publisher?.PublisherAudioTrack != null)
@@ -1345,8 +1347,10 @@ namespace StreamVideo.Core.LowLevelClient
             {
 #if STREAM_NATIVE_AUDIO
                 WebRTC.StopAudioPlayback();
+                NoteNativeAudioPlaybackClosed();
                 EnsureIOSAudioSessionReadyForVPIO(nameof(TryRestartAudioPlayback));
                 WebRTC.StartAudioPlayback(AudioOutputSampleRate);
+                NoteNativeAudioPlaybackOpened();
 #endif
             }
         }
@@ -1399,8 +1403,8 @@ namespace StreamVideo.Core.LowLevelClient
                 _audioResumeSteps.Add(AudioDeviceResumeStep.StartCapture);
             }
 
-            // Playback was opened at the end of a successful join and is closed in StopAsync
-            // before the state becomes Leaving. DoJoin is left unchanged.
+            // Opened at the end of a successful join and closed in StopAsync. DoJoin sets
+            // Joining for a rejoin while that device is still open, so call state is not the signal.
             if (HasNativePlaybackForThisCall())
             {
                 _audioResumeSteps.Add(AudioDeviceResumeStep.StopPlayback);
@@ -1421,20 +1425,16 @@ namespace StreamVideo.Core.LowLevelClient
         protected virtual bool HasPublisherAudioTrackForResume()
             => Publisher?.PublisherAudioTrack != null;
 
-        private bool HasNativePlaybackForThisCall()
-        {
-            switch (CallState)
-            {
-                case CallingState.Joined:
-                case CallingState.Reconnecting:
-                case CallingState.Migrating:
-                case CallingState.Offline:
-                case CallingState.ReconnectingFailed:
-                    return true;
-                default:
-                    return false;
-            }
-        }
+        private bool HasNativePlaybackForThisCall() => _nativeAudioPlaybackOpen;
+
+        private void NoteNativeAudioPlaybackOpened() => _nativeAudioPlaybackOpen = true;
+
+        private void NoteNativeAudioPlaybackClosed() => _nativeAudioPlaybackOpen = false;
+
+        /// <summary>
+        /// Editor tests set this. The player sets it beside the native playback start and stop.
+        /// </summary>
+        internal void SetNativeAudioPlaybackOpenForTests(bool open) => _nativeAudioPlaybackOpen = open;
 
         private void ApplyAudioResumeSteps()
         {
@@ -1455,9 +1455,11 @@ namespace StreamVideo.Core.LowLevelClient
                         break;
                     case AudioDeviceResumeStep.StopPlayback:
                         WebRTC.StopAudioPlayback();
+                        NoteNativeAudioPlaybackClosed();
                         break;
                     case AudioDeviceResumeStep.StartPlayback:
                         WebRTC.StartAudioPlayback(AudioOutputSampleRate);
+                        NoteNativeAudioPlaybackOpened();
                         break;
                     case AudioDeviceResumeStep.ApplyPlaybackState:
                         ApplyAudioPlaybackState();
@@ -1829,6 +1831,7 @@ namespace StreamVideo.Core.LowLevelClient
 
         private MicrophoneDeviceInfo _activeAudioRecordingDevice;
         private readonly List<AudioDeviceResumeStep> _audioResumeSteps = new List<AudioDeviceResumeStep>(7);
+        private bool _nativeAudioPlaybackOpen;
 
         private CancellationTokenSource _joinCallCts;
         private CancellationTokenSource _activeCallCts;

@@ -44,7 +44,9 @@ namespace StreamVideo.Core.StatefulModels
         bool IsScreenSharing { get; }
         
         /// <summary>
-        /// Is this participant currently streaming a video track
+        /// Whether this participant's video is enabled.
+        /// Remote participants use the received video track. The local participant uses the publisher camera and does not need a received video track.
+        /// Background suspension does not change this value.
         /// </summary>
         bool IsVideoEnabled { get; }
         

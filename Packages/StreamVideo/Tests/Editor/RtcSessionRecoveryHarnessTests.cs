@@ -191,6 +191,11 @@ namespace StreamVideo.Tests.Editor
             => When_r23_app_backgrounded_and_foregrounded_expect_media_suspended_and_restored_with_session_intact_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
+        [UnityTest]
+        public IEnumerator When_fast_reconnect_reuses_publisher_expect_resumed_video_unmuted()
+            => When_fast_reconnect_reuses_publisher_expect_resumed_video_unmuted_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
         // Mutation check 1: Disabling FAST-to-REJOIN escalation must fail the escalation check
         [UnityTest]
         public IEnumerator When_mutation_disables_fast_to_rejoin_escalation_expect_rejoin_escalation_does_not_occur()
@@ -924,6 +929,37 @@ namespace StreamVideo.Tests.Editor
                 "R-23: Session must remain Joined across background/foreground transition.");
             Assert.That(_harness.Session.SessionId.ToString(), Is.EqualTo(initialSessionId),
                 "R-23: SessionId must remain unchanged across background/foreground transition.");
+        }
+
+        private async Task When_fast_reconnect_reuses_publisher_expect_resumed_video_unmuted_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var initialSessionId = _harness.Session.SessionId.ToString();
+            var publisher = _harness.PeerConnections.CurrentPublisher;
+
+            _harness.Session.TrySetPublisherVideoTrackEnabled(true);
+            _harness.Session.SetPublisherVideoSuspended(true);
+            _harness.Session.SetPublisherVideoSuspended(false);
+            Assert.That(_harness.Session.IsPublisherVideoPublished, Is.True,
+                "Precondition: resume publishes video again before the socket drops.");
+
+            var muteCountBeforeDisconnect = _harness.Sfu.UpdateMuteStatesRequests.Count;
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
+                "FAST reconnect after resume must return to Joined.");
+            Assert.That(_harness.Session.SessionId.ToString(), Is.EqualTo(initialSessionId),
+                "FAST reconnect must keep the session.");
+            Assert.That(_harness.PeerConnections.CurrentPublisher, Is.SameAs(publisher),
+                "FAST reconnect must reuse the publisher.");
+
+            var sentAfterDisconnect = _harness.Sfu.UpdateMuteStatesRequests.Skip(muteCountBeforeDisconnect).ToList();
+            var videoUnmuted = sentAfterDisconnect.Any(request =>
+                request.MuteStates.Any(state =>
+                    state.TrackType == SfuTrackType.Video && state.Muted == false));
+            Assert.That(videoUnmuted, Is.True,
+                "FAST reconnect that reuses the publisher must send the resumed video mute state.");
         }
 
         private async Task When_mutation_disables_fast_to_rejoin_escalation_expect_rejoin_escalation_does_not_occur_Async()

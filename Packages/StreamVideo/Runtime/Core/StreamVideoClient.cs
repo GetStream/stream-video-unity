@@ -241,13 +241,30 @@ namespace StreamVideo.Core
             }
 
             var rtcSession = InternalLowLevelClient.RtcSession;
-            // The activity can still start a foreground service from this callback.
-            _callMicrophoneBackground.OnCallingStateChanged(rtcSession.CallState, Time.unscaledTime);
-            rtcSession.SetPublisherVideoSuspended(pauseStatus);
-
             var suspendAudio = pauseStatus && _config.Audio.SuspendAudioOnBackground;
+            var now = Time.unscaledTime;
+            if (!pauseStatus)
+            {
+                _callMicrophoneBackground.NotifyApplicationResumed();
+            }
+            // Drop the microphone service before capture stops. On resume, capture is restored
+            // below before the service is allowed to start. Android 14 can kill a process that
+            // holds a microphone foreground service without using the microphone.
+            if (suspendAudio)
+            {
+                _callMicrophoneBackground.SetAudioSuspended(true, now);
+            }
+
+            // The activity can still start a foreground service from this callback.
+            _callMicrophoneBackground.OnCallingStateChanged(rtcSession.CallState, now);
+            rtcSession.SetPublisherVideoSuspended(pauseStatus);
             rtcSession.SetPublisherAudioSuspended(suspendAudio);
             rtcSession.SetAudioPlaybackSuspended(suspendAudio);
+
+            if (!suspendAudio)
+            {
+                _callMicrophoneBackground.SetAudioSuspended(false, now);
+            }
         }
 
         private IStreamVideoUser OnUserConnected()

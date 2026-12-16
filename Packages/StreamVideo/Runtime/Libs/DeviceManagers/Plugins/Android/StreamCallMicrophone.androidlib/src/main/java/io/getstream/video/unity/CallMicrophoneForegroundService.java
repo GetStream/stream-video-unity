@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
 import android.os.IBinder;
@@ -23,10 +24,53 @@ public final class CallMicrophoneForegroundService extends Service {
     private static final int FOREGROUND_SERVICE_TYPE_MICROPHONE = 128;
 
     private static volatile boolean running;
+    private static volatile boolean keepAlive;
+    private static volatile boolean taskRemoved;
+    private static volatile Context appContext;
     private boolean foregroundStarted;
 
     public static boolean isRunning() {
         return running;
+    }
+
+    public static boolean isTaskRemoved() {
+        return taskRemoved;
+    }
+
+    public static void clearTaskRemoved() {
+        taskRemoved = false;
+    }
+
+    /**
+     * Records that the call wants the service. {@code startForegroundService} returns before
+     * {@code onStartCommand}, so {@link #isRunning()} is still false for that gap.
+     * Does nothing after the task is removed until {@link #clearTaskRemoved()}.
+     */
+    public static void requestStart() {
+        if (taskRemoved) {
+            return;
+        }
+
+        keepAlive = true;
+    }
+
+    /**
+     * Drops the request and stops the service when this process still has a context for it.
+     * A start that has not reached {@code onStartCommand} yet is cancelled there.
+     */
+    public static void requestStop() {
+        keepAlive = false;
+        running = false;
+        Context context = appContext;
+        if (context != null) {
+            context.stopService(new Intent(context, CallMicrophoneForegroundService.class));
+        }
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        appContext = getApplicationContext();
     }
 
     @Override
@@ -36,6 +80,9 @@ public final class CallMicrophoneForegroundService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        // startForegroundService crashes the process if onStartCommand does not call
+        // startForeground. A stop that won the race still has to post the notification,
+        // then remove it.
         try {
             Notification notification = buildNotification();
             if (Build.VERSION.SDK_INT >= 30) {
@@ -45,20 +92,42 @@ public final class CallMicrophoneForegroundService extends Service {
             }
 
             foregroundStarted = true;
-            running = true;
         } catch (RuntimeException error) {
             Log.e(TAG, "Unable to keep the microphone running in the background.", error);
             running = false;
+            keepAlive = false;
             stopSelf();
+            return START_NOT_STICKY;
         }
 
+        if (!keepAlive) {
+            running = false;
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        running = true;
         return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // stopWithTask is left unset so this runs. Setting that flag stops the service
+        // without this callback, and a start already in flight would see keepAlive and stay up.
+        // taskRemoved also blocks a later player tick from starting the service again
+        // before the process dies. Coming back to the app clears it.
+        taskRemoved = true;
+        keepAlive = false;
+        running = false;
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override
     @SuppressWarnings("deprecation")
     public void onDestroy() {
         running = false;
+        appContext = null;
         if (foregroundStarted) {
             foregroundStarted = false;
             if (Build.VERSION.SDK_INT >= 24) {
@@ -85,15 +154,12 @@ public final class CallMicrophoneForegroundService extends Service {
             }
         }
 
-        int icon = getApplicationInfo().icon;
-        if (icon == 0) {
-            icon = android.R.drawable.ic_btn_speak_now;
-        }
-
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
-        builder.setSmallIcon(icon)
+        // Status-bar icons must be a white silhouette. The launcher icon is often an adaptive
+        // icon, and startForeground crashes or stops the service when that is used here.
+        builder.setSmallIcon(R.drawable.ic_stream_call_mic)
                 .setContentTitle("Call in progress")
                 .setContentText("Audio continues in the background")
                 .setOngoing(true)

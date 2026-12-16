@@ -1,4 +1,5 @@
 #if STREAM_TESTS_ENABLED
+using System;
 using System.IO;
 using System.Linq;
 using System.Xml.Linq;
@@ -43,6 +44,8 @@ namespace StreamVideo.Tests.Editor
                 "Other apps must not start the call microphone service.");
             Assert.That((string)service.Attribute(android + "foregroundServiceType"), Is.EqualTo("microphone"),
                 "The foreground service type is microphone only.");
+            Assert.That(service.Attribute(android + "stopWithTask"), Is.Null,
+                "stopWithTask would stop the service without onTaskRemoved, so a start already in flight could stay up.");
         }
 
         [Test]
@@ -64,6 +67,38 @@ namespace StreamVideo.Tests.Editor
                 "startForeground must use the microphone service type.");
             Assert.That(java, Does.Contain("startForeground"),
                 "The service has to promote itself to the foreground.");
+            Assert.That(java, Does.Contain("R.drawable.ic_stream_call_mic"),
+                "The notification uses the shipped white status icon.");
+            Assert.That(java, Does.Not.Contain("getApplicationInfo"),
+                "The launcher icon is not a valid notification small icon.");
+            Assert.That(java, Does.Contain("void onTaskRemoved"),
+                "Removing the task must stop the service.");
+            Assert.That(java, Does.Contain("requestStop"),
+                "A stop requested before onStartCommand must be visible to that callback.");
+            Assert.That(java, Does.Contain("if (!keepAlive)"),
+                "A late onStartCommand after stop must not leave the service running.");
+            Assert.That(java, Does.Contain("if (taskRemoved)"),
+                "A start after the task is removed must not bring the service back.");
+            Assert.That(java, Does.Contain("clearTaskRemoved"),
+                "Returning to the app clears the task-removed block.");
+            Assert.That(client, Does.Contain("isTaskRemoved"),
+                "C# must not call startForegroundService after the task is removed.");
+            Assert.That(client, Does.Contain("clearTaskRemoved"),
+                "Resume clears the task-removed block before the service can start again.");
+            Assert.That(java.IndexOf("startForeground(NOTIFICATION_ID", StringComparison.Ordinal),
+                Is.LessThan(java.IndexOf("if (!keepAlive)", StringComparison.Ordinal)),
+                "onStartCommand must call startForeground before it can stop, or Android kills the process.");
+            Assert.That(client, Does.Contain("requestStart"),
+                "C# records an accepted start before onStartCommand runs.");
+            Assert.That(client, Does.Contain("requestStop"),
+                "C# stops the service without waiting for isRunning.");
+            Assert.That(client, Does.Not.Contain("return running"),
+                "Start must not treat a still-false isRunning as a rejected start.");
+            var icon = File.ReadAllText(PackageFile(
+                "Runtime", "Libs", "DeviceManagers", "Plugins", "Android",
+                "StreamCallMicrophone.androidlib", "src", "main", "res", "drawable", "ic_stream_call_mic.xml"));
+            Assert.That(icon, Does.Contain("#FFFFFFFF"),
+                "The status icon is a white silhouette on a transparent background.");
             Assert.That(java, Does.Not.Contain("phoneCall"),
                 "The service must not request the phone-call type.");
             Assert.That(java, Does.Not.Contain("Telecom"),

@@ -26,10 +26,13 @@
         public bool EnableDtx { get; set; }
 
         /// <summary>
-        /// When true, a mobile player suspends microphone capture and speaker playback while backgrounded.
-        /// The microphone enabled state is left unchanged. Default is false, so a call keeps the microphone
-        /// and speaker running. Android holds a microphone foreground service for the call, and iOS builds
-        /// include the audio background mode. Video still suspends while the app is backgrounded.
+        /// When true, a mobile player suspends microphone capture and speaker playback while backgrounded,
+        /// and Android does not keep the microphone foreground service during that time. The microphone
+        /// enabled state is left unchanged. Default is false, so a call keeps the microphone and speaker
+        /// running, and Android holds a microphone foreground service with an ongoing call notification.
+        /// iOS player builds add the audio background mode unless the iOS scripting define
+        /// <c>STREAM_VIDEO_DISABLE_IOS_AUDIO_BACKGROUND</c> is set. Video still suspends while the app
+        /// is backgrounded.
         /// </summary>
         public bool SuspendAudioOnBackground { get; set; }
     }

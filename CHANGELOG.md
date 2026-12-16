@@ -26,6 +26,8 @@ The public API is frozen for 1.0. Upgrade notes: https://getstream.io/video/docs
 - iOS: the WebRTC framework now includes a `PrivacyInfo.xcprivacy` privacy manifest, so it appears in the Xcode privacy report. It declares the system boot time API (reason `35F9.1`) and the data sent to Stream: user ID, performance data, and other diagnostic data, linked to the user and not used for tracking
 - The SFU join request identifies the device by its model, for example `iPhone15,2` or `MacBookPro18,3`. Previously it sent the user-assigned device name, which on desktop and Android is often the owner's name
 - Call traces, which include SDP offers and answers and ICE candidates, are sent only when the join call response enables them with `stats_options.enable_rtc_stats`, a server-side app setting, matching the JavaScript and Swift SDKs. Previously they were always sent. Traces no longer include the TURN credential
+- Android keeps the microphone running during a call with a microphone foreground service and an ongoing "Call in progress" notification. The service stops when the call ends, when the app task is removed, and while `SuspendAudioOnBackground` has suspended capture. The manifest adds `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_MICROPHONE`. Google Play requires a microphone foreground-service declaration before the app can be published
+- iOS player builds add `UIBackgroundModes` `audio`, which keeps the app awake for any audio session, including audio outside a call. Background modes the app already declared are kept, and `voip` is not added. Add the scripting define `STREAM_VIDEO_DISABLE_IOS_AUDIO_BACKGROUND` to the iOS player to leave `Info.plist` unchanged. Video still suspends while the app is backgrounded
 
 ### Bug Fixes
 

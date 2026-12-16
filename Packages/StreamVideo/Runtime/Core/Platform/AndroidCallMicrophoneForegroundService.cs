@@ -57,6 +57,7 @@ namespace StreamVideo.Core.Platform
             {
                 using (var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
                 using (var activity = player.GetStatic<AndroidJavaObject>("currentActivity"))
+                using (var service = new AndroidJavaClass(ServiceClassName))
                 {
                     if (activity == null)
                     {
@@ -65,28 +66,49 @@ namespace StreamVideo.Core.Platform
                         return false;
                     }
 
-                    using (var service = new AndroidJavaClass(ServiceClassName))
-                    using (var intent = new AndroidJavaObject("android.content.Intent", activity, service))
+                    // The task swipe sets this. A later tick must not post the notification again
+                    // while the process is still exiting. Resume clears it.
+                    if (service.CallStatic<bool>("isTaskRemoved"))
                     {
-                        if (SdkInt() >= 26)
-                        {
-                            activity.Call("startForegroundService", intent);
-                        }
-                        else
-                        {
-                            activity.Call("startService", intent);
-                        }
-
-                        var running = service.CallStatic<bool>("isRunning");
-                        if (running)
-                        {
-                            _loggedPermission = false;
-                            _loggedFailure = false;
-                            _logs.Info("Started the Android microphone foreground service.");
-                        }
-
-                        return running;
+                        return false;
                     }
+
+                    // Accepted as soon as the process asks Android to start it. onStartCommand sets
+                    // isRunning later, and a leave in that gap still has to stop the service.
+                    service.CallStatic("requestStart");
+                    try
+                    {
+                        using (var intent = new AndroidJavaObject("android.content.Intent", activity, service))
+                        {
+                            if (SdkInt() >= 26)
+                            {
+                                activity.Call("startForegroundService", intent);
+                            }
+                            else
+                            {
+                                activity.Call("startService", intent);
+                            }
+                        }
+                    }
+                    catch (Exception exception)
+                    {
+                        try
+                        {
+                            service.CallStatic("requestStop");
+                        }
+                        catch (Exception stopException)
+                        {
+                            _logs.Exception(stopException);
+                        }
+
+                        LogFailureOnce(exception);
+                        return false;
+                    }
+
+                    _loggedPermission = false;
+                    _loggedFailure = false;
+                    _logs.Info("Started the Android microphone foreground service.");
+                    return true;
                 }
             }
             catch (Exception exception)
@@ -96,24 +118,31 @@ namespace StreamVideo.Core.Platform
             }
         }
 
+        public void NotifyApplicationResumed()
+        {
+            try
+            {
+                using (var service = new AndroidJavaClass(ServiceClassName))
+                {
+                    service.CallStatic("clearTaskRemoved");
+                }
+            }
+            catch (Exception exception)
+            {
+                _logs.Exception(exception);
+            }
+        }
+
         public void Stop()
         {
             try
             {
-                using (var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
-                using (var activity = player.GetStatic<AndroidJavaObject>("currentActivity"))
+                // requestStop does not need the activity. The activity is null when the task is
+                // already gone, and the service still has to be asked to stop.
+                using (var service = new AndroidJavaClass(ServiceClassName))
                 {
-                    if (activity == null)
-                    {
-                        return;
-                    }
-
-                    using (var service = new AndroidJavaClass(ServiceClassName))
-                    using (var intent = new AndroidJavaObject("android.content.Intent", activity, service))
-                    {
-                        activity.Call<bool>("stopService", intent);
-                        _logs.Info("Stopped the Android microphone foreground service.");
-                    }
+                    service.CallStatic("requestStop");
+                    _logs.Info("Stopped the Android microphone foreground service.");
                 }
             }
             catch (Exception exception)

@@ -4,6 +4,7 @@ using System.IO;
 using System.Xml.Linq;
 using NUnit.Framework;
 using StreamVideo.EditorTools.Ios;
+using UnityEditor;
 
 namespace StreamVideo.Tests.Editor
 {
@@ -149,6 +150,37 @@ namespace StreamVideo.Tests.Editor
                     File.Delete(path);
                 }
             }
+        }
+
+        [Test]
+        public void When_disable_define_absent_expect_background_audio_enabled()
+        {
+            Assert.That(IosAudioBackgroundMode.IsEnabled(null), Is.True,
+                "Missing defines keep the default, which adds the audio background mode.");
+            Assert.That(IosAudioBackgroundMode.IsEnabled(new[] { "UNITY_IOS", "" }), Is.True,
+                "Other scripting defines do not turn the audio background mode off.");
+            Assert.That(IosAudioBackgroundMode.IsEnabled(new[] { " " + IosAudioBackgroundMode.DisableDefine + " " }),
+                Is.False,
+                "The opt-out define turns the audio background mode off.");
+        }
+
+        [Test]
+        public void When_ios_opt_out_expect_plist_not_rewritten()
+        {
+            Assert.That(
+                IosAudioBackgroundModePostprocessor.ShouldApply(BuildTarget.Android, null),
+                Is.False,
+                "Android builds do not change Info.plist.");
+            Assert.That(
+                IosAudioBackgroundModePostprocessor.ShouldApply(BuildTarget.iOS, new string[0]),
+                Is.True,
+                "An iOS build without the opt-out define adds the audio background mode.");
+            Assert.That(
+                IosAudioBackgroundModePostprocessor.ShouldApply(
+                    BuildTarget.iOS,
+                    new[] { IosAudioBackgroundMode.DisableDefine }),
+                Is.False,
+                "The iOS opt-out define leaves UIBackgroundModes unchanged.");
         }
 
         [Test]

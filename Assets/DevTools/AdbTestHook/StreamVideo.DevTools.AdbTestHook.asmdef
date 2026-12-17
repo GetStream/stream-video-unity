@@ -2,6 +2,7 @@
     "name": "StreamVideo.DevTools.AdbTestHook",
     "rootNamespace": "StreamVideo.DevTools",
     "references": [
+        "StreamVideo.Libs",
         "StreamVideo.Core",
         "StreamVideo.ExampleProject.UIToolkit"
     ],

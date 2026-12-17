@@ -181,16 +181,7 @@ namespace StreamVideo.Core.LowLevelClient
 
             ApplyPublisherVideoOutputState();
             UpdateBackgroundFilterState();
-            var videoInput = _videoInput;
             PublisherVideoSuspendedChanged?.Invoke();
-
-            // Runs after the handlers above play the camera again. Playing the same camera raises no
-            // VideoInputChanged, and without a new track outgoing video stays frozen after resume.
-            // A different camera already replaced the track through VideoInputChanged.
-            if (!suspended && _videoInput == videoInput)
-            {
-                Publisher?.ReplaceVideoTrackFromCurrentInput();
-            }
         }
 
         /// <summary>

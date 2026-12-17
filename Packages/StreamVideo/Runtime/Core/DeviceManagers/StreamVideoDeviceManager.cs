@@ -9,6 +9,7 @@ using StreamVideo.Core.BackgroundFilters;
 using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.Utils;
 using StreamVideo.Libs.Logs;
+using StreamVideo.Libs.Utils;
 using UnityEngine;
 using Object = UnityEngine.Object;
 
@@ -59,18 +60,21 @@ namespace StreamVideo.Core.DeviceManagers
             {
                 throw new ArgumentException($"{nameof(device)} argument is not valid. The device name is empty.");
             }
+
+            // A new selection owns the camera. A pending resume recovery must not overwrite it.
+            _resumeCameraRecoveryPending = false;
             
             var deviceChanged = SelectedDevice != device;
             var newInstanceNeeded = IsNewInstanceNeeded(device, requestedResolution);
             
-            if (_activeCamera != null && _activeCamera.isPlaying)
+            if (_activeCamera != null && _driver.IsPlaying(_activeCamera))
             {
-                _activeCamera.Stop();
+                _driver.Stop(_activeCamera);
             }
 
             if (newInstanceNeeded)
             {
-                _activeCamera = new WebCamTexture(device.Name, (int)requestedResolution.Width, (int)requestedResolution.Height, requestedFPS);
+                _activeCamera = _driver.Create(device.Name, (int)requestedResolution.Width, (int)requestedResolution.Height, requestedFPS);
                 SelectedDevice = device;
             }
             else
@@ -82,10 +86,10 @@ namespace StreamVideo.Core.DeviceManagers
                 }
             }
             
-            if (RtcSession.IsPublisherVideoPublished && enable && _activeCamera != null && !_activeCamera.isPlaying)
+            if (RtcSession.IsPublisherVideoPublished && enable && _activeCamera != null && !_driver.IsPlaying(_activeCamera))
             {
                 //OnSetEnabled will not trigger because IsEnabled value didn't change
-                _activeCamera.Play();
+                _driver.Play(_activeCamera);
                 Client.SetCameraInputSource(_activeCamera);
             }
 
@@ -110,13 +114,24 @@ namespace StreamVideo.Core.DeviceManagers
 
         public Texture GetLocalPreviewTexture() => RtcSession.LocalPreview.GetOrCreate();
 
-        internal StreamVideoDeviceManager(RtcSession rtcSession, IInternalStreamVideoClient client, ILogs logs)
+        internal StreamVideoDeviceManager(
+            RtcSession rtcSession,
+            IInternalStreamVideoClient client,
+            ILogs logs,
+            ICameraCaptureDriver driver = null)
             : base(rtcSession, client, logs)
         {
+            _driver = driver ?? DefaultCameraCaptureDriver.Instance;
             RtcSession.PublisherVideoTrackIsEnabledChanged += OnPublisherVideoTrackIsEnabledChanged;
             RtcSession.PublisherVideoTrackChanged += OnPublisherVideoTrackChanged;
             RtcSession.PublisherVideoSuspendedChanged += OnPublisherVideoSuspendedChanged;
         }
+
+        /// <summary>
+        /// Installs a camera that was not started through <see cref="SelectDevice"/>.
+        /// Resume tests use this because <see cref="WebCamTexture.Play"/> is not reliable in the Editor.
+        /// </summary>
+        internal void SetActiveCamera(WebCamTexture camera) => _activeCamera = camera;
 
         protected override async Task<bool> OnTestDeviceAsync(CameraDeviceInfo device, int msTimeout)
         {
@@ -199,22 +214,28 @@ namespace StreamVideo.Core.DeviceManagers
             RtcSession.PublisherVideoTrackChanged -= OnPublisherVideoTrackChanged;
             RtcSession.PublisherVideoSuspendedChanged -= OnPublisherVideoSuspendedChanged;
 
-            
+            _resumeCameraRecoveryPending = false;
             if (_activeCamera != null)
             {
-                if (_activeCamera.isPlaying)
+                if (_driver.IsPlaying(_activeCamera))
                 {
-                    _activeCamera.Stop();
+                    _driver.Stop(_activeCamera);
                 }
                 
-                Object.Destroy(_activeCamera);
+                _driver.Destroy(_activeCamera);
+                _activeCamera = null;
             }
             
             base.OnDisposing();
         }
 
+        internal const float ResumeCameraRetryWindowSeconds = 2f;
+
+        private readonly ICameraCaptureDriver _driver;
         private WebCamTexture _activeCamera;
         private Stopwatch _stopwatch;
+        private bool _resumeCameraRecoveryPending;
+        private float _resumeCameraUnsuspendTime;
 
         private bool IsNewInstanceNeeded(CameraDeviceInfo device, VideoResolution resolution, int fps = 30)
         {
@@ -249,15 +270,15 @@ namespace StreamVideo.Core.DeviceManagers
             }
             
             var capture = RtcSession.IsPublisherVideoPublished;
-            if (capture && !_activeCamera.isPlaying)
+            if (capture && !_driver.IsPlaying(_activeCamera))
             {
-                _activeCamera.Play();
+                _driver.Play(_activeCamera);
                 Client.SetCameraInputSource(_activeCamera);
             }
 
             if (!capture)
             {
-                _activeCamera.Stop();
+                _driver.Stop(_activeCamera);
             }
         }
 
@@ -277,12 +298,145 @@ namespace StreamVideo.Core.DeviceManagers
         
         private void OnPublisherVideoTrackIsEnabledChanged(bool isEnabled)
         {
+            if (!RtcSession.IsPublisherVideoPublished)
+            {
+                _resumeCameraRecoveryPending = false;
+            }
+
             UpdateVideoHandling();
             IsEnabledChanged.SafeInvoke(isEnabled, Logs);
         }
 
         private void OnPublisherVideoTrackChanged() => UpdateVideoHandling();
 
-        private void OnPublisherVideoSuspendedChanged() => UpdateVideoHandling();
+        private void OnPublisherVideoSuspendedChanged()
+        {
+            if (_activeCamera == null || !RtcSession.IsPublisherVideoPublished)
+            {
+                _resumeCameraRecoveryPending = false;
+                UpdateVideoHandling();
+                return;
+            }
+
+            UpdateVideoHandling();
+            if (_driver.IsPlaying(_activeCamera) && _driver.DidUpdateThisFrame(_activeCamera))
+            {
+                _resumeCameraRecoveryPending = false;
+                return;
+            }
+
+            _resumeCameraUnsuspendTime = _driver.UnscaledTime;
+            _resumeCameraRecoveryPending = true;
+        }
+
+        protected override void OnUpdate()
+        {
+            if (!_resumeCameraRecoveryPending)
+            {
+                return;
+            }
+
+            if (_activeCamera == null || !RtcSession.IsPublisherVideoPublished)
+            {
+                _resumeCameraRecoveryPending = false;
+                return;
+            }
+
+            if (!_driver.IsPlaying(_activeCamera))
+            {
+                _driver.Play(_activeCamera);
+            }
+
+            if (_driver.IsPlaying(_activeCamera) && _driver.DidUpdateThisFrame(_activeCamera))
+            {
+                _resumeCameraRecoveryPending = false;
+                return;
+            }
+
+            if (_driver.UnscaledTime - _resumeCameraUnsuspendTime < ResumeCameraRetryWindowSeconds)
+            {
+                return;
+            }
+
+            _resumeCameraRecoveryPending = false;
+            TryReplaceCameraAfterUnsuspend();
+        }
+
+        /// <summary>
+        /// Recreates the camera texture once when the resumed instance failed to deliver frames within
+        /// <see cref="ResumeCameraRetryWindowSeconds"/>. Keeps the previous instance if the replacement
+        /// does not start.
+        /// </summary>
+        private void TryReplaceCameraAfterUnsuspend()
+        {
+            var previous = _activeCamera;
+            if (_driver.IsPlaying(previous))
+            {
+                _driver.Stop(previous);
+            }
+
+            var deviceName = previous.deviceName;
+            var width = previous.requestedWidth;
+            var height = previous.requestedHeight;
+            var fps = Mathf.RoundToInt(previous.requestedFPS);
+            var replacement = _driver.Create(deviceName, width, height, fps);
+            _driver.Play(replacement);
+            if (!_driver.IsPlaying(replacement))
+            {
+                _driver.Stop(replacement);
+                _driver.Destroy(replacement);
+                _driver.Play(previous);
+                return;
+            }
+
+            // Assign before SetCameraInputSource. That call replaces the publisher track
+            // synchronously, and the track-changed handler plays whichever camera is active.
+            _activeCamera = replacement;
+            Client.SetCameraInputSource(replacement);
+            _driver.Destroy(previous);
+        }
+
+        internal interface ICameraCaptureDriver
+        {
+            float UnscaledTime { get; }
+            bool IsPlaying(WebCamTexture camera);
+            bool DidUpdateThisFrame(WebCamTexture camera);
+            void Play(WebCamTexture camera);
+            void Stop(WebCamTexture camera);
+            WebCamTexture Create(string deviceName, int width, int height, int fps);
+            void Destroy(WebCamTexture camera);
+        }
+
+        private sealed class DefaultCameraCaptureDriver : ICameraCaptureDriver
+        {
+            public static readonly DefaultCameraCaptureDriver Instance = new DefaultCameraCaptureDriver();
+
+            public float UnscaledTime => Time.unscaledTime;
+
+            public bool IsPlaying(WebCamTexture camera) => camera != null && camera.isPlaying;
+
+            public bool DidUpdateThisFrame(WebCamTexture camera) => camera != null && camera.didUpdateThisFrame;
+
+            public void Play(WebCamTexture camera) => camera.Play();
+
+            public void Stop(WebCamTexture camera)
+            {
+                if (camera.isPlaying)
+                {
+                    camera.Stop();
+                }
+            }
+
+            public WebCamTexture Create(string deviceName, int width, int height, int fps)
+                => new WebCamTexture(deviceName, width, height, fps);
+
+            public void Destroy(WebCamTexture camera)
+            {
+                if (camera != null)
+                {
+                    camera.SmartDestroy();
+                }
+            }
+        }
     }
 }

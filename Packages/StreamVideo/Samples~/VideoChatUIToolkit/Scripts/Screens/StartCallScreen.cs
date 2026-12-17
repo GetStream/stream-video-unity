@@ -71,7 +71,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         protected override void OnUpdate()
         {
-            _header.SetUser(App.LocalUserName);
+            _header.SetUser(App.LocalUserName, App.ConnectFailed);
             SubmitOnKeyboardDone();
             _keyboardAvoidance.Tick();
         }
@@ -137,7 +137,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         {
             DismissKeyboard();
             var callId = CallId;
-            if (_isBusy || callId.Length == 0 || !App.IsConnected)
+            if (_isBusy || callId.Length == 0)
             {
                 return;
             }
@@ -168,7 +168,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private async void OnStartNewCallClicked()
         {
             DismissKeyboard();
-            if (_isBusy || !App.IsConnected)
+            if (_isBusy)
             {
                 return;
             }
@@ -182,6 +182,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             catch (Exception e)
             {
                 Debug.LogException(e);
+                SetError("Something went wrong. Try again.");
             }
             finally
             {

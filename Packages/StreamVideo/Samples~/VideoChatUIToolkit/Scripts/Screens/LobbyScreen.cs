@@ -88,7 +88,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         {
             var client = App.Client;
             var userName = App.LocalUserName;
-            _header.SetUser(userName);
+            _header.SetUser(userName, App.ConnectFailed);
 
             var isCameraEnabled = client.VideoDeviceManager.IsEnabled;
             var isMicEnabled = client.AudioDeviceManager.IsEnabled;
@@ -136,11 +136,6 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         private void OnJoinClicked()
         {
-            if (!App.IsConnected)
-            {
-                return;
-            }
-
             App.JoinCallAsync(_callId, create: _isNewCall);
         }
 

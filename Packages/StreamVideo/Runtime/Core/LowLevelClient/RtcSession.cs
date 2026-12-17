@@ -998,6 +998,7 @@ namespace StreamVideo.Core.LowLevelClient
                     EnsureIOSAudioSessionReadyForVPIO($"{nameof(DoJoin)} StartAudioPlayback");
 
                     WebRTC.StartAudioPlayback(AudioOutputSampleRate);
+                    NoteNativeAudioPlaybackOpened();
 #endif
                 }
 
@@ -1168,6 +1169,7 @@ namespace StreamVideo.Core.LowLevelClient
                 // iOS order: stop playback + capture (closes the duplex VPIO unit),
                 // THEN deactivate AVAudioSession. Reverse order returns IsBusy.
                 WebRTC.StopAudioPlayback();
+                NoteNativeAudioPlaybackClosed();
 
 #if UNITY_IOS && !UNITY_EDITOR
                 if (Publisher?.PublisherAudioTrack != null)
@@ -1351,10 +1353,132 @@ namespace StreamVideo.Core.LowLevelClient
             {
 #if STREAM_NATIVE_AUDIO
                 WebRTC.StopAudioPlayback();
+                NoteNativeAudioPlaybackClosed();
                 EnsureIOSAudioSessionReadyForVPIO(nameof(TryRestartAudioPlayback));
                 WebRTC.StartAudioPlayback(AudioOutputSampleRate);
+                NoteNativeAudioPlaybackOpened();
 #endif
             }
+        }
+
+        internal enum AudioDeviceResumeStep
+        {
+            StopCapture,
+            ConfigureIosSession,
+            StartCapture,
+            StopPlayback,
+            StartPlayback,
+            ApplyPlaybackState
+        }
+
+        /// <summary>
+        /// Steps from the latest <see cref="RestartAudioDevicesAfterResume()"/> call.
+        /// Editor tests read this. The player also performs the steps on the native devices.
+        /// </summary>
+        internal IReadOnlyList<AudioDeviceResumeStep> LastAudioResumeActions => _audioResumeSteps;
+
+        /// <summary>
+        /// Stop-starts native capture when the microphone should be published, then stop-starts
+        /// playback and reapplies the current speaker mute. Does not send mute state and does not
+        /// change the user mute or suspension flags.
+        /// </summary>
+        internal virtual void RestartAudioDevicesAfterResume()
+            => RestartAudioDevicesAfterResume(UseNativeAudioBindings);
+
+        /// <summary>
+        /// <paramref name="nativeAudioInUse"/> is <see cref="UseNativeAudioBindings"/> on the player.
+        /// Editor tests pass true because that const is false in the Editor, where the native
+        /// calls are not compiled. The native stop and start run only when the const is true.
+        /// </summary>
+        internal void RestartAudioDevicesAfterResume(bool nativeAudioInUse)
+        {
+            _audioResumeSteps.Clear();
+            if (!nativeAudioInUse)
+            {
+                return;
+            }
+
+            // A still-published microphone is already "on", so UpdateAudioRecording would start
+            // without stopping. The device the lock tore down needs a stop first.
+            if (HasPublisherAudioTrackForResume()
+                && IsPublisherAudioPublished
+                && _activeAudioRecordingDevice.IsValid)
+            {
+                _audioResumeSteps.Add(AudioDeviceResumeStep.StopCapture);
+                _audioResumeSteps.Add(AudioDeviceResumeStep.ConfigureIosSession);
+                _audioResumeSteps.Add(AudioDeviceResumeStep.StartCapture);
+            }
+
+            // Opened at the end of a successful join and closed in StopAsync. DoJoin sets
+            // Joining for a rejoin while that device is still open, so call state is not the signal.
+            if (HasNativePlaybackForThisCall())
+            {
+                _audioResumeSteps.Add(AudioDeviceResumeStep.StopPlayback);
+                _audioResumeSteps.Add(AudioDeviceResumeStep.ConfigureIosSession);
+                _audioResumeSteps.Add(AudioDeviceResumeStep.StartPlayback);
+                _audioResumeSteps.Add(AudioDeviceResumeStep.ApplyPlaybackState);
+            }
+
+            if (UseNativeAudioBindings && _audioResumeSteps.Count > 0)
+            {
+                ApplyAudioResumeSteps();
+            }
+        }
+
+        /// <summary>
+        /// Tests override this. <see cref="AudioStreamTrack"/> needs the native audio device.
+        /// </summary>
+        protected virtual bool HasPublisherAudioTrackForResume() => HasPublisherAudioTrack;
+
+        /// <summary>
+        /// During an SFU migration the new publisher creates its track only after joining the new SFU,
+        /// so until then the migrating publisher's track is the one capturing.
+        /// </summary>
+        private AudioStreamTrack ResumeAudioTrack
+            => Publisher?.PublisherAudioTrack ?? _migratingFromPublisher?.PublisherAudioTrack;
+
+        private bool HasNativePlaybackForThisCall() => _nativeAudioPlaybackOpen;
+
+        private void NoteNativeAudioPlaybackOpened() => _nativeAudioPlaybackOpen = true;
+
+        private void NoteNativeAudioPlaybackClosed() => _nativeAudioPlaybackOpen = false;
+
+        /// <summary>
+        /// Editor tests set this. The player sets it beside the native playback start and stop.
+        /// </summary>
+        internal void SetNativeAudioPlaybackOpenForTests(bool open) => _nativeAudioPlaybackOpen = open;
+
+        private void ApplyAudioResumeSteps()
+        {
+#if STREAM_NATIVE_AUDIO
+            var track = ResumeAudioTrack;
+            for (var i = 0; i < _audioResumeSteps.Count; i++)
+            {
+                switch (_audioResumeSteps[i])
+                {
+                    case AudioDeviceResumeStep.StopCapture:
+                        track?.StopLocalAudioCapture();
+                        break;
+                    case AudioDeviceResumeStep.ConfigureIosSession:
+                        EnsureIOSAudioSessionReadyForVPIO(nameof(RestartAudioDevicesAfterResume));
+                        break;
+                    case AudioDeviceResumeStep.StartCapture:
+                        track?.StartLocalAudioCapture(-1, AudioInputSampleRate);
+                        break;
+                    case AudioDeviceResumeStep.StopPlayback:
+                        WebRTC.StopAudioPlayback();
+                        NoteNativeAudioPlaybackClosed();
+                        break;
+                    case AudioDeviceResumeStep.StartPlayback:
+                        WebRTC.StartAudioPlayback(AudioOutputSampleRate);
+                        NoteNativeAudioPlaybackOpened();
+                        break;
+                    case AudioDeviceResumeStep.ApplyPlaybackState:
+                        ApplyAudioPlaybackState();
+                        break;
+                }
+            }
+#endif
         }
 
         // Mutes the AudioMixer so the playback callback writes silence to the speakers.
@@ -1718,6 +1842,8 @@ namespace StreamVideo.Core.LowLevelClient
         private Camera _videoSceneInput;
 
         private MicrophoneDeviceInfo _activeAudioRecordingDevice;
+        private readonly List<AudioDeviceResumeStep> _audioResumeSteps = new List<AudioDeviceResumeStep>(7);
+        private bool _nativeAudioPlaybackOpen;
 
         private CancellationTokenSource _joinCallCts;
         private CancellationTokenSource _activeCallCts;

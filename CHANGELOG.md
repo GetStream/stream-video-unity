@@ -32,6 +32,7 @@ The public API is frozen for 1.0. Upgrade notes: https://getstream.io/video/docs
 
 ### Bug Fixes
 
+- Returning from background or screen lock on Android and iOS restarts microphone capture and speaker playback when the call should still be publishing audio, then applies the current speaker mute again. The restart does not send a mute update. Audio while the app is still in the background still requires `STREAM_VIDEO_BACKGROUND_AUDIO`. Video still does not publish during background
 - `ConnectUserAsync` fails with `TimeoutException` when the connection is not established within 10 seconds. Previously it could wait indefinitely
 - `ConnectUserAsync` fails with `StreamApiException` when the server rejects the connection, for example because of an invalid token. Previously it was cancelled or waited indefinitely
 - Cancelling the token passed to `ConnectUserAsync` now also cancels it while it waits for the server to accept the connection

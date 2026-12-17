@@ -3,13 +3,15 @@ using System.Collections;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using StreamVideo.Tests.Shared;
+using UnityEngine;
 using UnityEngine.TestTools;
 
 namespace StreamVideo.Tests.Editor
 {
     /// <summary>
-    /// Tests for <see cref="StreamVideo.Core.LowLevelClient.RtcSession"/> replacing the publisher video track
-    /// when video suspension clears.
+    /// Tests for <see cref="StreamVideo.Core.LowLevelClient.RtcSession"/> requesting a publisher video track
+    /// replacement when video suspension clears. The fake publisher has no peer connection, so these tests cover
+    /// when the replacement is requested, not the replacement itself.
     /// </summary>
     internal sealed class ResumePublisherVideoTests
     {
@@ -21,11 +23,23 @@ namespace StreamVideo.Tests.Editor
         {
             _harness?.Dispose();
             _harness = null;
+
+            if (_firstCamera != null)
+            {
+                Object.DestroyImmediate(_firstCamera);
+                _firstCamera = null;
+            }
+
+            if (_secondCamera != null)
+            {
+                Object.DestroyImmediate(_secondCamera);
+                _secondCamera = null;
+            }
         }
 
         [UnityTest]
-        public IEnumerator When_unsuspend_while_video_is_published_expect_video_track_replaced()
-            => When_unsuspend_while_video_is_published_expect_video_track_replaced_Async()
+        public IEnumerator When_unsuspend_while_video_is_published_expect_video_track_replacement_requested()
+            => When_unsuspend_while_video_is_published_expect_video_track_replacement_requested_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
@@ -33,7 +47,12 @@ namespace StreamVideo.Tests.Editor
             => When_unsuspend_while_video_is_disabled_expect_no_track_replacement_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
-        private async Task When_unsuspend_while_video_is_published_expect_video_track_replaced_Async()
+        [UnityTest]
+        public IEnumerator When_resume_handler_changes_camera_expect_no_second_track_replacement()
+            => When_resume_handler_changes_camera_expect_no_second_track_replacement_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        private async Task When_unsuspend_while_video_is_published_expect_video_track_replacement_requested_Async()
         {
             await _harness.ConnectAndJoinAsync();
             _harness.Session.TrySetPublisherVideoTrackEnabled(true);
@@ -72,7 +91,28 @@ namespace StreamVideo.Tests.Editor
                 "Resume does not replace a track when video is not published.");
         }
 
+        private async Task When_resume_handler_changes_camera_expect_no_second_track_replacement_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            _firstCamera = new WebCamTexture();
+            _secondCamera = new WebCamTexture();
+            _harness.Session.VideoInput = _firstCamera;
+            _harness.Session.TrySetPublisherVideoTrackEnabled(true);
+            var publisher = _harness.PeerConnections.CurrentPublisher;
+
+            _harness.Session.SetPublisherVideoSuspended(true);
+            _harness.Session.PublisherVideoSuspendedChanged += () => _harness.Session.VideoInput = _secondCamera;
+            _harness.Session.SetPublisherVideoSuspended(false);
+
+            Assert.That(_harness.Session.IsPublisherVideoPublished, Is.True,
+                "Clearing suspension publishes video again.");
+            Assert.That(publisher.ReplaceVideoTrackFromCurrentInputCount, Is.EqualTo(0),
+                "A camera change during resume already replaced the track through VideoInputChanged.");
+        }
+
         private RtcSessionRecoveryHarness _harness;
+        private WebCamTexture _firstCamera;
+        private WebCamTexture _secondCamera;
     }
 }
 #endif

@@ -59,6 +59,7 @@ ExportedObj/
 sysinfo.txt
 
 # Builds
+/Builds/AdbTest/
 *.apk
 *.aab
 *.unitypackage

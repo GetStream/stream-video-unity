@@ -1,0 +1,16 @@
+{
+    "name": "StreamVideo.DevTools.AdbTestHook.Editor",
+    "rootNamespace": "StreamVideo.DevTools.Editor",
+    "references": [],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

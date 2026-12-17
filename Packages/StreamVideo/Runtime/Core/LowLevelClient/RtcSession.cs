@@ -1422,8 +1422,14 @@ namespace StreamVideo.Core.LowLevelClient
         /// <summary>
         /// Tests override this. <see cref="AudioStreamTrack"/> needs the native audio device.
         /// </summary>
-        protected virtual bool HasPublisherAudioTrackForResume()
-            => Publisher?.PublisherAudioTrack != null;
+        protected virtual bool HasPublisherAudioTrackForResume() => HasPublisherAudioTrack;
+
+        /// <summary>
+        /// During an SFU migration the new publisher creates its track only after joining the new SFU,
+        /// so until then the migrating publisher's track is the one capturing.
+        /// </summary>
+        private AudioStreamTrack ResumeAudioTrack
+            => Publisher?.PublisherAudioTrack ?? _migratingFromPublisher?.PublisherAudioTrack;
 
         private bool HasNativePlaybackForThisCall() => _nativeAudioPlaybackOpen;
 
@@ -1439,7 +1445,7 @@ namespace StreamVideo.Core.LowLevelClient
         private void ApplyAudioResumeSteps()
         {
 #if STREAM_NATIVE_AUDIO
-            var track = Publisher?.PublisherAudioTrack;
+            var track = ResumeAudioTrack;
             for (var i = 0; i < _audioResumeSteps.Count; i++)
             {
                 switch (_audioResumeSteps[i])

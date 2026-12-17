@@ -13,7 +13,8 @@ namespace StreamVideo.DevTools.Editor
     /// <summary>
     /// Development players of the UI Toolkit sample for the call-recovery device runs in
     /// <c>docs/specs/2026-12-16-android-adb-call-recovery-stress.md</c>.
-    /// Player defines and the settings each item needs are applied for the build only and restored afterwards.
+    /// Player defines and the Android player settings are applied for the build only and restored afterwards.
+    /// iOS automatic signing is left on. Turning it back off stores the Unity 6 value that ignores the Xcode default.
     /// </summary>
     internal static class AdbTestBuildMenu
     {
@@ -52,35 +53,31 @@ namespace StreamVideo.DevTools.Editor
         [MenuItem(MenuPath + "Build iOS development player and open Xcode")]
         private static void BuildIOS()
         {
-            // The team stays in the project's Player Settings. It is not stored here because this repository is public.
+            // The getter also returns the team from Preferences > Xcode Default Settings when Player Settings
+            // leave it empty. The team is not stored here because this repository is public.
             var teamId = PlayerSettings.iOS.appleDeveloperTeamID;
             if (string.IsNullOrEmpty(teamId) && !EditorUtility.DisplayDialog(DialogTitle,
-                    "No Signing Team ID is set in Player Settings > iOS > Other Settings. " +
-                    "Set it to have the Xcode project signed automatically, or choose a team in Xcode before running.",
+                    "No Signing Team ID is set in Player Settings > iOS, or in Preferences > External Tools > " +
+                    "Xcode Default Settings. Set one to have the Xcode project signed automatically, " +
+                    "or choose a team in Xcode before running.",
                     "Build anyway", "Cancel"))
             {
                 return;
             }
 
-            var automaticSigning = PlayerSettings.iOS.appleEnableAutomaticSigning;
-            try
+            // Unity 6 stores this as 0 (follow the Xcode default), 1 (automatic), or 2 (off).
+            // Assigning false writes 2, which turns automatic signing off for the next build.
+            // Leave it on so the exported project keeps ProvisioningStyle = Automatic.
+            if (!string.IsNullOrEmpty(teamId))
             {
-                // Unity writes the team and automatic signing into the Xcode project, so it runs on a device as is.
-                if (!string.IsNullOrEmpty(teamId))
-                {
-                    PlayerSettings.iOS.appleEnableAutomaticSigning = true;
-                }
-
-                var outputPath = OutputRoot + "/iOS";
-                if (Build(BuildTarget.iOS, BuildTargetGroup.iOS, outputPath, BuildOptions.None,
-                        "STREAM_VIDEO_ADB_TEST_HOOK", "STREAM_DEBUG_ENABLED"))
-                {
-                    OpenInXcode(outputPath);
-                }
+                PlayerSettings.iOS.appleEnableAutomaticSigning = true;
             }
-            finally
+
+            var outputPath = OutputRoot + "/iOS";
+            if (Build(BuildTarget.iOS, BuildTargetGroup.iOS, outputPath, BuildOptions.None,
+                    "STREAM_VIDEO_ADB_TEST_HOOK", "STREAM_DEBUG_ENABLED"))
             {
-                PlayerSettings.iOS.appleEnableAutomaticSigning = automaticSigning;
+                OpenInXcode(outputPath);
             }
         }
 

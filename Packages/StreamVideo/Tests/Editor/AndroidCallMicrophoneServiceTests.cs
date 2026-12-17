@@ -4,6 +4,8 @@ using System.IO;
 using System.Linq;
 using System.Xml.Linq;
 using NUnit.Framework;
+using StreamVideo.Core.Platform;
+using UnityEditor;
 using UnityEngine;
 
 namespace StreamVideo.Tests.Editor
@@ -14,10 +16,10 @@ namespace StreamVideo.Tests.Editor
     internal sealed class AndroidCallMicrophoneServiceTests
     {
         [Test]
-        public void When_manifest_merged_expect_microphone_foreground_service_only()
+        public void When_reading_gradle_library_manifest_expect_microphone_foreground_service_only()
         {
             var document = XDocument.Load(PackageFile("Runtime", "Libs", "DeviceManagers", "Plugins", "Android",
-                "AndroidManifest.xml"));
+                "StreamCallMicrophone.androidlib", "src", "main", "AndroidManifest.xml"));
             XNamespace android = "http://schemas.android.com/apk/res/android";
 
             var permissions = document.Descendants("uses-permission")
@@ -46,6 +48,16 @@ namespace StreamVideo.Tests.Editor
                 "The foreground service type is microphone only.");
             Assert.That(service.Attribute(android + "stopWithTask"), Is.Null,
                 "stopWithTask would stop the service without onTaskRemoved, so a start already in flight could stay up.");
+        }
+
+        [Test]
+        public void When_background_audio_disabled_expect_microphone_plugin_excluded()
+        {
+            var importer = AssetImporter.GetAtPath("Packages/io.getstream.video/Runtime/Libs/DeviceManagers/" +
+                "Plugins/Android/StreamCallMicrophone.androidlib") as PluginImporter;
+            Assert.That(importer, Is.Not.Null, "The microphone library must be imported as an Android plugin.");
+            Assert.That(importer.DefineConstraints, Does.Contain("!" + MobileBackgroundAudio.DisableDefine),
+                "Opting out must exclude the service and its permissions from the app.");
         }
 
         [Test]
@@ -81,8 +93,14 @@ namespace StreamVideo.Tests.Editor
                 "A start after the task is removed must not bring the service back.");
             Assert.That(java, Does.Contain("clearTaskRemoved"),
                 "Returning to the app clears the task-removed block.");
-            Assert.That(client, Does.Contain("isTaskRemoved"),
-                "C# must not call startForegroundService after the task is removed.");
+            Assert.That(java, Does.Contain("boolean requestStart(Context context)"),
+                "Unity needs an unambiguous boolean result for the service start request.");
+            Assert.That(java, Does.Contain("context.startForegroundService(intent)"),
+                "Java must resolve Android's ComponentName-returning API instead of a void JNI call.");
+            Assert.That(java, Does.Contain("context.startService(intent)"),
+                "Android versions before API 26 still need the legacy service start.");
+            Assert.That(java, Does.Contain("if (component == null)"),
+                "A missing service is not an accepted start.");
             Assert.That(client, Does.Contain("clearTaskRemoved"),
                 "Resume clears the task-removed block before the service can start again.");
             Assert.That(java.IndexOf("startForeground(NOTIFICATION_ID", StringComparison.Ordinal),
@@ -98,8 +116,8 @@ namespace StreamVideo.Tests.Editor
                 "A new start clears a previous failure before the service is asked to stay up.");
             Assert.That(client, Does.Contain("hasStartFailed"),
                 "C# reads the failed-start flag before it starts the service again.");
-            Assert.That(client, Does.Contain("requestStart"),
-                "C# records an accepted start before onStartCommand runs.");
+            Assert.That(client, Does.Contain("service.CallStatic<bool>(\"requestStart\", activity)"),
+                "The keeper needs the Java start result before onStartCommand runs.");
             Assert.That(client, Does.Contain("requestStop"),
                 "C# stops the service without waiting for isRunning.");
             Assert.That(client, Does.Not.Contain("return running"),

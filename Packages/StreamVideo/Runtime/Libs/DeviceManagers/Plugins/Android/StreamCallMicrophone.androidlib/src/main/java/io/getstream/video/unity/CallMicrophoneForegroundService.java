@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
@@ -48,11 +49,7 @@ public final class CallMicrophoneForegroundService extends Service {
         taskRemoved = false;
     }
 
-    /**
-     * Records that the call wants the service. {@code startForegroundService} returns before
-     * {@code onStartCommand}, so {@link #isRunning()} is still false for that gap.
-     * Does nothing after the task is removed until {@link #clearTaskRemoved()}.
-     */
+    /** Records a pending start for callers that launch the service themselves. */
     public static void requestStart() {
         if (taskRemoved) {
             return;
@@ -60,6 +57,32 @@ public final class CallMicrophoneForegroundService extends Service {
 
         startFailed = false;
         keepAlive = true;
+    }
+
+    /**
+     * Returns true when Android accepts the request, before {@code onStartCommand} runs.
+     * Keep the ComponentName-returning Android calls here so Unity only needs a boolean JNI call.
+     * Does nothing after the task is removed until {@link #clearTaskRemoved()}.
+     */
+    public static boolean requestStart(Context context) {
+        requestStart();
+        if (isTaskRemoved() || !keepAlive) {
+            return false;
+        }
+
+        try {
+            Intent intent = new Intent(context, CallMicrophoneForegroundService.class);
+            ComponentName component = Build.VERSION.SDK_INT >= 26
+                    ? context.startForegroundService(intent)
+                    : context.startService(intent);
+            if (component == null) {
+                throw new IllegalStateException("Android could not resolve the call microphone service.");
+            }
+            return true;
+        } catch (RuntimeException error) {
+            keepAlive = false;
+            throw error;
+        }
     }
 
     /**

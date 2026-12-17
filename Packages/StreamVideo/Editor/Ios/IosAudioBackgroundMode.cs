@@ -1,10 +1,8 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Xml;
 using System.Xml.Linq;
-using StreamVideo.Core.Platform;
 
 namespace StreamVideo.EditorTools.Ios
 {
@@ -18,29 +16,9 @@ namespace StreamVideo.EditorTools.Ios
     /// <summary>
     /// Adds <c>audio</c> to <c>UIBackgroundModes</c> without removing modes the app already declared.
     /// Does not add <c>voip</c>. A value that is not an array is left untouched.
-    /// <see cref="IsEnabled"/> is the build opt-in (<see cref="BackgroundAudioOptIn.Define"/>).
-    /// <see cref="TryEnsure"/> does not read it.
     /// </summary>
     internal static class IosAudioBackgroundMode
     {
-        public static bool IsEnabled(IEnumerable<string> scriptingDefines)
-        {
-            if (scriptingDefines == null)
-            {
-                return false;
-            }
-
-            foreach (var define in scriptingDefines)
-            {
-                if (define != null && define.Trim() == BackgroundAudioOptIn.Define)
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
         public static IosAudioBackgroundModeResult TryEnsure(string plistXml, out string updated)
         {
             updated = plistXml;

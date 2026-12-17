@@ -41,7 +41,7 @@ namespace StreamVideo.DevTools.Editor
                 // Installs and launches on the device chosen as Run Device in Build Settings.
                 Build(BuildTarget.Android, BuildTargetGroup.Android,
                     OutputRoot + "/Android/stream-video-adbtest.apk", BuildOptions.AutoRunPlayer,
-                    "STREAM_VIDEO_ADB_TEST_HOOK", "STREAM_DEBUG_ENABLED", "STREAM_VIDEO_BACKGROUND_AUDIO");
+                    "STREAM_VIDEO_ADB_TEST_HOOK", "STREAM_DEBUG_ENABLED");
             }
             finally
             {

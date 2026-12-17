@@ -370,11 +370,12 @@ namespace StreamVideo.DevTools
 
             // Awaited here, not through the async void VideoChatApp.LeaveCall, so the queue knows when it ends.
             // LeaveAsync logs its failures instead of throwing. VideoChatApp.OnCallEnded resets the UI.
+            // ActiveCall stays set after a failed join, so the outcome is read from _call, which CallEnded clears.
             _leaveBusy = true;
             try
             {
                 await activeCall.LeaveAsync();
-                if (client.ActiveCall == activeCall)
+                if (_call != null)
                 {
                     CommandFailed("leave", "leave-failed");
                 }
@@ -417,7 +418,9 @@ namespace StreamVideo.DevTools
             try
             {
                 // LeaveAsync and VideoChatApp.JoinCallAsync log their failures instead of throwing,
-                // so each step is checked through ActiveCall. VideoChatApp.OnCallEnded resets the UI.
+                // so each step is checked through _call. ActiveCall cannot be used: a failed join leaves it set.
+                // Only CallStarted after a successful join sets _call, and CallEnded clears it.
+                // VideoChatApp.OnCallEnded resets the UI.
                 var activeCall = client.ActiveCall;
                 if (activeCall != null)
                 {
@@ -427,7 +430,7 @@ namespace StreamVideo.DevTools
                         return;
                     }
 
-                    if (client.ActiveCall != null)
+                    if (_call != null)
                     {
                         CommandFailed("join", "leave-failed");
                         return;
@@ -436,7 +439,7 @@ namespace StreamVideo.DevTools
 
                 // A UI join still in flight can make this join fail. That is reported as not-joined.
                 await _app.JoinCallAsync(callId, false);
-                var joinedCall = client.ActiveCall;
+                var joinedCall = _call;
                 if (!_leaveDuringJoin && (joinedCall == null || joinedCall.Id != callId))
                 {
                     CommandFailed("join", "not-joined");

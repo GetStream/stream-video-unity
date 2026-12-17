@@ -3188,8 +3188,6 @@ namespace StreamVideo.Core.LowLevelClient
             => ((ISfuClient)this).RpcCallAsync(request, rpcCallAsync, debugRequestName, cancellationToken, getError,
                 preLog, postLog);
 
-        //StreamTodo: implement retry strategy like in Android SDK
-        //If possible, take into account if we the update is still valid e.g. 
         async Task<TResponse> ISfuClient.RpcCallAsync<TRequest, TResponse>(TRequest request,
             Func<HttpClient, TRequest, CancellationToken, Task<TResponse>> rpcCallAsync, string debugRequestName,
             CancellationToken cancellationToken, Func<TResponse, StreamVideo.v1.Sfu.Models.Error> getError,
@@ -3222,8 +3220,13 @@ namespace StreamVideo.Core.LowLevelClient
             }
 #endif
 
-            // StreamTODO: Add multiple retries
-            var response = await rpcCallAsync(_httpClient, request, cancellationToken);
+            var httpClient = _httpClient;
+            var sessionVersion = SessionVersion;
+            var response = await RunSfuRpcWithRetryAsync(ct => rpcCallAsync(httpClient, request, ct), getError,
+                allowRetry: debugRequestName != nameof(GeneratedAPI.SendStats),
+                isSameSession: () => SessionVersion == sessionVersion && _httpClient == httpClient,
+                delayAsync: Task.Delay, fastFailureLimit: SfuRpcFastFailureLimit, logs: _logs,
+                debugRequestName: debugRequestName, cancellationToken: cancellationToken);
 
             if (!skipTracing)
             {
@@ -3260,6 +3263,122 @@ namespace StreamVideo.Core.LowLevelClient
 #endif
 
             return response;
+        }
+
+        internal const int SfuRpcMaxAttempts = 3;
+
+        /// <summary>
+        /// Index i is the wait before attempt i + 2.
+        /// </summary>
+        internal static readonly TimeSpan[] SfuRpcRetryDelays =
+        {
+            TimeSpan.FromMilliseconds(250),
+            TimeSpan.FromMilliseconds(500)
+        };
+
+        /// <summary>
+        /// The SFU HttpClient keeps the default 100 s timeout, and a TCP connect can fail only after the
+        /// OS timeout. Retrying such slow failures would hold the join and publisher negotiation for minutes.
+        /// </summary>
+        internal static readonly TimeSpan SfuRpcFastFailureLimit = TimeSpan.FromSeconds(10);
+
+        /// <summary>
+        /// Retries an SFU RPC whose error has ShouldRetry, or that failed fast with <see cref="HttpRequestException"/>.
+        /// Timeouts and cancellation are never retried. When retrying stops, the last response is returned
+        /// or the last exception rethrown, as a single attempt would.
+        /// </summary>
+        internal static async Task<TResponse> RunSfuRpcWithRetryAsync<TResponse>(
+            Func<CancellationToken, Task<TResponse>> attemptAsync,
+            Func<TResponse, StreamVideo.v1.Sfu.Models.Error> getError, bool allowRetry, Func<bool> isSameSession,
+            Func<TimeSpan, CancellationToken, Task> delayAsync, TimeSpan fastFailureLimit, ILogs logs,
+            string debugRequestName, CancellationToken cancellationToken)
+        {
+            for (var attempt = 1;; attempt++)
+            {
+                var canRetry = allowRetry && attempt < SfuRpcMaxAttempts;
+                var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+                TResponse response;
+                try
+                {
+                    response = await attemptAsync(cancellationToken);
+                }
+                catch (HttpRequestException e) when (canRetry && stopwatch.Elapsed < fastFailureLimit)
+                {
+                    if (!await TryWaitBeforeSfuRpcRetryAsync(attempt, "transport failure: " + e.Message,
+                            isSameSession, delayAsync, logs, debugRequestName, cancellationToken))
+                    {
+                        throw;
+                    }
+
+                    continue;
+                }
+
+                if (!canRetry)
+                {
+                    return response;
+                }
+
+                var error = getError(response);
+                if (!IsRetryableSfuError(error))
+                {
+                    return response;
+                }
+
+                if (!await TryWaitBeforeSfuRpcRetryAsync(attempt,
+                        "SFU error code: " + error.Code + ", message: " + error.Message, isSameSession, delayAsync,
+                        logs, debugRequestName, cancellationToken))
+                {
+                    return response;
+                }
+            }
+        }
+
+        /// <summary>
+        /// The SFU can set ShouldRetry on these, but a retry cannot succeed because the session or call is gone.
+        /// </summary>
+        internal static bool IsRetryableSfuError(StreamVideo.v1.Sfu.Models.Error error)
+        {
+            if (error == null || !error.ShouldRetry)
+            {
+                return false;
+            }
+
+            switch (error.Code)
+            {
+                case StreamVideo.v1.Sfu.Models.ErrorCode.ParticipantNotFound:
+                case StreamVideo.v1.Sfu.Models.ErrorCode.ParticipantSignalLost:
+                case StreamVideo.v1.Sfu.Models.ErrorCode.ParticipantMediaTransportFailure:
+                case StreamVideo.v1.Sfu.Models.ErrorCode.ParticipantReconnectFailed:
+                case StreamVideo.v1.Sfu.Models.ErrorCode.CallNotFound:
+                    return false;
+                default:
+                    return true;
+            }
+        }
+
+        private static async Task<bool> TryWaitBeforeSfuRpcRetryAsync(int failedAttempt, string reason,
+            Func<bool> isSameSession, Func<TimeSpan, CancellationToken, Task> delayAsync, ILogs logs,
+            string debugRequestName, CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested || !isSameSession())
+            {
+                return false;
+            }
+
+            var delay = SfuRpcRetryDelays[failedAttempt - 1];
+            logs.Warning($"[RPC Call: {debugRequestName}] Attempt {failedAttempt}/{SfuRpcMaxAttempts} failed, " +
+                         $"retrying in {delay.TotalMilliseconds:0} ms. Reason: {reason}");
+
+            try
+            {
+                await delayAsync(delay, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+
+            return !cancellationToken.IsCancellationRequested && isSameSession();
         }
 
         /// <summary>

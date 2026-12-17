@@ -109,6 +109,8 @@ namespace StreamVideo.Core.DeviceManagers
         /// Get the instance of <see cref="WebCamTexture"/> for the selected device. This is useful if you want to 
         ///
         /// This can change whenever a selected device is changed. Subscribe to <see cref="DeviceManagerBase{TDeviceInfo}.SelectedDeviceChanged"/> to get notified when the selected device changes.
+        /// On Android and iOS it can also change without that event when the camera has to be recreated after returning from background.
+        /// <see cref="GetLocalPreviewTexture"/> keeps the same instance in both cases.
         /// </summary>
         public WebCamTexture GetSelectedDeviceWebCamTexture() => _activeCamera;
 
@@ -235,7 +237,8 @@ namespace StreamVideo.Core.DeviceManagers
         private WebCamTexture _activeCamera;
         private Stopwatch _stopwatch;
         private bool _resumeCameraRecoveryPending;
-        private float _resumeCameraUnsuspendTime;
+        private bool _resumeCameraRestarted;
+        private float? _resumeCameraWindowStart;
 
         private bool IsNewInstanceNeeded(CameraDeviceInfo device, VideoResolution resolution, int fps = 30)
         {
@@ -325,7 +328,10 @@ namespace StreamVideo.Core.DeviceManagers
                 return;
             }
 
-            _resumeCameraUnsuspendTime = _driver.UnscaledTime;
+            // Unity time read inside OnApplicationPause can predate the background period,
+            // so the window starts on the first Update after resume.
+            _resumeCameraWindowStart = null;
+            _resumeCameraRestarted = false;
             _resumeCameraRecoveryPending = true;
         }
 
@@ -353,8 +359,26 @@ namespace StreamVideo.Core.DeviceManagers
                 return;
             }
 
-            if (_driver.UnscaledTime - _resumeCameraUnsuspendTime < ResumeCameraRetryWindowSeconds)
+            var now = _driver.UnscaledTime;
+            if (!_resumeCameraWindowStart.HasValue)
             {
+                _resumeCameraWindowStart = now;
+                return;
+            }
+
+            if (now - _resumeCameraWindowStart.Value < ResumeCameraRetryWindowSeconds)
+            {
+                return;
+            }
+
+            // Restart the same instance first. Callers holding GetSelectedDeviceWebCamTexture()
+            // get no event when the texture is replaced.
+            if (!_resumeCameraRestarted)
+            {
+                _resumeCameraRestarted = true;
+                _resumeCameraWindowStart = now;
+                _driver.Stop(_activeCamera);
+                _driver.Play(_activeCamera);
                 return;
             }
 
@@ -363,9 +387,9 @@ namespace StreamVideo.Core.DeviceManagers
         }
 
         /// <summary>
-        /// Recreates the camera texture once when the resumed instance failed to deliver frames within
-        /// <see cref="ResumeCameraRetryWindowSeconds"/>. Keeps the previous instance if the replacement
-        /// does not start.
+        /// Recreates the camera texture once when the resumed instance, restarted once, still failed to deliver
+        /// frames within <see cref="ResumeCameraRetryWindowSeconds"/>. Keeps the previous instance if the
+        /// replacement does not start.
         /// </summary>
         private void TryReplaceCameraAfterUnsuspend()
         {

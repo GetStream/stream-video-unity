@@ -32,7 +32,7 @@ The public API is frozen for 1.0. Upgrade notes: https://getstream.io/video/docs
 
 ### Bug Fixes
 
-- Returning from background retries starting the active camera if the OS is still unlocking, and replaces the camera texture only when the resumed camera produces no frames within 2 seconds. Video still does not publish while the app is backgrounded. Audio during background still requires `STREAM_VIDEO_BACKGROUND_AUDIO`.
+- Returning from background retries starting the active camera if the OS is still unlocking. If it produces no frames within 2 seconds, the same camera texture is restarted once. Only if it still produces no frames after another 2 seconds is the texture replaced. `GetSelectedDeviceWebCamTexture()` then returns the new texture without raising `SelectedDeviceChanged`. `GetLocalPreviewTexture()` is unaffected. Video still does not publish while the app is backgrounded. Audio during background still requires `STREAM_VIDEO_BACKGROUND_AUDIO`.
 - Returning from background or screen lock on Android and iOS restarts microphone capture and speaker playback when the call should still be publishing audio, then applies the current speaker mute again. The restart does not send a mute update. Audio while the app is still in the background still requires `STREAM_VIDEO_BACKGROUND_AUDIO`. Video still does not publish during background
 - `ConnectUserAsync` fails with `TimeoutException` when the connection is not established within 10 seconds. Previously it could wait indefinitely
 - `ConnectUserAsync` fails with `StreamApiException` when the server rejects the connection, for example because of an invalid token. Previously it was cancelled or waited indefinitely

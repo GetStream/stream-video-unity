@@ -35,6 +35,8 @@ namespace StreamVideo.Core.DeviceManagers
         /// Get the instance of <see cref="WebCamTexture"/> for the selected device. This is useful if you want to 
         ///
         /// This can change whenever a selected device is changed. Subscribe to <see cref="DeviceManagerBase{TDeviceInfo}.SelectedDeviceChanged"/> to get notified when the selected device changes.
+        /// On Android and iOS it can also change without that event when the camera has to be recreated after returning from background.
+        /// <see cref="GetLocalPreviewTexture"/> keeps the same instance in both cases.
         /// </summary>
         WebCamTexture GetSelectedDeviceWebCamTexture();
 

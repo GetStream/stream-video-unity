@@ -83,15 +83,18 @@ namespace StreamVideo.Tests.Editor
             Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.SameAs(camera),
                 "The existing WebCamTexture instance stays selected on resume.");
 
-            _driver.UnscaledTime = 0.2f;
             _driver.SetDidUpdateThisFrame(camera, true);
-            _manager.Update();
+            UpdateAt(0.2f);
+            var playCountAfterFrame = _driver.GetPlayCount(camera);
 
-            _driver.UnscaledTime = StreamVideoDeviceManager.ResumeCameraRetryWindowSeconds + 1f;
-            _manager.Update();
+            UpdateAt(Window);
+            UpdateAt(2 * Window);
+            UpdateAt(3 * Window);
 
+            Assert.That(_driver.GetPlayCount(camera), Is.EqualTo(playCountAfterFrame),
+                "A camera that delivers frames is not restarted.");
             Assert.That(_driver.Created, Is.Empty,
-                "A camera that resumes and delivers frames within the window is not replaced.");
+                "A camera that resumes and delivers frames is not replaced.");
             Assert.That(_driver.Destroyed, Is.Empty,
                 "The resumed camera is not destroyed.");
             Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.SameAs(camera),
@@ -114,26 +117,85 @@ namespace StreamVideo.Tests.Editor
             var playCountAfterResume = _driver.GetPlayCount(camera);
 
             _driver.NextPlaySucceeds = true;
-            _driver.UnscaledTime = 0.5f;
             _driver.SetDidUpdateThisFrame(camera, true);
-            _manager.Update();
+            UpdateAt(0.5f);
 
             Assert.That(_driver.GetPlayCount(camera), Is.EqualTo(playCountAfterResume + 1),
                 "OnUpdate retries Play on the existing camera when the initial resume Play did not start it.");
             Assert.That(_driver.IsPlaying(camera), Is.True,
                 "The retry starts the existing camera.");
 
-            _driver.UnscaledTime = StreamVideoDeviceManager.ResumeCameraRetryWindowSeconds + 1f;
-            _manager.Update();
+            UpdateAt(3 * Window);
 
             Assert.That(_driver.Created, Is.Empty,
-                "Once the existing camera starts and delivers a frame inside the window, no replacement is created.");
+                "Once the existing camera starts and delivers a frame, no replacement is created.");
             Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.SameAs(camera),
                 "The existing camera texture is preserved.");
         }
 
         [Test]
-        public void When_unsuspend_and_camera_delivers_no_frames_within_window_expect_new_texture_assigned_after_window()
+        public void When_first_update_comes_long_after_resume_callback_expect_window_to_start_on_first_update()
+        {
+            PublishVideo();
+            var camera = InstallPlayingCamera();
+            Suspend();
+            _driver.SetDidUpdateThisFrame(camera, false);
+            _driver.UnscaledTime = 0f;
+            Resume();
+            var playCountAfterResume = _driver.GetPlayCount(camera);
+
+            UpdateAt(100f);
+            UpdateAt(100f + Window - 0.1f);
+
+            Assert.That(_driver.GetPlayCount(camera), Is.EqualTo(playCountAfterResume),
+                "Time read in the pause callback does not count toward the window, so the camera is not restarted yet.");
+            Assert.That(_driver.Created, Is.Empty,
+                "Time read in the pause callback does not count toward the window, so no replacement is created.");
+            Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.SameAs(camera),
+                "The existing camera stays selected while the window runs.");
+        }
+
+        [Test]
+        public void When_camera_delivers_no_frames_within_window_expect_same_texture_restarted_once()
+        {
+            PublishVideo();
+            var camera = InstallPlayingCamera();
+            Suspend();
+            _driver.SetDidUpdateThisFrame(camera, false);
+            Resume();
+            var playCountAfterResume = _driver.GetPlayCount(camera);
+
+            UpdateAt(0f);
+            UpdateAt(Window - 0.1f);
+
+            Assert.That(_driver.GetPlayCount(camera), Is.EqualTo(playCountAfterResume),
+                "Inside the window, Update waits for the playing camera instead of restarting it.");
+
+            UpdateAt(Window);
+
+            Assert.That(_driver.GetPlayCount(camera), Is.EqualTo(playCountAfterResume + 1),
+                "When no frame arrives within the window, the same camera is restarted once.");
+            Assert.That(_driver.IsPlaying(camera), Is.True,
+                "The restarted camera is playing.");
+            Assert.That(_driver.Created, Is.Empty,
+                "The restart does not allocate a replacement texture.");
+            Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.SameAs(camera),
+                "The restart keeps the existing texture selected.");
+
+            _driver.SetDidUpdateThisFrame(camera, true);
+            UpdateAt(Window + 0.1f);
+            UpdateAt(3 * Window);
+
+            Assert.That(_driver.GetPlayCount(camera), Is.EqualTo(playCountAfterResume + 1),
+                "A restarted camera that delivers frames is not restarted again.");
+            Assert.That(_driver.Created, Is.Empty,
+                "A restarted camera that delivers frames is not replaced.");
+            Assert.That(_driver.Destroyed, Is.Empty,
+                "A restarted camera that delivers frames is not destroyed.");
+        }
+
+        [Test]
+        public void When_restarted_camera_delivers_no_frames_expect_new_texture_assigned_after_second_window()
         {
             PublishVideo();
             var previous = InstallPlayingCamera();
@@ -148,19 +210,19 @@ namespace StreamVideo.Tests.Editor
             _order.Clear();
             _activeDuringAssign.Clear();
 
-            _driver.UnscaledTime = 1f;
-            _manager.Update();
+            UpdateAt(0f);
+            UpdateAt(Window);
+            UpdateAt(2 * Window - 0.1f);
 
             Assert.That(_driver.Created, Is.Empty,
-                "Before the 2 second window expires, Update waits for the existing camera rather than replacing it.");
+                "Before the window after the restart expires, Update waits for the restarted camera.");
             Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.SameAs(previous),
-                "The existing camera remains active while inside the retry window.");
+                "The existing camera remains active while the window after the restart runs.");
 
-            _driver.UnscaledTime = StreamVideoDeviceManager.ResumeCameraRetryWindowSeconds;
-            _manager.Update();
+            UpdateAt(2 * Window);
 
             Assert.That(_driver.Created, Has.Count.EqualTo(1),
-                "When no frame arrives within the 2 second window, one replacement texture is allocated.");
+                "When the restarted camera delivers no frame within the window, one replacement texture is allocated.");
             var created = _driver.Created[0];
             Assert.That(created.DeviceName, Is.EqualTo(deviceName),
                 "The replacement camera uses the stalled camera's device name.");
@@ -183,8 +245,8 @@ namespace StreamVideo.Tests.Editor
             Assert.That(_driver.Destroyed, Is.EqualTo(new[] { previous }),
                 "The stalled camera is destroyed after the replacement is assigned.");
 
-            _driver.UnscaledTime = StreamVideoDeviceManager.ResumeCameraRetryWindowSeconds + 1f;
-            _manager.Update();
+            UpdateAt(3 * Window);
+            UpdateAt(4 * Window);
 
             Assert.That(_driver.Created, Has.Count.EqualTo(1),
                 "Later Updates do not allocate another replacement camera.");
@@ -198,14 +260,15 @@ namespace StreamVideo.Tests.Editor
             Suspend();
             _driver.SetDidUpdateThisFrame(previous, false);
             Resume();
+            UpdateAt(0f);
+            UpdateAt(Window);
             _client.ClearReceivedCalls();
 
             _driver.NextPlaySucceeds = false;
-            _driver.UnscaledTime = StreamVideoDeviceManager.ResumeCameraRetryWindowSeconds;
-            _manager.Update();
+            UpdateAt(2 * Window);
 
             Assert.That(_driver.Created, Has.Count.EqualTo(1),
-                "The fallback allocates one candidate camera after the window expires.");
+                "The fallback allocates one candidate camera after the window following the restart expires.");
             var failedCandidate = _driver.Created[0].Texture;
             Assert.That(_driver.Destroyed, Is.EqualTo(new[] { failedCandidate }),
                 "A replacement camera that fails to start is destroyed.");
@@ -216,8 +279,8 @@ namespace StreamVideo.Tests.Editor
             _client.DidNotReceive().SetCameraInputSource(Arg.Any<WebCamTexture>());
 
             _driver.NextPlaySucceeds = true;
-            _driver.UnscaledTime = StreamVideoDeviceManager.ResumeCameraRetryWindowSeconds + 1f;
-            _manager.Update();
+            UpdateAt(3 * Window);
+            UpdateAt(4 * Window);
 
             Assert.That(_driver.Created, Has.Count.EqualTo(1),
                 "Fallback replacement is attempted at most once per resume.");
@@ -232,8 +295,9 @@ namespace StreamVideo.Tests.Editor
 
             Suspend();
             Resume();
-            _driver.UnscaledTime = StreamVideoDeviceManager.ResumeCameraRetryWindowSeconds + 1f;
-            _manager.Update();
+            UpdateAt(0f);
+            UpdateAt(Window);
+            UpdateAt(2 * Window);
 
             Assert.That(_rtcSession.IsPublisherVideoPublished, Is.False,
                 "A camera the user had turned off stays unpublished across pause.");
@@ -247,43 +311,48 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
-        public void When_paused_again_before_window_expires_expect_no_replacement_camera()
+        public void When_paused_again_before_window_expires_expect_no_restart_or_replacement_camera()
         {
             PublishVideo();
             var previous = InstallPlayingCamera();
             Suspend();
             _driver.SetDidUpdateThisFrame(previous, false);
             Resume();
+            UpdateAt(0f);
 
             _driver.UnscaledTime = 1f;
             Suspend();
 
-            _driver.UnscaledTime = StreamVideoDeviceManager.ResumeCameraRetryWindowSeconds + 1f;
-            _manager.Update();
+            UpdateAt(Window);
+            UpdateAt(2 * Window);
 
             Assert.That(_driver.Created, Is.Empty,
                 "Pausing again cancels the pending resume recovery.");
             Assert.That(_driver.IsPlaying(previous), Is.False,
-                "The camera stays stopped while suspended.");
+                "The camera is not restarted while suspended.");
             Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.SameAs(previous),
                 "The existing camera stays selected.");
         }
 
         [Test]
-        public void When_video_disabled_before_window_expires_expect_no_replacement_camera()
+        public void When_video_disabled_before_window_expires_expect_no_restart_or_replacement_camera()
         {
             PublishVideo();
             var previous = InstallPlayingCamera();
             Suspend();
             _driver.SetDidUpdateThisFrame(previous, false);
             Resume();
+            UpdateAt(0f);
+            var playCountBeforeDisable = _driver.GetPlayCount(previous);
 
             _driver.UnscaledTime = 1f;
             _rtcSession.TrySetPublisherVideoTrackEnabled(false);
 
-            _driver.UnscaledTime = StreamVideoDeviceManager.ResumeCameraRetryWindowSeconds + 1f;
-            _manager.Update();
+            UpdateAt(Window);
+            UpdateAt(2 * Window);
 
+            Assert.That(_driver.GetPlayCount(previous), Is.EqualTo(playCountBeforeDisable),
+                "Disabling video cancels the pending restart.");
             Assert.That(_driver.Created, Is.Empty,
                 "Disabling video cancels the pending resume recovery.");
             Assert.That(_rtcSession.IsPublisherVideoPublished, Is.False,
@@ -293,25 +362,30 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
-        public void When_device_selected_before_window_expires_expect_no_replacement_camera()
+        public void When_device_selected_before_window_expires_expect_no_restart_or_replacement_camera()
         {
             PublishVideo();
             var previous = InstallPlayingCamera();
             Suspend();
             _driver.SetDidUpdateThisFrame(previous, false);
             Resume();
+            UpdateAt(0f);
 
             var device = new CameraDeviceInfo("Rear Camera", false, _manager);
             _driver.UnscaledTime = 1f;
             _manager.SelectDevice(device, enable: true);
             var chosen = _manager.GetSelectedDeviceWebCamTexture();
+            var chosenPlayCount = _driver.GetPlayCount(chosen);
 
             Assert.That(_driver.Created, Has.Count.EqualTo(1),
                 "SelectDevice creates one texture for the newly chosen device.");
 
-            _driver.UnscaledTime = StreamVideoDeviceManager.ResumeCameraRetryWindowSeconds + 1f;
-            _manager.Update();
+            UpdateAt(Window);
+            UpdateAt(2 * Window);
+            UpdateAt(3 * Window);
 
+            Assert.That(_driver.GetPlayCount(chosen), Is.EqualTo(chosenPlayCount),
+                "Selecting a device cancels the pending resume restart.");
             Assert.That(_driver.Created, Has.Count.EqualTo(1),
                 "Selecting a device cancels the pending resume fallback so Update does not allocate another texture.");
             Assert.That(chosen.deviceName, Is.EqualTo(device.Name),
@@ -325,6 +399,12 @@ namespace StreamVideo.Tests.Editor
         private void Suspend() => _rtcSession.SetPublisherVideoSuspended(true);
 
         private void Resume() => _rtcSession.SetPublisherVideoSuspended(false);
+
+        private void UpdateAt(float unscaledTime)
+        {
+            _driver.UnscaledTime = unscaledTime;
+            _manager.Update();
+        }
 
         private WebCamTexture InstallPlayingCamera()
         {
@@ -436,6 +516,8 @@ namespace StreamVideo.Tests.Editor
             public int Height { get; }
             public int Fps { get; }
         }
+
+        private const float Window = StreamVideoDeviceManager.ResumeCameraRetryWindowSeconds;
 
         private FakeCameraCaptureDriver _driver;
         private List<string> _order;

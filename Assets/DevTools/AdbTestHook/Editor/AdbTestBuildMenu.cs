@@ -119,10 +119,24 @@ namespace StreamVideo.DevTools.Editor
                 .Distinct()
                 .ToArray();
 
+            // Unity fails the Android build when no CPU architecture is selected. The WebRTC library is ARM64.
+            var originalScriptingBackend = target == BuildTarget.Android
+                ? PlayerSettings.GetScriptingBackend(namedTarget)
+                : (ScriptingImplementation?)null;
+            var originalAndroidArchitectures = target == BuildTarget.Android
+                ? PlayerSettings.Android.targetArchitectures
+                : (AndroidArchitecture?)null;
+
             try
             {
                 // Asmdef define constraints are evaluated against the player defines, so the hook is set there for the build.
                 PlayerSettings.SetScriptingDefineSymbols(namedTarget, string.Join(";", buildDefines));
+                if (target == BuildTarget.Android)
+                {
+                    PlayerSettings.SetScriptingBackend(namedTarget, ScriptingImplementation.IL2CPP);
+                    PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
+                }
+
                 Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputPath)));
 
                 var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
@@ -149,6 +163,15 @@ namespace StreamVideo.DevTools.Editor
             finally
             {
                 PlayerSettings.SetScriptingDefineSymbols(namedTarget, originalDefines);
+                if (originalScriptingBackend.HasValue)
+                {
+                    PlayerSettings.SetScriptingBackend(namedTarget, originalScriptingBackend.Value);
+                }
+
+                if (originalAndroidArchitectures.HasValue)
+                {
+                    PlayerSettings.Android.targetArchitectures = originalAndroidArchitectures.Value;
+                }
             }
         }
 

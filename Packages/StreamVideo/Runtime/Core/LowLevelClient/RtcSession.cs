@@ -1407,22 +1407,6 @@ namespace StreamVideo.Core.LowLevelClient
         /// calls are not compiled. The native stop and start run only when the const is true.
         /// </summary>
         internal void RestartAudioDevicesAfterResume(bool nativeAudioInUse)
-            => RestartAudioDevices(nativeAudioInUse, restartPlayback: true);
-
-        /// <summary>
-        /// Stop-starts native capture when the microphone should be published, as toggling the
-        /// microphone does. Playback keeps running.
-        /// </summary>
-        internal virtual void RestartAudioCaptureAfterResume()
-            => RestartAudioCaptureAfterResume(UseNativeAudioBindings);
-
-        /// <summary>
-        /// <paramref name="nativeAudioInUse"/> works as in <see cref="RestartAudioDevicesAfterResume(bool)"/>.
-        /// </summary>
-        internal void RestartAudioCaptureAfterResume(bool nativeAudioInUse)
-            => RestartAudioDevices(nativeAudioInUse, restartPlayback: false);
-
-        private void RestartAudioDevices(bool nativeAudioInUse, bool restartPlayback)
         {
             _audioResumeSteps.Clear();
             if (!nativeAudioInUse)
@@ -1443,7 +1427,7 @@ namespace StreamVideo.Core.LowLevelClient
 
             // Opened at the end of a successful join and closed in StopAsync. DoJoin sets
             // Joining for a rejoin while that device is still open, so call state is not the signal.
-            if (restartPlayback && HasNativePlaybackForThisCall())
+            if (HasNativePlaybackForThisCall())
             {
                 _audioResumeSteps.Add(AudioDeviceResumeStep.StopPlayback);
                 _audioResumeSteps.Add(AudioDeviceResumeStep.ConfigureIosSession);
@@ -1481,9 +1465,9 @@ namespace StreamVideo.Core.LowLevelClient
         internal void SetNativeAudioPlaybackOpenForTests(bool open) => _nativeAudioPlaybackOpen = open;
 
         /// <summary>
-        /// iOS only. Frames the native audio device has played since it was created. A growing count
-        /// means playback runs, not that capture does. False when there is nothing to measure:
-        /// no open playback, or a muted speaker, which may not advance the count.
+        /// iOS only. Frames the native audio device has played since it was created. On iOS capture and
+        /// playback share one audio unit, so a growing count means both run. False when there is
+        /// nothing to measure: no open playback, or a muted speaker, which may not advance the count.
         /// </summary>
         internal virtual bool TryGetNativeAudioFramesPlayed(out ulong framesPlayed)
         {
@@ -1501,105 +1485,9 @@ namespace StreamVideo.Core.LowLevelClient
 #endif
         }
 
-        /// <summary>
-        /// iOS only. A value that grows while the microphone feeds the published audio track: the
-        /// audio source's total samples duration, or the audio packets sent when that is missing.
-        /// Null when there is nothing to measure: not joined, no publisher audio track, a muted or
-        /// suspended microphone, or stats that cannot be read. Never faults.
-        /// </summary>
-        internal virtual Task<double?> GetPublisherAudioInputProgressAsync()
-        {
-#if UNITY_IOS && !UNITY_EDITOR
-            var publisher = Publisher;
-            if (_callState != CallingState.Joined || publisher?.PublisherAudioTrack == null
-                || !IsPublisherAudioPublished || !_activeAudioRecordingDevice.IsValid)
-            {
-                return Task.FromResult<double?>(null);
-            }
-
-            return ReadPublisherAudioInputProgressAsync(publisher);
-#else
-            return Task.FromResult<double?>(null);
-#endif
-        }
-
-        private async Task<double?> ReadPublisherAudioInputProgressAsync(PeerConnectionBase publisher)
-        {
-            RTCStatsReport report = null;
-            try
-            {
-                report = await publisher.GetStatsReportAsync(GetCurrentCancellationTokenOrDefault());
-                return ReadAudioInputProgress(report?.Stats);
-            }
-            catch (OperationCanceledException)
-            {
-                return null;
-            }
-            catch (Exception e)
-            {
-                _logs.Warning("Could not read publisher audio stats: " + e.Message);
-                return null;
-            }
-            finally
-            {
-                report?.Dispose();
-            }
-        }
-
-        private static double? ReadAudioInputProgress(IDictionary<string, RTCStats> stats)
-        {
-            if (stats == null)
-            {
-                return null;
-            }
-
-            double? packetsSent = null;
-            foreach (var stat in stats.Values)
-            {
-                if (!(stat.Dict.TryGetValue("kind", out var kind) && "audio".Equals(kind?.ToString())))
-                {
-                    continue;
-                }
-
-                if (stat.Type == RTCStatsType.MediaSource
-                    && TryReadDouble(stat.Dict, "totalSamplesDuration", out var samplesDuration))
-                {
-                    return samplesDuration;
-                }
-
-                if (stat.Type == RTCStatsType.OutboundRtp && TryReadDouble(stat.Dict, "packetsSent", out var sent))
-                {
-                    packetsSent = sent;
-                }
-            }
-
-            return packetsSent;
-        }
-
-        private static bool TryReadDouble(IDictionary<string, object> dict, string key, out double value)
-        {
-            value = 0;
-            if (!dict.TryGetValue(key, out var raw) || raw == null)
-            {
-                return false;
-            }
-
-            try
-            {
-                value = Convert.ToDouble(raw);
-                return true;
-            }
-            catch (Exception e) when (e is FormatException || e is InvalidCastException || e is OverflowException)
-            {
-                return false;
-            }
-        }
-
         private void ApplyAudioResumeSteps()
         {
 #if STREAM_NATIVE_AUDIO
-            Libs.iOSAudioManagers.IOSAudioManager.LogToDeviceConsole(
-                "Audio restart steps: " + string.Join(", ", _audioResumeSteps));
             var track = ResumeAudioTrack;
             for (var i = 0; i < _audioResumeSteps.Count; i++)
             {

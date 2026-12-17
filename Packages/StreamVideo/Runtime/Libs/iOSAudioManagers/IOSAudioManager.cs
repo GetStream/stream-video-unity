@@ -12,7 +12,7 @@ namespace StreamVideo.Libs.iOSAudioManagers
     /// and Teams.
     ///
     /// <para>
-    /// All members except <see cref="IsSupported"/> and <see cref="LogToDeviceConsole"/> are <b>iOS-only</b> and throw
+    /// All members except <see cref="IsSupported"/> are <b>iOS-only</b> and throw
     /// <see cref="PlatformNotSupportedException"/> on every other build target.
     /// Use <see cref="IsSupported"/> to gate calls without <c>#if</c> directives.
     /// </para>
@@ -43,9 +43,6 @@ namespace StreamVideo.Libs.iOSAudioManagers
 
         [DllImport("__Internal")]
         private static extern int _StreamConsumeAudioDeviceRestartRequest();
-
-        [DllImport("__Internal")]
-        private static extern void _StreamLogToDeviceConsole(string message);
 #endif
 
         /// <summary>
@@ -184,17 +181,6 @@ namespace StreamVideo.Libs.iOSAudioManagers
             return _StreamConsumeAudioDeviceRestartRequest() == 1;
 #else
             throw NotSupported(nameof(ConsumeAudioDeviceRestartRequest));
-#endif
-        }
-
-        /// <summary>
-        /// Writes <paramref name="message"/> to the device log with NSLog, where Unity's
-        /// <c>Debug.Log</c> output does not appear. Does nothing on other targets.
-        /// </summary>
-        public static void LogToDeviceConsole(string message)
-        {
-#if UNITY_IOS && !UNITY_EDITOR
-            _StreamLogToDeviceConsole(message);
 #endif
         }
 

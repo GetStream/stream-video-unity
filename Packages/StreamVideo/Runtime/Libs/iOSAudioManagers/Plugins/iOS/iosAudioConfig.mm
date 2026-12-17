@@ -243,14 +243,6 @@ int _StreamConsumeAudioDeviceRestartRequest() {
     return requested ? 1 : 0;
 }
 
-// Unity's Debug.Log does not reach the device log on iOS. NSLog does.
-void _StreamLogToDeviceConsole(const char* message) {
-    if (message == NULL) {
-        return;
-    }
-    NSLog(@"[StreamVideo iOS Audio] %s", message);
-}
-
 // Returns 1 if the session is configured for VoiceProcessingIO
 // (PlayAndRecord + VideoChat/VoiceChat), 0 otherwise. Configuration only;
 // does not verify IOBufferDuration is small enough for AEC to converge.

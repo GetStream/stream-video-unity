@@ -49,6 +49,7 @@ namespace StreamVideo.DevTools
         private float _nextFindApp;
         private bool _paused;
         private bool _joinBusy;
+        private bool _leaveDuringJoin;
         private bool _loggedHeartbeatFailure;
         private bool _loggedReadFailure;
 
@@ -107,7 +108,7 @@ namespace StreamVideo.DevTools
 
             _nextFindApp = Time.unscaledTime + FindAppIntervalSeconds;
 #if UNITY_2023_1_OR_NEWER
-            var app = FindFirstObjectByType<VideoChatApp>();
+            var app = FindAnyObjectByType<VideoChatApp>();
 #else
             var app = FindObjectOfType<VideoChatApp>();
 #endif
@@ -280,6 +281,7 @@ namespace StreamVideo.DevTools
 
             // VideoChatApp.LeaveCall also cancels a join that has no active call yet.
             Debug.Log("ADBTEST event name=command cmd=leave enabled=na");
+            _leaveDuringJoin = _joinBusy;
             try
             {
                 _app.LeaveCall();
@@ -311,19 +313,37 @@ namespace StreamVideo.DevTools
                 return;
             }
 
+            var callId = _lastCallId;
             Debug.Log("ADBTEST event name=command cmd=join enabled=na");
             _joinBusy = true;
+            _leaveDuringJoin = false;
             try
             {
-                // Leave through the call so a failed leave surfaces here. VideoChatApp.OnCallEnded resets the UI.
+                // LeaveAsync and VideoChatApp.JoinCallAsync log their failures instead of throwing,
+                // so each step is checked through ActiveCall. VideoChatApp.OnCallEnded resets the UI.
                 var activeCall = client.ActiveCall;
                 if (activeCall != null)
                 {
                     await activeCall.LeaveAsync();
+                    if (_leaveDuringJoin)
+                    {
+                        return;
+                    }
+
+                    if (client.ActiveCall != null)
+                    {
+                        CommandFailed("join", "leave-failed");
+                        return;
+                    }
                 }
 
-                // A join that is still in flight is cancelled by VideoChatApp before it starts this one.
-                await _app.JoinCallAsync(_lastCallId, false);
+                // A UI join still in flight can make this join fail. That is reported as not-joined.
+                await _app.JoinCallAsync(callId, false);
+                var joinedCall = client.ActiveCall;
+                if (!_leaveDuringJoin && (joinedCall == null || joinedCall.Id != callId))
+                {
+                    CommandFailed("join", "not-joined");
+                }
             }
             catch (Exception exception)
             {
@@ -410,7 +430,7 @@ namespace StreamVideo.DevTools
             for (var i = 0; i < participants.Count; i++)
             {
                 var participant = participants[i];
-                if (participant == null || IsLocalUser(participant.UserId))
+                if (participant == null || participant.IsLocalParticipant)
                 {
                     continue;
                 }
@@ -432,7 +452,7 @@ namespace StreamVideo.DevTools
 
         private void OnParticipantJoined(IStreamVideoCallParticipant participant)
         {
-            if (participant == null || IsLocalUser(participant.UserId))
+            if (participant == null || participant.IsLocalParticipant)
             {
                 return;
             }
@@ -445,8 +465,8 @@ namespace StreamVideo.DevTools
 
         private void OnParticipantLeft(string sessionId, string userId)
         {
-            Unwatch(sessionId);
-            if (IsLocalUser(userId))
+            // The participant is already gone from the call, so only the watched set tells a remote session apart.
+            if (!Unwatch(sessionId))
             {
                 return;
             }
@@ -462,7 +482,7 @@ namespace StreamVideo.DevTools
 
         private void Watch(IStreamVideoCallParticipant participant)
         {
-            if (participant == null || IsLocalUser(participant.UserId) ||
+            if (participant == null || participant.IsLocalParticipant ||
                 string.IsNullOrEmpty(participant.SessionId) || _watched.ContainsKey(participant.SessionId))
             {
                 return;
@@ -475,16 +495,17 @@ namespace StreamVideo.DevTools
             OnTrackAdded(participant, participant.VideoTrack);
         }
 
-        private void Unwatch(string sessionId)
+        private bool Unwatch(string sessionId)
         {
             if (string.IsNullOrEmpty(sessionId) || !_watched.TryGetValue(sessionId, out var participant))
             {
-                return;
+                return false;
             }
 
             participant.TrackAdded -= OnTrackAdded;
             participant.TrackIsEnabledChanged -= OnTrackEnabled;
             _watched.Remove(sessionId);
+            return true;
         }
 
         private void UnbindCall()
@@ -507,7 +528,7 @@ namespace StreamVideo.DevTools
             string eventName, IStreamVideoCallParticipant participant, IStreamTrack track, bool includeEnabled,
             bool enabled)
         {
-            if (participant == null || IsLocalUser(participant.UserId))
+            if (participant == null || participant.IsLocalParticipant)
             {
                 return;
             }
@@ -528,13 +549,6 @@ namespace StreamVideo.DevTools
             }
 
             Debug.Log(line);
-        }
-
-        private bool IsLocalUser(string userId)
-        {
-            var client = _app != null ? _app.Client : null;
-            var localId = client != null && client.LocalUser != null ? client.LocalUser.Id : null;
-            return !string.IsNullOrEmpty(localId) && string.Equals(localId, userId, StringComparison.Ordinal);
         }
 
         private void OnUnityLog(string message, string stackTrace, LogType type)

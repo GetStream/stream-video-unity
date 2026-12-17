@@ -641,6 +641,33 @@ namespace StreamVideo.Tests.Editor
                 "Disabling the local microphone must not require a received audio track.");
         }
 
+        [Test]
+        public void When_local_camera_enabled_expect_local_is_video_enabled_true_without_a_video_track()
+        {
+            var local = CreateParticipant(_session.SessionId.ToString(), "local-user");
+
+            Assert.That(local.IsLocalParticipant, Is.True,
+                "Precondition: the participant session matches this device.");
+            Assert.That(local.VideoTrack, Is.Null,
+                "The local participant has no received video track.");
+
+            _session.TrySetPublisherVideoTrackEnabled(true);
+            Assert.That(local.IsVideoEnabled, Is.True,
+                "Local IsVideoEnabled must follow the publisher camera while it is on.");
+
+            _session.SetPublisherVideoSuspended(true);
+            Assert.That(local.IsVideoEnabled, Is.True,
+                "Background suspension must not clear the local camera preference.");
+            Assert.That(_session.IsPublisherVideoPublished, Is.False,
+                "Precondition: suspension stops publishing video.");
+
+            _session.TrySetPublisherVideoTrackEnabled(false);
+            Assert.That(local.IsVideoEnabled, Is.False,
+                "Local IsVideoEnabled must be false as soon as the publisher camera is disabled.");
+            Assert.That(local.VideoTrack, Is.Null,
+                "Disabling the local camera must not require a received video track.");
+        }
+
         private StreamVideoCallParticipant CreateParticipant(string sessionId, string userId)
         {
             var participant = new StreamVideoCallParticipant(

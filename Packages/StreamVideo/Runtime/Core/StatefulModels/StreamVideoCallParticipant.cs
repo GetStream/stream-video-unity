@@ -34,7 +34,18 @@ namespace StreamVideo.Core.StatefulModels
 
         public bool IsScreenSharing => ScreenShareTrack?.IsEnabled ?? false;
 
-        public bool IsVideoEnabled => VideoTrack?.IsEnabled ?? false;
+        public bool IsVideoEnabled
+        {
+            get
+            {
+                if (IsLocalParticipant)
+                {
+                    return LowLevelClient.RtcSession.PublisherVideoTrackIsEnabled;
+                }
+
+                return VideoTrack?.IsEnabled ?? false;
+            }
+        }
 
         public bool IsAudioEnabled
         {

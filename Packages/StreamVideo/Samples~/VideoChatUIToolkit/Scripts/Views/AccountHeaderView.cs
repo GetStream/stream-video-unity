@@ -20,17 +20,24 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
             closeButton.clicked += () => CloseClicked?.Invoke();
         }
 
-        public void SetUser(string userName)
+        public void SetUser(string userName, bool connectFailed)
         {
-            var text = string.IsNullOrEmpty(userName) ? "Connecting..." : userName;
+            // A failed startup connect must survive the per-frame SetUser(null) from the screens.
+            // Initials stay empty: the sentence is not a user name.
+            var showConnectError = connectFailed && string.IsNullOrEmpty(userName);
+            var text = showConnectError
+                ? ConnectFailedText
+                : string.IsNullOrEmpty(userName) ? "Connecting..." : userName;
             if (_name.text == text)
             {
                 return;
             }
 
             _name.text = text;
-            _initials.text = ParticipantTileView.GetInitials(userName);
+            _initials.text = showConnectError ? string.Empty : ParticipantTileView.GetInitials(userName);
         }
+
+        private const string ConnectFailedText = "Could not connect. Try again.";
 
         private readonly Label _initials;
         private readonly Label _name;

@@ -21,3 +21,5 @@ Without the define, video still pauses on mobile, the foreground service is not 
 The docs site page for this behavior is a follow-up. This note is the customer-facing description until that page exists.
 
 Returning from background replaces the outgoing video track, as a camera change does. The camera texture returned by `GetSelectedDeviceWebCamTexture()` stays the same. Video still does not publish while the app is backgrounded. Audio during background still requires `STREAM_VIDEO_BACKGROUND_AUDIO`.
+
+Returning from background or screen lock on Android and iOS restarts microphone capture and speaker playback when the call should still be publishing audio, then applies the current speaker mute again. This restart does not send a mute update. Audio while the app is still backgrounded still requires `STREAM_VIDEO_BACKGROUND_AUDIO`. Video still does not publish during background.

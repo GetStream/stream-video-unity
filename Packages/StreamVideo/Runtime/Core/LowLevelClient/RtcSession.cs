@@ -3285,7 +3285,8 @@ namespace StreamVideo.Core.LowLevelClient
         /// <summary>
         /// Retries an SFU RPC whose error has ShouldRetry, or that failed fast with <see cref="HttpRequestException"/>.
         /// Timeouts and cancellation are never retried. When retrying stops, the last response is returned
-        /// or the last exception rethrown, as a single attempt would.
+        /// or the last exception rethrown, as a single attempt would. A caller that cancels before a retry
+        /// gets <see cref="OperationCanceledException"/>, because a returned error lets a cancelled join complete.
         /// </summary>
         internal static async Task<TResponse> RunSfuRpcWithRetryAsync<TResponse>(
             Func<CancellationToken, Task<TResponse>> attemptAsync,
@@ -3360,7 +3361,8 @@ namespace StreamVideo.Core.LowLevelClient
             Func<bool> isSameSession, Func<TimeSpan, CancellationToken, Task> delayAsync, ILogs logs,
             string debugRequestName, CancellationToken cancellationToken)
         {
-            if (cancellationToken.IsCancellationRequested || !isSameSession())
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!isSameSession())
             {
                 return false;
             }
@@ -3369,16 +3371,10 @@ namespace StreamVideo.Core.LowLevelClient
             logs.Warning($"[RPC Call: {debugRequestName}] Attempt {failedAttempt}/{SfuRpcMaxAttempts} failed, " +
                          $"retrying in {delay.TotalMilliseconds:0} ms. Reason: {reason}");
 
-            try
-            {
-                await delayAsync(delay, cancellationToken);
-            }
-            catch (OperationCanceledException)
-            {
-                return false;
-            }
+            await delayAsync(delay, cancellationToken);
 
-            return !cancellationToken.IsCancellationRequested && isSameSession();
+            cancellationToken.ThrowIfCancellationRequested();
+            return isSameSession();
         }
 
         /// <summary>

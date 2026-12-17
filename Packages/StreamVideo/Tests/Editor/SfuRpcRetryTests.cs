@@ -192,21 +192,38 @@ namespace StreamVideo.Tests.Editor
         }
 
         [UnityTest]
-        public IEnumerator When_cancelled_during_backoff_expect_last_response_without_waiting()
-            => When_cancelled_during_backoff_expect_last_response_without_waiting_Async().RunAsIEnumerator();
+        public IEnumerator When_cancelled_during_backoff_expect_cancellation_without_waiting()
+            => When_cancelled_during_backoff_expect_cancellation_without_waiting_Async().RunAsIEnumerator();
 
-        private async Task When_cancelled_during_backoff_expect_last_response_without_waiting_Async()
+        private async Task When_cancelled_during_backoff_expect_cancellation_without_waiting_Async()
         {
-            var error = RetryableError();
+            var thrown = await CatchAsync<OperationCanceledException>(() => RunAsync(_ => Respond(RetryableError()),
+                delayAsync: (delay, ct) =>
+                {
+                    _cts.Cancel();
+                    return Task.Delay(Timeout.Infinite, ct);
+                }));
 
-            var response = await RunAsync(_ => Respond(error), delayAsync: (delay, ct) =>
+            Assert.That(thrown, Is.Not.Null,
+                "A cancelled join must not continue with the error response as if the call completed.");
+            Assert.That(_attempts, Is.EqualTo(1), "No attempt may start after the caller cancelled.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_cancelled_before_backoff_expect_cancellation_without_waiting()
+            => When_cancelled_before_backoff_expect_cancellation_without_waiting_Async().RunAsIEnumerator();
+
+        private async Task When_cancelled_before_backoff_expect_cancellation_without_waiting_Async()
+        {
+            var thrown = await CatchAsync<OperationCanceledException>(() => RunAsync(_ =>
             {
                 _cts.Cancel();
-                return Task.Delay(Timeout.Infinite, ct);
-            });
+                return Respond(RetryableError());
+            }));
 
-            Assert.That(response.Error, Is.SameAs(error), "The last response must be returned after cancellation.");
+            Assert.That(thrown, Is.Not.Null, "Cancellation must reach the caller instead of the error response.");
             Assert.That(_attempts, Is.EqualTo(1), "No attempt may start after the caller cancelled.");
+            Assert.That(_delays, Is.Empty, "A cancelled call must not wait.");
         }
 
         [UnityTest]

@@ -192,17 +192,24 @@ namespace StreamVideo.Core.LowLevelClient
             Logs.WarningIfDebug(
                 $"[{PeerType}] Creating missing publisher tracks, audio: {createAudio}, video: {createVideo}");
 
-            if (createAudio)
+            try
             {
-                ReplacePublisherAudioTrack(negotiate: false);
+                if (createAudio)
+                {
+                    ReplacePublisherAudioTrack(negotiate: false);
+                }
+
+                if (createVideo)
+                {
+                    ReplacePublisherVideoTrack(negotiate: false);
+                }
+            }
+            finally
+            {
+                // A later call skips a track that exists, so a track created before a failure is announced here
+                Negotiate().LogIfFailed();
             }
 
-            if (createVideo)
-            {
-                ReplacePublisherVideoTrack(negotiate: false);
-            }
-
-            Negotiate().LogIfFailed();
             return true;
         }
 

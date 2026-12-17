@@ -909,7 +909,7 @@ namespace StreamVideo.Core.LowLevelClient
                         // Only init publisher tracks for new Publisher
                         
                         await Publisher.InitPublisherTracksAsync();
-                        await NotifyCurrentMuteStatesAsync();
+                        await NotifyCurrentMuteStatesAsync(joinCallToken);
 
                         // Handle tracks subscriptions for already present participants
                         foreach (var participant in ActiveCall.Participants)
@@ -926,7 +926,7 @@ namespace StreamVideo.Core.LowLevelClient
                     {
                         // FAST keeps the publisher. A mute that failed while the previous socket was
                         // closing is not on this socket, and the SFU keeps the last mute it applied.
-                        await NotifyCurrentMuteStatesAsync();
+                        await NotifyCurrentMuteStatesAsync(joinCallToken);
                     }
                 }
                 else
@@ -2755,7 +2755,7 @@ namespace StreamVideo.Core.LowLevelClient
             return false;
         }
 
-        private async Task NotifyCurrentMuteStatesAsync()
+        private async Task NotifyCurrentMuteStatesAsync(CancellationToken joinCallToken)
         {
             if (ActiveCall == null)
             {
@@ -2763,8 +2763,26 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             //StreamTODO: combine into single API call
-            await SendMuteStateIfLatestAsync(TrackType.Audio, IsPublisherAudioPublished, ++_audioMuteGeneration);
-            await SendMuteStateIfLatestAsync(TrackType.Video, IsPublisherVideoPublished, ++_videoMuteGeneration);
+            await TryResendMuteStateAsync(TrackType.Audio, IsPublisherAudioPublished, ++_audioMuteGeneration,
+                joinCallToken);
+            await TryResendMuteStateAsync(TrackType.Video, IsPublisherVideoPublished, ++_videoMuteGeneration,
+                joinCallToken);
+        }
+
+        /// <summary>
+        /// A failed resend must not fail the join or skip the other track. Only a cancelled join propagates.
+        /// </summary>
+        private async Task TryResendMuteStateAsync(TrackType trackType, bool isEnabled, int generation,
+            CancellationToken joinCallToken)
+        {
+            try
+            {
+                await SendMuteStateIfLatestAsync(trackType, isEnabled, generation);
+            }
+            catch (Exception e) when (!joinCallToken.IsCancellationRequested)
+            {
+                _logs.Warning("[Mute] Resending " + trackType + " mute state failed: " + e.Message);
+            }
         }
 
         private void ApplyPublisherAudioOutputState()

@@ -303,6 +303,11 @@ namespace StreamVideo.Tests.Editor
 
         public void RespondNextJoinWithReconnectedFalse() => _respondNextWithReconnectedFalse = true;
 
+        /// <summary>
+        /// The next <paramref name="count"/> UpdateMuteStates calls are recorded and answered with HTTP 503.
+        /// </summary>
+        public void FailNextUpdateMuteStates(int count) => _updateMuteStatesFailuresLeft += count;
+
         public void SimulateUnexpectedDisconnect()
         {
             CurrentSocket?.SimulateUnexpectedDisconnect();
@@ -470,6 +475,7 @@ namespace StreamVideo.Tests.Editor
         private readonly Queue<(ErrorCode code, WebsocketReconnectStrategy strategy, string message)> _joinRejections
             = new Queue<(ErrorCode, WebsocketReconnectStrategy, string)>();
         private int _stalledJoinCount;
+        private int _updateMuteStatesFailuresLeft;
         private bool _respondNextWithReconnectedFalse;
 
         internal sealed class FakeSfuSocketClient : IWebsocketClient
@@ -634,6 +640,15 @@ namespace StreamVideo.Tests.Editor
                 else if (path.EndsWith("/UpdateMuteStates", StringComparison.Ordinal))
                 {
                     _owner.UpdateMuteStatesRequests.Add(UpdateMuteStatesRequest.Parser.ParseFrom(payload));
+                    if (_owner._updateMuteStatesFailuresLeft > 0)
+                    {
+                        _owner._updateMuteStatesFailuresLeft--;
+                        return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                        {
+                            Content = new StringContent("{\"code\":\"unavailable\",\"msg\":\"Simulated failure\"}")
+                        };
+                    }
+
                     responseMessage = new UpdateMuteStatesResponse();
                 }
                 else if (path.EndsWith("/IceTrickle", StringComparison.Ordinal))

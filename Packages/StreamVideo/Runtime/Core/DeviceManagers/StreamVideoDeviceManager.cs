@@ -210,6 +210,8 @@ namespace StreamVideo.Core.DeviceManagers
             }
         }
 
+        protected override void OnEnableRequestedWhileEnabled() => RtcSession.TryCreateMissingPublisherVideoTrack();
+
         protected override void OnDisposing()
         {
             RtcSession.PublisherVideoTrackIsEnabledChanged -= OnPublisherVideoTrackIsEnabledChanged;

@@ -1096,6 +1096,9 @@ namespace StreamVideo.Tests.Editor
             new TrackInfo { TrackId = "audio-1", TrackType = SfuTrackType.Audio, Mid = "0" },
             new TrackInfo { TrackId = "video-1", TrackType = SfuTrackType.Video, Mid = "1" }
         };
+        public List<(bool audio, bool video)> CreateMissingTracksRequests { get; }
+            = new List<(bool audio, bool video)>();
+        public int RestartIceCountAtLastCreateMissingTracksRequest { get; private set; }
 
         public FakePublisherPeerConnection(
             ILogs logs,
@@ -1132,6 +1135,13 @@ namespace StreamVideo.Tests.Editor
         // A new PublisherPeerConnection has no transceivers or local SDP until InitPublisherTracksAsync runs
         public override IEnumerable<TrackInfo> GetAnnouncedTracksForReconnect()
             => InitTracksCount > 0 ? AnnouncedTracks : Enumerable.Empty<TrackInfo>();
+
+        internal override bool TryCreateMissingTracks(bool audio, bool video)
+        {
+            CreateMissingTracksRequests.Add((audio, video));
+            RestartIceCountAtLastCreateMissingTracksRequest = RestartIceCount;
+            return base.TryCreateMissingTracks(audio, video);
+        }
 
         public override Task RestartIce()
         {

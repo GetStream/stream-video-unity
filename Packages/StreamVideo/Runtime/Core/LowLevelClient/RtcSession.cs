@@ -159,6 +159,9 @@ namespace StreamVideo.Core.LowLevelClient
             if (wasPublished != IsPublisherAudioPublished)
             {
                 ApplyPublisherAudioOutputState();
+
+                // A FAST reconnect during suspension skips the suspended track
+                TryCreateMissingPublisherTracks(audio: true, video: false);
             }
         }
 
@@ -182,6 +185,9 @@ namespace StreamVideo.Core.LowLevelClient
             ApplyPublisherVideoOutputState();
             UpdateBackgroundFilterState();
             PublisherVideoSuspendedChanged?.Invoke();
+
+            // A FAST reconnect during suspension skips the suspended track
+            TryCreateMissingPublisherTracks(audio: false, video: true);
         }
 
         /// <summary>
@@ -960,6 +966,10 @@ namespace StreamVideo.Core.LowLevelClient
                 {
                     _logs.WarningIfDebug($"{nameof(DoJoin)} - Restart ICE");
                     await Publisher.RestartIce(); //StreamTODO: cancellation token
+
+                    // FAST keeps the publisher and skips InitPublisherTracksAsync, so nothing else creates a missing track.
+                    // After RestartIce, because a negotiation in progress would defer the ICE restart out of DoJoin.
+                    TryCreateMissingPublisherTracks(audio: true, video: true);
                 }
 
                 if (!isRejoin && !isFast && !isMigration)
@@ -1345,6 +1355,12 @@ namespace StreamVideo.Core.LowLevelClient
         /// </summary>
         public void TrySetPublisherAudioTrackEnabled(bool isEnabled) => PublisherAudioTrackIsEnabled = isEnabled;
 
+        /// <summary>
+        /// Creates the publisher audio track when the microphone is enabled but the joined call has no track.
+        /// </summary>
+        internal void TryCreateMissingPublisherAudioTrack()
+            => TryCreateMissingPublisherTracks(audio: true, video: false);
+
         public void TryRestartAudioRecording() => UpdateAudioRecording();
 
         public void TryRestartAudioPlayback()
@@ -1514,6 +1530,12 @@ namespace StreamVideo.Core.LowLevelClient
         /// Set Publisher Video track enabled/disabled, if track is available, or store the preference for when track becomes available
         /// </summary>
         public void TrySetPublisherVideoTrackEnabled(bool isEnabled) => PublisherVideoTrackIsEnabled = isEnabled;
+
+        /// <summary>
+        /// Creates the publisher video track when the camera is enabled but the joined call has no track.
+        /// </summary>
+        internal void TryCreateMissingPublisherVideoTrack()
+            => TryCreateMissingPublisherTracks(audio: false, video: true);
 
         protected virtual bool ArePeerConnectionsHealthy()
             => (Publisher?.IsHealthy ?? false) && (Subscriber?.IsHealthy ?? false);
@@ -2908,6 +2930,30 @@ namespace StreamVideo.Core.LowLevelClient
             catch (Exception e) when (!joinCallToken.IsCancellationRequested)
             {
                 _logs.Warning("[Mute] Resending " + trackType + " mute state failed: " + e.Message);
+            }
+        }
+
+        /// <summary>
+        /// Only creates a track that is wanted and not suspended, in a joined call. A failure is logged and does not
+        /// fail the caller.
+        /// </summary>
+        private void TryCreateMissingPublisherTracks(bool audio, bool video)
+        {
+            var publisher = Publisher;
+            audio = audio && IsPublisherAudioPublished;
+            video = video && IsPublisherVideoPublished;
+            if (CallState != CallingState.Joined || publisher == null || (!audio && !video))
+            {
+                return;
+            }
+
+            try
+            {
+                publisher.TryCreateMissingTracks(audio, video);
+            }
+            catch (Exception e)
+            {
+                _logs.Warning("Creating missing publisher tracks failed: " + e.Message);
             }
         }
 

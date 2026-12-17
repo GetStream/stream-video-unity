@@ -252,6 +252,8 @@ namespace StreamVideo.Core.DeviceManagers
 #endif
         }
 
+        protected override void OnEnableRequestedWhileEnabled() => RtcSession.TryCreateMissingPublisherAudioTrack();
+
         protected override void OnDisposing()
         {
             RtcSession.PublisherAudioTrackIsEnabledChanged -= OnPublisherAudioTrackIsEnabledChanged;

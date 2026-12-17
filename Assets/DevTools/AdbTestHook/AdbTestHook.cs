@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.StatefulModels.Tracks;
 using StreamVideo.ExampleProject.UIToolkit;
@@ -12,8 +13,8 @@ namespace StreamVideo.DevTools
     /// Probe and command channel for call-recovery device runs of the UI Toolkit sample.
     /// The assembly compiles only with <c>STREAM_VIDEO_ADB_TEST_HOOK</c> in a development build or the Editor,
     /// and it lives outside <c>Packages/StreamVideo</c>, so it never ships to customers.
-    /// The host sends a command by replacing <see cref="CommandFileName"/> in <see cref="Application.persistentDataPath"/>
-    /// with one line: <c>&lt;id&gt; &lt;cmd&gt; [0|1]</c>. The id must change on every write.
+    /// The host sends a command by appending one line, <c>&lt;id&gt; &lt;cmd&gt; [0|1]</c>, to <see cref="CommandFileName"/>
+    /// in <see cref="Application.persistentDataPath"/>. Every new line is applied once, in order.
     /// </summary>
     internal sealed class AdbTestHook : MonoBehaviour
     {
@@ -30,7 +31,7 @@ namespace StreamVideo.DevTools
         private const float HeartbeatIntervalSeconds = 2f;
         private const float CommandPollIntervalSeconds = 0.25f;
         private const float FindAppIntervalSeconds = 1f;
-        private const int MaxCommandFileLength = 128;
+        private const int MaxCommandLineLength = 128;
 
         // Process death clears the field. Recovery joins this id with no UI tap.
         private const string LastCallIdPrefKey = "stream.video.devtools.adbtest.lastCallId";
@@ -41,7 +42,7 @@ namespace StreamVideo.DevTools
         private VideoChatApp _app;
         private IStreamCall _call;
         private string _commandFilePath;
-        private string _lastCommandFile;
+        private long _commandFileOffset;
         private string _lastCallId = "";
         private volatile string _callState = "Unknown";
         private float _nextHeartbeat;
@@ -49,6 +50,7 @@ namespace StreamVideo.DevTools
         private float _nextFindApp;
         private bool _paused;
         private bool _joinBusy;
+        private bool _leaveBusy;
         private bool _leaveDuringJoin;
         private bool _loggedHeartbeatFailure;
         private bool _loggedReadFailure;
@@ -57,8 +59,8 @@ namespace StreamVideo.DevTools
         {
             _commandFilePath = Path.Combine(Application.persistentDataPath, CommandFileName);
 
-            // A command left over from an earlier run must not replay on start.
-            _lastCommandFile = ReadCommandFile();
+            // Commands left over from an earlier run must not replay on start.
+            _commandFileOffset = ReadCommandFileLength();
             _lastCallId = ReadStoredCallId();
             Application.logMessageReceivedThreaded += OnUnityLog;
         }
@@ -158,43 +160,97 @@ namespace StreamVideo.DevTools
 
         private void PollCommandFile()
         {
-            var content = ReadCommandFile();
-            if (content == null || content == _lastCommandFile)
+            // A join after a leave must start once the leave has finished. Later lines wait in the file.
+            if (_leaveBusy)
             {
                 return;
             }
 
-            // adb can replace the file between our reads. Wait for the line to be complete.
-            if (content.Length == 0 || content[content.Length - 1] != '\n')
+            var pending = ReadUnreadCommands();
+            if (pending == null)
             {
                 return;
             }
 
-            _lastCommandFile = content;
-            string cmd;
-            bool hasEnabled;
-            bool enabled;
-            if (!TryParseCommand(content, out cmd, out hasEnabled, out enabled))
+            var start = 0;
+            while (!_leaveBusy)
             {
-                CommandFailed("file", "bad-format");
-                return;
-            }
+                // A line without its newline is still being appended. Read it again on the next poll.
+                var end = Array.IndexOf(pending, (byte)'\n', start);
+                if (end < 0)
+                {
+                    return;
+                }
 
-            Apply(cmd, hasEnabled, enabled);
+                var line = Encoding.UTF8.GetString(pending, start, end - start).Trim();
+                _commandFileOffset += end + 1 - start;
+                start = end + 1;
+                if (line.Length == 0)
+                {
+                    continue;
+                }
+
+                string cmd;
+                bool hasEnabled;
+                bool enabled;
+                if (line.Length > MaxCommandLineLength || !TryParseCommand(line, out cmd, out hasEnabled, out enabled))
+                {
+                    CommandFailed("file", "bad-format");
+                    continue;
+                }
+
+                Apply(cmd, hasEnabled, enabled);
+            }
         }
 
-        private string ReadCommandFile()
+        private byte[] ReadUnreadCommands()
         {
             try
             {
                 if (!File.Exists(_commandFilePath))
                 {
+                    _commandFileOffset = 0;
                     return null;
                 }
 
-                var content = File.ReadAllText(_commandFilePath);
-                _loggedReadFailure = false;
-                return content.Length > MaxCommandFileLength ? content.Substring(0, MaxCommandFileLength) : content;
+                using (var stream = new FileStream(_commandFilePath, FileMode.Open, FileAccess.Read,
+                           FileShare.ReadWrite | FileShare.Delete))
+                {
+                    _loggedReadFailure = false;
+                    var length = stream.Length;
+
+                    // The host deleted or truncated the file to start over.
+                    if (length < _commandFileOffset)
+                    {
+                        _commandFileOffset = 0;
+                    }
+
+                    if (length == _commandFileOffset)
+                    {
+                        return null;
+                    }
+
+                    stream.Seek(_commandFileOffset, SeekOrigin.Begin);
+                    var buffer = new byte[length - _commandFileOffset];
+                    var read = 0;
+                    while (read < buffer.Length)
+                    {
+                        var count = stream.Read(buffer, read, buffer.Length - read);
+                        if (count <= 0)
+                        {
+                            break;
+                        }
+
+                        read += count;
+                    }
+
+                    if (read < buffer.Length)
+                    {
+                        Array.Resize(ref buffer, read);
+                    }
+
+                    return buffer;
+                }
             }
             catch (Exception exception)
             {
@@ -205,6 +261,20 @@ namespace StreamVideo.DevTools
                 }
 
                 return null;
+            }
+        }
+
+        private long ReadCommandFileLength()
+        {
+            try
+            {
+                var file = new FileInfo(_commandFilePath);
+                return file.Exists ? file.Length : 0;
+            }
+            catch (Exception exception)
+            {
+                CommandFailed("file", exception.Message);
+                return 0;
             }
         }
 
@@ -271,24 +341,51 @@ namespace StreamVideo.DevTools
             }
         }
 
-        private void Leave()
+        private async void Leave()
         {
-            if (_app.Client == null)
+            var client = _app.Client;
+            if (client == null)
             {
                 CommandFailed("leave", "no-client");
                 return;
             }
 
-            // VideoChatApp.LeaveCall also cancels a join that has no active call yet.
             Debug.Log("ADBTEST event name=command cmd=leave enabled=na");
             _leaveDuringJoin = _joinBusy;
+            var activeCall = client.ActiveCall;
+            if (activeCall == null)
+            {
+                // Still joining. VideoChatApp.LeaveCall cancels the join.
+                try
+                {
+                    _app.LeaveCall();
+                }
+                catch (Exception exception)
+                {
+                    CommandFailed("leave", exception.Message);
+                }
+
+                return;
+            }
+
+            // Awaited here, not through the async void VideoChatApp.LeaveCall, so the queue knows when it ends.
+            // LeaveAsync logs its failures instead of throwing. VideoChatApp.OnCallEnded resets the UI.
+            _leaveBusy = true;
             try
             {
-                _app.LeaveCall();
+                await activeCall.LeaveAsync();
+                if (client.ActiveCall == activeCall)
+                {
+                    CommandFailed("leave", "leave-failed");
+                }
             }
             catch (Exception exception)
             {
                 CommandFailed("leave", exception.Message);
+            }
+            finally
+            {
+                _leaveBusy = false;
             }
         }
 

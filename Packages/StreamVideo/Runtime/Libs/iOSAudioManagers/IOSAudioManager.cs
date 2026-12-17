@@ -40,6 +40,9 @@ namespace StreamVideo.Libs.iOSAudioManagers
 
         [DllImport("__Internal")]
         private static extern IntPtr _StreamGetAudioSessionInfo();
+
+        [DllImport("__Internal")]
+        private static extern int _StreamConsumeAudioDeviceRestartRequest();
 #endif
 
         /// <summary>
@@ -163,6 +166,22 @@ namespace StreamVideo.Libs.iOSAudioManagers
                 throw NotSupported(nameof(IsHardwareNoiseCancellationActive));
 #endif
             }
+        }
+
+        /// <summary>
+        /// <c>true</c> once after an audio session interruption is over while a call is
+        /// configured: either it ended, or iOS reported on resume that it happened while the
+        /// app was suspended. The interruption stopped the audio unit, so capture and
+        /// playback must be restarted. Reading clears the request.
+        /// </summary>
+        /// <exception cref="PlatformNotSupportedException">Thrown on non-iOS targets.</exception>
+        public static bool ConsumeAudioDeviceRestartRequest()
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            return _StreamConsumeAudioDeviceRestartRequest() == 1;
+#else
+            throw NotSupported(nameof(ConsumeAudioDeviceRestartRequest));
+#endif
         }
 
         /// <summary>

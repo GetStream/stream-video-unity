@@ -8,6 +8,10 @@
 
 static BOOL s_streamSessionConfigured = NO;
 
+// miniaudio stops the shared duplex audio unit when an interruption begins and does
+// not start it again. Set on the main queue, consumed by C# on the main thread.
+static BOOL s_streamAudioDeviceRestartRequested = NO;
+
 extern "C" {
 
 // Hard-override the output to the built-in loudspeaker even if a wired/Bluetooth
@@ -108,10 +112,23 @@ static BOOL StreamReapplySession() {
     return categoryOk && activateOk && playAndRecord && voiceProcessing;
 }
 
+// A suspended app gets the interruption only on resume, and no end follows it.
+static BOOL StreamIsAppWasSuspendedInterruption(NSDictionary *userInfo) {
+    if (@available(iOS 14.5, *)) {
+        NSNumber *reason = userInfo[AVAudioSessionInterruptionReasonKey];
+        return reason != nil &&
+               reason.unsignedIntegerValue == AVAudioSessionInterruptionReasonAppWasSuspended;
+    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    return [userInfo[AVAudioSessionInterruptionWasSuspendedKey] boolValue];
+#pragma clang diagnostic pop
+}
+
 // Reapply the session after system events (interruption-ended, media-services-reset).
-// Note: media-services-reset also tears down miniaudio's ma_device; recovering audio
-// fully would require RtcSession.TryRestartAudioPlayback / TryRestartAudioRecording
-// from C#. Today this only reapplies the session.
+// An interruption that is over also requests a capture and playback restart, which
+// C# picks up in Update. Note: media-services-reset also tears down miniaudio's
+// ma_device; today this only reapplies the session for it.
 static void StreamEnsureNotificationObserversInstalled() {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -125,11 +142,19 @@ static void StreamEnsureNotificationObserversInstalled() {
             if (typeValue == nil) return;
             AVAudioSessionInterruptionType type = (AVAudioSessionInterruptionType)typeValue.unsignedIntegerValue;
 
-            if (type == AVAudioSessionInterruptionTypeEnded && s_streamSessionConfigured) {
+            BOOL suspended = type == AVAudioSessionInterruptionTypeBegan &&
+                             StreamIsAppWasSuspendedInterruption(note.userInfo);
+            NSLog(@"[StreamVideo iOS Audio] Interruption %@%@ (sessionConfigured=%@)",
+                  type == AVAudioSessionInterruptionTypeEnded ? @"ended" : @"began",
+                  suspended ? @" while suspended" : @"",
+                  s_streamSessionConfigured ? @"YES" : @"NO");
+
+            if ((type == AVAudioSessionInterruptionTypeEnded || suspended) && s_streamSessionConfigured) {
                 BOOL ok = StreamReapplySession();
                 if (!ok) {
                     NSLog(@"[StreamVideo iOS Audio] Failed to reapply session after interruption");
                 }
+                s_streamAudioDeviceRestartRequested = YES;
             }
         }];
 
@@ -201,6 +226,7 @@ void _StreamDeconfigureAudioSession() {
 
     // Clear intent first so observers don't reapply during teardown.
     s_streamSessionConfigured = NO;
+    s_streamAudioDeviceRestartRequested = NO;
 
     BOOL ok = [audioSession setActive:NO
                           withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
@@ -208,6 +234,13 @@ void _StreamDeconfigureAudioSession() {
     if (!ok || error) {
         NSLog(@"[StreamVideo iOS Audio] Failed to deactivate audio session: %@", error);
     }
+}
+
+// Returns 1 once after an interruption was over while a call was configured, 0 otherwise.
+int _StreamConsumeAudioDeviceRestartRequest() {
+    BOOL requested = s_streamAudioDeviceRestartRequested;
+    s_streamAudioDeviceRestartRequested = NO;
+    return requested ? 1 : 0;
 }
 
 // Returns 1 if the session is configured for VoiceProcessingIO

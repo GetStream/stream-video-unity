@@ -1464,6 +1464,27 @@ namespace StreamVideo.Core.LowLevelClient
         /// </summary>
         internal void SetNativeAudioPlaybackOpenForTests(bool open) => _nativeAudioPlaybackOpen = open;
 
+        /// <summary>
+        /// iOS only. Frames the native audio device has played since it was created. On iOS capture and
+        /// playback share one audio unit, so a growing count means both run. False when there is
+        /// nothing to measure: no open playback, or a muted speaker, which may not advance the count.
+        /// </summary>
+        internal virtual bool TryGetNativeAudioFramesPlayed(out ulong framesPlayed)
+        {
+            framesPlayed = 0;
+#if UNITY_IOS && !UNITY_EDITOR
+            if (!HasNativePlaybackForThisCall() || _audioPlaybackPausedByUser || _audioPlaybackSuspended)
+            {
+                return false;
+            }
+
+            WebRTC.GetAudioPlayoutStats(out framesPlayed, out _);
+            return true;
+#else
+            return false;
+#endif
+        }
+
         private void ApplyAudioResumeSteps()
         {
 #if STREAM_NATIVE_AUDIO

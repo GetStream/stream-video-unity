@@ -308,6 +308,8 @@ namespace StreamVideo.Tests.Editor
         /// </summary>
         public void FailNextUpdateMuteStates(int count) => _updateMuteStatesFailuresLeft += count;
 
+        public int UpdateMuteStatesFailuresLeft => _updateMuteStatesFailuresLeft;
+
         public void SimulateUnexpectedDisconnect()
         {
             CurrentSocket?.SimulateUnexpectedDisconnect();

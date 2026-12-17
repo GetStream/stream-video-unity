@@ -114,8 +114,11 @@ namespace StreamVideo.Tests.Editor
                 "A failed mute state request must not fail the join.");
             Assert.That(_harness.Sfu.JoinRequests.Count, Is.EqualTo(1),
                 "A failed mute state request must not make the join retry.");
-            Assert.That(_harness.Sfu.UpdateMuteStatesRequests.Any(r =>
-                    r.MuteStates.Any(s => s.TrackType == SfuTrackType.Video)), Is.True,
+            Assert.That(_harness.Sfu.UpdateMuteStatesFailuresLeft, Is.EqualTo(0),
+                "Both the audio and the video mute state requests must get the scripted failure.");
+            AssertMutedSentAfter(0, SfuTrackType.Audio,
+                "A join with the microphone off must try to send audio as muted.");
+            AssertMutedSentAfter(0, SfuTrackType.Video,
                 "A failed audio mute state request must not skip the video one.");
         }
 

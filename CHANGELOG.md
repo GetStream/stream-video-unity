@@ -32,7 +32,7 @@ The public API is frozen for 1.0. Upgrade notes: https://getstream.io/video/docs
 
 ### Bug Fixes
 
-- A fast reconnect, or `SetEnabled(true)` on a camera or microphone that is already enabled in a joined call, now creates the video or audio track when the publisher has none. Previously the local user could show the camera as on while other participants received no video, until the camera was turned off and on or the call was joined again. `SetEnabled(true)` with a published track still does nothing
+- A fast reconnect, returning from background on Android and iOS, or `SetEnabled(true)` on a camera or microphone that is already enabled in a joined call, now creates the video or audio track when the publisher has none. Previously the local user could show the camera as on while other participants received no video, until the camera was turned off and on or the call was joined again. `SetEnabled(true)` with a published track still does nothing
 - Returning from background or screen lock on Android and iOS restarts microphone capture and speaker playback when the call should still be publishing audio, then applies the current speaker mute again. The restart does not send a mute update. Audio while the app is still in the background still requires `STREAM_VIDEO_BACKGROUND_AUDIO`. Video still does not publish during background
 - `ConnectUserAsync` fails with `TimeoutException` when the connection is not established within 10 seconds. Previously it could wait indefinitely
 - `ConnectUserAsync` fails with `StreamApiException` when the server rejects the connection, for example because of an invalid token. Previously it was cancelled or waited indefinitely

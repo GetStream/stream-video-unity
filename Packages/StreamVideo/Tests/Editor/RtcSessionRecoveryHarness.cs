@@ -1098,6 +1098,7 @@ namespace StreamVideo.Tests.Editor
         };
         public List<(bool audio, bool video)> CreateMissingTracksRequests { get; }
             = new List<(bool audio, bool video)>();
+        public int RestartIceCountAtLastCreateMissingTracksRequest { get; private set; }
 
         public FakePublisherPeerConnection(
             ILogs logs,
@@ -1138,6 +1139,7 @@ namespace StreamVideo.Tests.Editor
         internal override bool TryCreateMissingTracks(bool audio, bool video)
         {
             CreateMissingTracksRequests.Add((audio, video));
+            RestartIceCountAtLastCreateMissingTracksRequest = RestartIceCount;
             return base.TryCreateMissingTracks(audio, video);
         }
 

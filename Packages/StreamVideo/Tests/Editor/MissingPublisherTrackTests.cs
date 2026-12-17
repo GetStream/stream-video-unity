@@ -13,8 +13,9 @@ namespace StreamVideo.Tests.Editor
 {
     /// <summary>
     /// A track the user still wants must be created when <see cref="PublisherPeerConnection"/> has none, after a
-    /// fast reconnect and when the device is enabled again (UNI-333). <see cref="FakePublisherPeerConnection"/> has
-    /// no native peer connection, so these tests assert the request, not a created track.
+    /// fast reconnect, when suspension ends and when the device is enabled again (UNI-333).
+    /// <see cref="FakePublisherPeerConnection"/> has no native peer connection, so these tests assert the request,
+    /// not a created track.
     /// </summary>
     internal sealed class MissingPublisherTrackTests
     {
@@ -89,6 +90,26 @@ namespace StreamVideo.Tests.Editor
             => When_camera_enabled_again_after_leaving_expect_no_missing_track_request_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
+        [UnityTest]
+        public IEnumerator When_camera_enabled_again_while_reconnecting_expect_no_missing_track_request()
+            => When_camera_enabled_again_while_reconnecting_expect_no_missing_track_request_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_video_suspension_ends_while_joined_expect_missing_video_track_requested()
+            => When_video_suspension_ends_while_joined_expect_missing_video_track_requested_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_audio_suspension_ends_while_joined_expect_missing_audio_track_requested()
+            => When_audio_suspension_ends_while_joined_expect_missing_audio_track_requested_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_video_suspension_ends_with_camera_disabled_expect_no_missing_track_request()
+            => When_video_suspension_ends_with_camera_disabled_expect_no_missing_track_request_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
         private RtcSessionRecoveryHarness _harness;
         private bool _savedIgnoreFailingMessages;
 
@@ -110,6 +131,8 @@ namespace StreamVideo.Tests.Editor
                 "FAST reconnect must ask the kept publisher once to create the wanted audio and video tracks.");
             Assert.That(publisher.RestartIceCount, Is.EqualTo(1),
                 "FAST reconnect must still restart ICE once.");
+            Assert.That(publisher.RestartIceCountAtLastCreateMissingTracksRequest, Is.EqualTo(1),
+                "FAST reconnect must create missing tracks after the awaited ICE restart, or their negotiation defers the restart out of the join.");
         }
 
         private async Task When_fast_reconnect_with_audio_and_video_disabled_expect_no_missing_tracks_request_Async()
@@ -267,6 +290,67 @@ namespace StreamVideo.Tests.Editor
                 "Precondition: the call was left.");
             Assert.That(publisher.CreateMissingTracksRequests, Is.Empty,
                 "Enabling an enabled camera outside a joined call must not create a track.");
+        }
+
+        private async Task When_camera_enabled_again_while_reconnecting_expect_no_missing_track_request_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            await EnableAudioAndVideoAsync();
+            var publisher = _harness.PeerConnections.CurrentPublisher;
+
+            _harness.Sfu.StallNextJoinResponses(1);
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+            publisher.CreateMissingTracksRequests.Clear();
+
+            _harness.Client.VideoDeviceManager.SetEnabled(true);
+
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joining),
+                "Precondition: the FAST reconnect is waiting for the SFU join response.");
+            Assert.That(_harness.Session.Publisher, Is.SameAs(publisher),
+                "Precondition: the FAST reconnect keeps the publisher.");
+            Assert.That(publisher.CreateMissingTracksRequests, Is.Empty,
+                "Enabling an enabled camera while reconnecting must not create a track.");
+        }
+
+        private async Task When_video_suspension_ends_while_joined_expect_missing_video_track_requested_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            await EnableAudioAndVideoAsync();
+            _harness.Session.SetPublisherVideoSuspended(true);
+            var publisher = _harness.PeerConnections.CurrentPublisher;
+            publisher.CreateMissingTracksRequests.Clear();
+
+            _harness.Session.SetPublisherVideoSuspended(false);
+
+            Assert.That(publisher.CreateMissingTracksRequests, Is.EqualTo(new[] { (false, true) }),
+                "Ending video suspension must ask the publisher to create a missing video track.");
+        }
+
+        private async Task When_audio_suspension_ends_while_joined_expect_missing_audio_track_requested_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            await EnableAudioAndVideoAsync();
+            _harness.Session.SetPublisherAudioSuspended(true);
+            var publisher = _harness.PeerConnections.CurrentPublisher;
+            publisher.CreateMissingTracksRequests.Clear();
+
+            _harness.Session.SetPublisherAudioSuspended(false);
+
+            Assert.That(publisher.CreateMissingTracksRequests, Is.EqualTo(new[] { (true, false) }),
+                "Ending audio suspension must ask the publisher to create a missing audio track.");
+        }
+
+        private async Task When_video_suspension_ends_with_camera_disabled_expect_no_missing_track_request_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            _harness.Session.SetPublisherVideoSuspended(true);
+            var publisher = _harness.PeerConnections.CurrentPublisher;
+
+            _harness.Session.SetPublisherVideoSuspended(false);
+
+            Assert.That(publisher.CreateMissingTracksRequests, Is.Empty,
+                "Ending video suspension must not create a track the user turned off.");
         }
 
         private async Task EnableAudioAndVideoAsync()

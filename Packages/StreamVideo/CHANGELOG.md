@@ -21,3 +21,5 @@ Without the define, video still pauses on mobile, the foreground service is not 
 The docs site page for this behavior is a follow-up. This note is the customer-facing description until that page exists.
 
 Returning from background or screen lock on Android and iOS restarts microphone capture and speaker playback when the call should still be publishing audio, then applies the current speaker mute again. This restart does not send a mute update. Audio while the app is still backgrounded still requires `STREAM_VIDEO_BACKGROUND_AUDIO`. Video still does not publish during background.
+
+A fast reconnect, or `SetEnabled(true)` on a camera or microphone that is already enabled in a joined call, now creates the video or audio track when the publisher has none. Previously the local user could show the camera as on while other participants received no video, until the camera was turned off and on or the call was joined again. `SetEnabled(true)` with a published track still does nothing.

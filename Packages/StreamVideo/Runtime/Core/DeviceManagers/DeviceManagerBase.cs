@@ -45,6 +45,11 @@ namespace StreamVideo.Core.DeviceManagers
         {
             if (IsEnabled == isEnabled)
             {
+                if (isEnabled)
+                {
+                    OnEnableRequestedWhileEnabled();
+                }
+
                 return;
             }
 
@@ -113,6 +118,13 @@ namespace StreamVideo.Core.DeviceManagers
         }
         
         protected virtual void OnDeviceChanging(TDeviceInfo prev, TDeviceInfo current)
+        {
+        }
+
+        /// <summary>
+        /// Called when <see cref="SetEnabled"/> enables a device that is already enabled.
+        /// </summary>
+        protected virtual void OnEnableRequestedWhileEnabled()
         {
         }
 

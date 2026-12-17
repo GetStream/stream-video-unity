@@ -958,6 +958,9 @@ namespace StreamVideo.Core.LowLevelClient
                 // The SFU automatically issues an ICE restart on the subscriber, we don't have to do it ourselves.
                 if (isFast)
                 {
+                    // FAST keeps the publisher and skips InitPublisherTracksAsync, so nothing else creates a missing track
+                    TryCreateMissingPublisherTracks(audio: true, video: true);
+
                     _logs.WarningIfDebug($"{nameof(DoJoin)} - Restart ICE");
                     await Publisher.RestartIce(); //StreamTODO: cancellation token
                 }
@@ -1345,6 +1348,17 @@ namespace StreamVideo.Core.LowLevelClient
         /// </summary>
         public void TrySetPublisherAudioTrackEnabled(bool isEnabled) => PublisherAudioTrackIsEnabled = isEnabled;
 
+        /// <summary>
+        /// Creates the publisher audio track when the microphone is enabled but the joined call has no track.
+        /// </summary>
+        internal void TryCreateMissingPublisherAudioTrack()
+        {
+            if (CallState == CallingState.Joined)
+            {
+                TryCreateMissingPublisherTracks(audio: true, video: false);
+            }
+        }
+
         public void TryRestartAudioRecording() => UpdateAudioRecording();
 
         public void TryRestartAudioPlayback()
@@ -1514,6 +1528,17 @@ namespace StreamVideo.Core.LowLevelClient
         /// Set Publisher Video track enabled/disabled, if track is available, or store the preference for when track becomes available
         /// </summary>
         public void TrySetPublisherVideoTrackEnabled(bool isEnabled) => PublisherVideoTrackIsEnabled = isEnabled;
+
+        /// <summary>
+        /// Creates the publisher video track when the camera is enabled but the joined call has no track.
+        /// </summary>
+        internal void TryCreateMissingPublisherVideoTrack()
+        {
+            if (CallState == CallingState.Joined)
+            {
+                TryCreateMissingPublisherTracks(audio: false, video: true);
+            }
+        }
 
         protected virtual bool ArePeerConnectionsHealthy()
             => (Publisher?.IsHealthy ?? false) && (Subscriber?.IsHealthy ?? false);
@@ -2908,6 +2933,29 @@ namespace StreamVideo.Core.LowLevelClient
             catch (Exception e) when (!joinCallToken.IsCancellationRequested)
             {
                 _logs.Warning("[Mute] Resending " + trackType + " mute state failed: " + e.Message);
+            }
+        }
+
+        /// <summary>
+        /// Only creates a track that is wanted and not suspended. A failure is logged and does not fail the caller.
+        /// </summary>
+        private void TryCreateMissingPublisherTracks(bool audio, bool video)
+        {
+            var publisher = Publisher;
+            audio = audio && IsPublisherAudioPublished;
+            video = video && IsPublisherVideoPublished;
+            if (publisher == null || (!audio && !video))
+            {
+                return;
+            }
+
+            try
+            {
+                publisher.TryCreateMissingTracks(audio, video);
+            }
+            catch (Exception e)
+            {
+                _logs.Warning("Creating missing publisher tracks failed: " + e.Message);
             }
         }
 

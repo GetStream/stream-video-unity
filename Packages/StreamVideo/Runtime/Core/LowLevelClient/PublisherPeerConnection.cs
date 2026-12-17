@@ -170,6 +170,42 @@ namespace StreamVideo.Core.LowLevelClient
             // StreamTodo: VideoSceneInput is not handled
         }
 
+        /// <summary>
+        /// Creates the requested audio and video tracks that the publisher does not have, then negotiates once.
+        /// An existing track is kept and does not cause a negotiation.
+        /// </summary>
+        /// <returns>True when at least one track was created.</returns>
+        internal virtual bool TryCreateMissingTracks(bool audio, bool video)
+        {
+            if (PeerConnection == null)
+            {
+                return false;
+            }
+
+            var createAudio = audio && PublisherAudioTrack == null && _mediaInputProvider.AudioInput != null;
+            var createVideo = video && PublisherVideoTrack == null && _mediaInputProvider.VideoInput != null;
+            if (!createAudio && !createVideo)
+            {
+                return false;
+            }
+
+            Logs.WarningIfDebug(
+                $"[{PeerType}] Creating missing publisher tracks, audio: {createAudio}, video: {createVideo}");
+
+            if (createAudio)
+            {
+                ReplacePublisherAudioTrack(negotiate: false);
+            }
+
+            if (createVideo)
+            {
+                ReplacePublisherVideoTrack(negotiate: false);
+            }
+
+            Negotiate().LogIfFailed();
+            return true;
+        }
+
         protected override void OnUpdate()
         {
             base.OnUpdate();
@@ -1103,14 +1139,25 @@ namespace StreamVideo.Core.LowLevelClient
 
             PublisherVideoMediaStream = new MediaStream();
             ReleasePublisherVideoTrackTexture();
-            PublisherVideoTrack = CreatePublisherVideoTrack();
 
-            PublisherVideoMediaStream.AddTrack(PublisherVideoTrack);
+            // A track without a transceiver is never announced, and TryCreateMissingTracks would not replace it
+            try
+            {
+                PublisherVideoTrack = CreatePublisherVideoTrack();
 
-            // Order seems fragile here in order to get correct msid record in local offer with the PublisherVideoMediaStream
-            videoTransceiverInit.streams = new[] { PublisherVideoMediaStream };
+                PublisherVideoMediaStream.AddTrack(PublisherVideoTrack);
 
-            _videoTransceiver = PeerConnection.AddTransceiver(PublisherVideoTrack, videoTransceiverInit);
+                // Order seems fragile here in order to get correct msid record in local offer with the PublisherVideoMediaStream
+                videoTransceiverInit.streams = new[] { PublisherVideoMediaStream };
+
+                _videoTransceiver = PeerConnection.AddTransceiver(PublisherVideoTrack, videoTransceiverInit);
+            }
+            catch
+            {
+                TryClearVideoTrack();
+                ReleasePublisherVideoTrackTexture();
+                throw;
+            }
 
             ForceCodec(_videoTransceiver, VideoCodecKeyH264, TrackKind.Video);
 

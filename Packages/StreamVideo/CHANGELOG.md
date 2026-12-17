@@ -24,6 +24,6 @@ Returning from background retries starting the active camera if the OS is still 
 
 Returning from background or screen lock on Android and iOS restarts microphone capture and speaker playback when the call should still be publishing audio, then applies the current speaker mute again. This restart does not send a mute update. Audio while the app is still backgrounded still requires `STREAM_VIDEO_BACKGROUND_AUDIO`. Video still does not publish during background.
 
-On iOS, the microphone and speaker no longer stay silent after a screen lock or another audio interruption. The SDK restarts capture and playback when the interruption is over, and after a restart it checks that the audio device is actually running and restarts it again, up to five times.
+On iOS, the SDK also restarts capture and playback when an audio interruption is over. After each resume or interruption restart, it checks that the speaker plays and that a published microphone feeds the call. Stopped playback restarts capture and playback. A stopped microphone restarts only capture, as toggling the microphone does. The SDK retries up to five times.
 
 A fast reconnect, returning from background on Android and iOS, or `SetEnabled(true)` on a camera or microphone that is already enabled in a joined call, now creates the video or audio track when the publisher has none. Previously the local user could show the camera as on while other participants received no video, until the camera was turned off and on or the call was joined again. `SetEnabled(true)` with a published track still does nothing.

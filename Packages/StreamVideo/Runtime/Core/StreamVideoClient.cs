@@ -267,8 +267,9 @@ namespace StreamVideo.Core
 
         /// <summary>
         /// Restarts capture and playback when the iOS session reports an interruption is over,
-        /// then checks that the audio device is running after each restart and restarts again
-        /// a bounded number of times when it is not.
+        /// then checks after each restart that playback and the published microphone are running.
+        /// A stopped playback restarts both, a stopped microphone restarts only capture, as
+        /// toggling the microphone does. Restarts are bounded.
         /// </summary>
         internal void UpdateAudioDeviceRecovery(float unscaledNow)
         {
@@ -276,7 +277,7 @@ namespace StreamVideo.Core
 
             if (ConsumeIosAudioDeviceRestartRequest())
             {
-                _logs.Info("Audio session interruption is over. Restarting audio capture and playback.");
+                LogAudioRecovery("Audio session interruption is over. Restarting audio capture and playback.");
                 rtcSession.RestartAudioDevicesAfterResume();
                 BeginAudioDeviceCheck(unscaledNow);
                 return;
@@ -287,39 +288,106 @@ namespace StreamVideo.Core
                 return;
             }
 
-            if (!rtcSession.TryGetNativeAudioFramesPlayed(out var framesPlayed))
+            if (_audioInputProgressTask == null)
             {
-                _audioDeviceCheckDueAt = null;
+                _audioInputProgressTask = rtcSession.GetPublisherAudioInputProgressAsync();
+            }
+
+            if (!_audioInputProgressTask.IsCompleted)
+            {
                 return;
             }
 
-            if (!_audioDeviceCheckBaseline.HasValue)
+            var inputProgress = _audioInputProgressTask.Status == TaskStatus.RanToCompletion
+                ? _audioInputProgressTask.Result
+                : null;
+            if (_audioInputProgressTask.IsFaulted)
             {
-                // Sampled after the settle delay so frames played before a later stop do not count.
-                _audioDeviceCheckBaseline = framesPlayed;
+                _logs.Warning("Could not read microphone progress: " + _audioInputProgressTask.Exception?.GetBaseException().Message);
+            }
+
+            _audioInputProgressTask = null;
+            ulong? framesPlayed = null;
+            if (rtcSession.TryGetNativeAudioFramesPlayed(out var frames))
+            {
+                framesPlayed = frames;
+            }
+
+            if (!_audioDeviceCheckSampled)
+            {
+                if (!framesPlayed.HasValue && !inputProgress.HasValue)
+                {
+                    LogAudioRecovery("Audio device check skipped: no playback or microphone to measure.");
+                    CancelAudioDeviceCheck();
+                    return;
+                }
+
+                // Sampled after the settle delay so progress made before a later stop does not count.
+                _audioDeviceCheckSampled = true;
+                _framesPlayedBaseline = framesPlayed;
+                _audioInputProgressBaseline = inputProgress;
                 _audioDeviceCheckDueAt = unscaledNow + AudioDeviceCheckSampleSeconds;
                 return;
             }
 
-            if (framesPlayed > _audioDeviceCheckBaseline.Value)
+            var playbackStopped = framesPlayed.HasValue && _framesPlayedBaseline.HasValue
+                && framesPlayed.Value <= _framesPlayedBaseline.Value;
+            var captureStopped = inputProgress.HasValue && _audioInputProgressBaseline.HasValue
+                && inputProgress.Value <= _audioInputProgressBaseline.Value;
+            var state = "playback " + DescribeProgress(_framesPlayedBaseline, framesPlayed)
+                + ", microphone " + DescribeProgress(_audioInputProgressBaseline, inputProgress);
+
+            if (!playbackStopped && !captureStopped)
             {
-                _audioDeviceCheckDueAt = null;
+                LogAudioRecovery("Audio device check passed: " + state + ".");
+                CancelAudioDeviceCheck();
                 return;
             }
 
             if (_audioDeviceRestartAttempts >= MaxAudioDeviceRestartAttempts)
             {
-                _logs.Error("Audio device is still not running after " + _audioDeviceRestartAttempts
-                    + " restarts. Microphone and speaker stay silent until the next resume or interruption end.");
-                _audioDeviceCheckDueAt = null;
+                LogAudioRecovery("Audio is still not running after " + _audioDeviceRestartAttempts + " restarts: "
+                    + state + ". It stays silent until the next resume, interruption end or microphone toggle.",
+                    LogLevel.Error);
+                CancelAudioDeviceCheck();
                 return;
             }
 
             _audioDeviceRestartAttempts++;
-            _logs.Warning("Audio device is not running after resume. Restart attempt " + _audioDeviceRestartAttempts
-                + " of " + MaxAudioDeviceRestartAttempts + ".");
-            rtcSession.RestartAudioDevicesAfterResume();
+            LogAudioRecovery("Audio is not running after resume: " + state + ". Restarting "
+                + (playbackStopped ? "capture and playback" : "capture") + ", attempt " + _audioDeviceRestartAttempts
+                + " of " + MaxAudioDeviceRestartAttempts + ".", LogLevel.Warning);
+            if (playbackStopped)
+            {
+                rtcSession.RestartAudioDevicesAfterResume();
+            }
+            else
+            {
+                rtcSession.RestartAudioCaptureAfterResume();
+            }
+
             ScheduleAudioDeviceCheck(unscaledNow);
+        }
+
+        private static string DescribeProgress<T>(T? baseline, T? current) where T : struct
+            => baseline.HasValue && current.HasValue ? baseline.Value + " -> " + current.Value : "not measured";
+
+        private void LogAudioRecovery(string message, LogLevel level = LogLevel.Info)
+        {
+            switch (level)
+            {
+                case LogLevel.Error:
+                    _logs.Error(message);
+                    break;
+                case LogLevel.Warning:
+                    _logs.Warning(message);
+                    break;
+                default:
+                    _logs.Info(message);
+                    break;
+            }
+
+            IOSAudioManager.LogToDeviceConsole(message);
         }
 
         private bool ConsumeIosAudioDeviceRestartRequest()
@@ -341,14 +409,22 @@ namespace StreamVideo.Core
 
         private void ScheduleAudioDeviceCheck(float unscaledNow)
         {
-            _audioDeviceCheckBaseline = null;
+            ResetAudioDeviceCheckSample();
             _audioDeviceCheckDueAt = unscaledNow + AudioDeviceCheckSettleSeconds;
         }
 
         private void CancelAudioDeviceCheck()
         {
+            ResetAudioDeviceCheckSample();
             _audioDeviceCheckDueAt = null;
-            _audioDeviceCheckBaseline = null;
+        }
+
+        private void ResetAudioDeviceCheckSample()
+        {
+            _audioDeviceCheckSampled = false;
+            _framesPlayedBaseline = null;
+            _audioInputProgressBaseline = null;
+            _audioInputProgressTask = null;
         }
 
         internal void ApplyMobileApplicationPause(bool pauseStatus)
@@ -373,6 +449,7 @@ namespace StreamVideo.Core
             {
                 // An iOS interruption may still be active here, so this start can fail.
                 // The device check and the interruption-end request restart it later.
+                LogAudioRecovery("Application resumed. Restarting audio capture and playback.");
                 rtcSession.RestartAudioDevicesAfterResume();
                 BeginAudioDeviceCheck(Time.unscaledTime);
             }
@@ -675,7 +752,10 @@ namespace StreamVideo.Core
         private readonly StreamAudioDeviceManager _audioDeviceManager;
         private readonly CallBackgroundAudioSession _backgroundAudio;
         private float? _audioDeviceCheckDueAt;
-        private ulong? _audioDeviceCheckBaseline;
+        private bool _audioDeviceCheckSampled;
+        private ulong? _framesPlayedBaseline;
+        private double? _audioInputProgressBaseline;
+        private Task<double?> _audioInputProgressTask;
         private int _audioDeviceRestartAttempts;
         private bool _runMobilePauseForTests;
         private readonly IStreamClientConfig _config;

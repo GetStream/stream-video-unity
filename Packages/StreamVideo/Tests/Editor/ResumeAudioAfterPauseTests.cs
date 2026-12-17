@@ -2,6 +2,7 @@
 using System;
 using System.Net.Http;
 using System.Reflection;
+using System.Threading.Tasks;
 using NSubstitute;
 using NUnit.Framework;
 using StreamVideo.Core;
@@ -175,6 +176,18 @@ namespace StreamVideo.Tests.Editor
 
             AssertSteps(CaptureOnly,
                 "Resume does not stop or start playback before a join has opened it. State: " + state + ".");
+        }
+
+        [Test]
+        public void When_only_capture_is_restarted_expect_playback_keeps_running()
+        {
+            PublishMicrophone(CallingState.Joined);
+            _session.SetNativeAudioPlaybackOpenForTests(true);
+
+            _session.RestartAudioCaptureAfterResume(nativeAudioInUse: true);
+
+            AssertSteps(CaptureOnly,
+                "A capture restart stop-starts the microphone as a toggle does and leaves playback running.");
         }
 
         [Test]
@@ -385,6 +398,115 @@ namespace StreamVideo.Tests.Editor
                 "An interruption end restarts audio and starts a new check with a fresh attempt budget.");
         }
 
+        [Test]
+        public void When_microphone_stopped_while_playback_runs_expect_capture_only_restart()
+        {
+            var now = ResumeWithFramesPlayed(100);
+            _session.InputProgress = 10;
+
+            Sample(now, framesAtSample: 100, framesAtVerify: 600, inputAtSample: 10, inputAtVerify: 10);
+
+            Assert.That(_session.RestartCaptureCalls, Is.EqualTo(1),
+                "A published microphone whose input stopped growing is restarted as a toggle does.");
+            Assert.That(_session.RestartCalls, Is.EqualTo(1),
+                "Running playback is not restarted when only the microphone stopped.");
+            Assert.That(_client.AudioDeviceCheckPending, Is.True,
+                "The devices are checked again after the capture restart.");
+        }
+
+        [Test]
+        public void When_microphone_and_playback_run_expect_no_restart()
+        {
+            var now = ResumeWithFramesPlayed(100);
+
+            Sample(now, framesAtSample: 100, framesAtVerify: 600, inputAtSample: 10, inputAtVerify: 10.5);
+
+            Assert.That(_session.RestartCalls + _session.RestartCaptureCalls, Is.EqualTo(1),
+                "Growing playback frames and microphone input mean nothing needs a restart.");
+            Assert.That(_client.AudioDeviceCheckPending, Is.False,
+                "The check ends once both run.");
+        }
+
+        [Test]
+        public void When_microphone_and_playback_stopped_expect_full_restart()
+        {
+            var now = ResumeWithFramesPlayed(100);
+
+            Sample(now, framesAtSample: 100, framesAtVerify: 100, inputAtSample: 10, inputAtVerify: 10);
+
+            Assert.That(_session.RestartCalls, Is.EqualTo(2),
+                "Stopped playback restarts capture and playback together.");
+            Assert.That(_session.RestartCaptureCalls, Is.EqualTo(0),
+                "The full restart already covers capture.");
+        }
+
+        [Test]
+        public void When_only_microphone_is_measurable_expect_it_is_checked()
+        {
+            var now = ResumeWithFramesPlayed(null);
+
+            Sample(now, framesAtSample: null, framesAtVerify: null, inputAtSample: 10, inputAtVerify: 10);
+
+            Assert.That(_session.RestartCaptureCalls, Is.EqualTo(1),
+                "Without a playback frame count, a stopped microphone is still restarted.");
+        }
+
+        [Test]
+        public void When_microphone_stays_stopped_expect_bounded_capture_restarts()
+        {
+            var now = ResumeWithFramesPlayed(100);
+
+            for (var i = 0; i < 10; i++)
+            {
+                now = Sample(now, framesAtSample: 100, framesAtVerify: 600, inputAtSample: 10, inputAtVerify: 10);
+            }
+
+            Assert.That(_session.RestartCaptureCalls, Is.EqualTo(5),
+                "A microphone that never runs is restarted at most five times.");
+            Assert.That(_client.AudioDeviceCheckPending, Is.False,
+                "The check gives up after the last restart.");
+        }
+
+        [Test]
+        public void When_microphone_stats_are_pending_expect_check_waits()
+        {
+            var now = ResumeWithFramesPlayed(100);
+            var pending = new TaskCompletionSource<double?>();
+            _session.InputProgressTask = pending.Task;
+
+            _client.UpdateAudioDeviceRecovery(now + 1.1f);
+            _client.UpdateAudioDeviceRecovery(now + 1.2f);
+
+            Assert.That(_session.InputProgressRequests, Is.EqualTo(1),
+                "The check does not request stats again while a request is in flight.");
+
+            pending.SetResult(10);
+            _session.InputProgressTask = null;
+            _session.InputProgress = 10;
+            _client.UpdateAudioDeviceRecovery(now + 1.3f);
+            _session.FramesPlayed = 600;
+            _client.UpdateAudioDeviceRecovery(now + 1.9f);
+
+            Assert.That(_session.RestartCaptureCalls, Is.EqualTo(1),
+                "Once the stats arrive, the check compares them like any other sample.");
+        }
+
+        [Test]
+        public void When_microphone_stats_fail_expect_microphone_is_not_measured()
+        {
+            var now = ResumeWithFramesPlayed(100);
+            var failed = new TaskCompletionSource<double?>();
+            failed.SetException(new InvalidOperationException("stats"));
+            _session.InputProgressTask = failed.Task;
+
+            Sample(now, framesAtSample: 100, framesAtVerify: 600, inputAtSample: null, inputAtVerify: null);
+
+            Assert.That(_session.RestartCalls + _session.RestartCaptureCalls, Is.EqualTo(1),
+                "A failed stats request does not count as a stopped microphone.");
+            Assert.That(_client.AudioDeviceCheckPending, Is.False,
+                "The check ends on running playback.");
+        }
+
         private float ResumeWithFramesPlayed(ulong? framesPlayed)
         {
             _client.EnableMobilePauseForTests();
@@ -408,6 +530,24 @@ namespace StreamVideo.Tests.Editor
 
             now += 0.6f;
             _session.FramesPlayed = framesAtVerify;
+            _client.UpdateAudioDeviceRecovery(now);
+            return now;
+        }
+
+        /// <summary>
+        /// Like <see cref="SampleAndAdvanceFrames"/>, with the microphone input progress too.
+        /// </summary>
+        private float Sample(float now, ulong? framesAtSample, ulong? framesAtVerify, double? inputAtSample,
+            double? inputAtVerify)
+        {
+            now += 1.1f;
+            _session.FramesPlayed = framesAtSample;
+            _session.InputProgress = inputAtSample;
+            _client.UpdateAudioDeviceRecovery(now);
+
+            now += 0.6f;
+            _session.FramesPlayed = framesAtVerify;
+            _session.InputProgress = inputAtVerify;
             _client.UpdateAudioDeviceRecovery(now);
             return now;
         }
@@ -570,6 +710,29 @@ namespace StreamVideo.Tests.Editor
             {
                 framesPlayed = FramesPlayed ?? 0;
                 return FramesPlayed.HasValue;
+            }
+
+            public int RestartCaptureCalls { get; private set; }
+
+            internal override void RestartAudioCaptureAfterResume()
+            {
+                RestartCaptureCalls++;
+                base.RestartAudioCaptureAfterResume();
+            }
+
+            public double? InputProgress { get; set; }
+
+            /// <summary>
+            /// Returned instead of <see cref="InputProgress"/> when set.
+            /// </summary>
+            public Task<double?> InputProgressTask { get; set; }
+
+            public int InputProgressRequests { get; private set; }
+
+            internal override Task<double?> GetPublisherAudioInputProgressAsync()
+            {
+                InputProgressRequests++;
+                return InputProgressTask ?? Task.FromResult(InputProgress);
             }
         }
     }

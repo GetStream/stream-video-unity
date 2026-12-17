@@ -103,7 +103,7 @@ The reported failure is "tracks were not received by the other participant" afte
 
 | ID | Decision (confirmed/provisional) | Why / evidence | Alternatives rejected and why |
 | --- | --- | --- | --- |
-| D01 | Confirmed. One new player define, `STREAM_VIDEO_ADB_TEST_HOOK`. No Tools menu. | The user asked for a debug compiler flag so the SDK stays clean. `STREAM_DEBUG_ENABLED` and `STREAM_VIDEO_BACKGROUND_AUDIO` already mean other things. | Reusing `STREAM_DEBUG_ENABLED` would turn on RPC dumps and other debug logs and would still not register a receiver. An editor menu would put a test switch next to the customer background-audio switch. |
+| D01 | Confirmed, revised 2026-12-17. One new player define, `STREAM_VIDEO_ADB_TEST_HOOK`. No menu in the SDK. A development-only editor assembly, `StreamVideo.DevTools.AdbTestHook.Editor` in `Assets/DevTools/AdbTestHook/Editor`, adds `Tools/Stream/ADB Test/Build Android development player` and `Build iOS development player (Xcode project)`. | The user asked for a debug compiler flag so the SDK stays clean. `STREAM_DEBUG_ENABLED` and `STREAM_VIDEO_BACKGROUND_AUDIO` already mean other things. The build menu lives under `Assets/`, like the hook, so it never ships. It adds the build's defines and Development Build for that build only and restores the project's defines, so a forgotten checkbox cannot drop the hook. | Reusing `STREAM_DEBUG_ENABLED` would turn on RPC dumps and other debug logs and would still not register a receiver. A menu in `Packages/StreamVideo/Editor`, which would put a test switch next to the customer background-audio switch. A define toggle only, which still needs Development Build ticked by hand. |
 | D02 | Superseded by D16. Code lived in `Packages/StreamVideo/Samples~/VideoChatUIToolkit`. | | |
 | D03 | Superseded by D17. Register a broadcast receiver at runtime from C#. | | |
 | D04 | Confirmed. Host `adb` keeps airplane mode, Home, and relaunch. The app hook does not duplicate them. | Those commands already work and do not depend on the Unity player. | Putting airplane mode inside the app would require a permission the sample should not hold. |
@@ -278,6 +278,8 @@ This section is mandatory for changes to Stream's Unity Video SDK, Unity Chat SD
 **Automated tests:** None. The behavior is a command file on a device and a real call.
 
 **Manual integration / package-install checks:** The user produces two player builds of the UI Toolkit sample from this repository, with **Development Build** ticked. Without it the hook's assembly is not compiled. The agent does not start a mode until preflight P1–P3 pass.
+
+Build them with `Tools > Stream > ADB Test > Build Android development player` and `Build iOS development player (Xcode project)` (D01). Each item switches the active platform after a confirmation, builds only `VideoChatUIToolkit.unity` with Development Build and the defines below, restores the project's defines, and reveals the output. Android writes `Builds/AdbTest/Android/stream-video-adbtest.apk`; install it with `adb install -r`. iOS writes an Xcode project to `Builds/AdbTest/iOS`; sign and run it from Xcode. `Builds/AdbTest/` is git-ignored. Building by hand with the same defines and Development Build gives the same player.
 
 Build defines:
 
@@ -599,3 +601,5 @@ None of these block writing the hook. The device sequence stays blocked until th
 2026-12-17, review. `join` checks `ActiveCall` after the leave and after the join, and logs `leave-failed` or `not-joined`, because neither step throws on failure. A `leave` command during a `join` command cancels it quietly. Remote lines filter on `IsLocalParticipant` instead of the user id, so the same user on two devices is still reported. The branch includes `main`'s UNI-327 fix, so the local `video` field reports the publisher camera instead of always 0.
 
 2026-12-17, command queue. The single replaced line kept only the last command. Two commands inside one 0.25-second poll, such as S2's `audio 0` and `video 0`, or several during a background hold, such as M5c, lost all but the last, and the broadcast queue had not. The host now appends and the hook applies every new line in order (D17). `leave` with a call up awaits `LeaveAsync` itself and holds later lines until it ends, so `leave` then `join` sent back to back do not race.
+
+2026-12-17, build menu. `Tools/Stream/ADB Test` builds the Android and iOS development players with the right defines (D01). The editor assembly is under `Assets/DevTools`, so it does not ship. It compiled with Unity 6000.2.4f1's `csc` against Unity 2021.3.21f1 and 6000.6.2f1 editor references with no errors or warnings. Not verified: a build from the menu in the Editor.

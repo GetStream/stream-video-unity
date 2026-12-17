@@ -83,6 +83,7 @@ namespace StreamVideo.Tests.Editor
             Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.SameAs(camera),
                 "The existing WebCamTexture instance stays selected on resume.");
 
+            UpdateAt(0f);
             _driver.SetDidUpdateThisFrame(camera, true);
             UpdateAt(0.2f);
             var playCountAfterFrame = _driver.GetPlayCount(camera);
@@ -131,6 +132,32 @@ namespace StreamVideo.Tests.Editor
                 "Once the existing camera starts and delivers a frame, no replacement is created.");
             Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.SameAs(camera),
                 "The existing camera texture is preserved.");
+        }
+
+        [Test]
+        public void When_frame_flag_is_stale_through_resume_and_first_update_expect_same_texture_restarted()
+        {
+            PublishVideo();
+            var camera = InstallPlayingCamera();
+            _driver.SetDidUpdateThisFrame(camera, true);
+            Suspend();
+            Resume();
+            var playCountAfterResume = _driver.GetPlayCount(camera);
+
+            UpdateAt(0f);
+            _driver.SetDidUpdateThisFrame(camera, false);
+            UpdateAt(Window - 0.1f);
+
+            Assert.That(_driver.GetPlayCount(camera), Is.EqualTo(playCountAfterResume),
+                "Inside the window, Update waits for the playing camera instead of restarting it.");
+
+            UpdateAt(Window);
+
+            Assert.That(_driver.GetPlayCount(camera), Is.EqualTo(playCountAfterResume + 1),
+                "A frame flag left over from before the pause, seen in the pause callback and the first Update, "
+                + "does not cancel recovery, so the camera is restarted when no new frame arrives.");
+            Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.SameAs(camera),
+                "The restart keeps the existing texture selected.");
         }
 
         [Test]

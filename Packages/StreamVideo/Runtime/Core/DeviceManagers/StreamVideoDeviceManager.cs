@@ -322,14 +322,9 @@ namespace StreamVideo.Core.DeviceManagers
             }
 
             UpdateVideoHandling();
-            if (_driver.IsPlaying(_activeCamera) && _driver.DidUpdateThisFrame(_activeCamera))
-            {
-                _resumeCameraRecoveryPending = false;
-                return;
-            }
 
-            // Unity time read inside OnApplicationPause can predate the background period,
-            // so the window starts on the first Update after resume.
+            // Neither time nor didUpdateThisFrame is trustworthy inside OnApplicationPause: both can still
+            // describe the frame before backgrounding. The window starts on the first Update after resume.
             _resumeCameraWindowStart = null;
             _resumeCameraRestarted = false;
             _resumeCameraRecoveryPending = true;
@@ -353,16 +348,18 @@ namespace StreamVideo.Core.DeviceManagers
                 _driver.Play(_activeCamera);
             }
 
-            if (_driver.IsPlaying(_activeCamera) && _driver.DidUpdateThisFrame(_activeCamera))
-            {
-                _resumeCameraRecoveryPending = false;
-                return;
-            }
-
+            // didUpdateThisFrame is refreshed late in the frame, so on the first Update after resume
+            // it can still be the stale value from before backgrounding.
             var now = _driver.UnscaledTime;
             if (!_resumeCameraWindowStart.HasValue)
             {
                 _resumeCameraWindowStart = now;
+                return;
+            }
+
+            if (_driver.IsPlaying(_activeCamera) && _driver.DidUpdateThisFrame(_activeCamera))
+            {
+                _resumeCameraRecoveryPending = false;
                 return;
             }
 

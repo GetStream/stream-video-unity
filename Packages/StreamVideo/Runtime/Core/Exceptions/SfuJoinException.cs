@@ -8,13 +8,16 @@ namespace StreamVideo.Core.Exceptions
     /// </summary>
     internal sealed class SfuJoinException : Exception
     {
-        public SfuJoinException(ErrorCode code, string message)
+        public SfuJoinException(ErrorCode code, string message,
+            WebsocketReconnectStrategy strategy = WebsocketReconnectStrategy.Unspecified)
             : base(string.IsNullOrEmpty(message) ? $"SFU join failed with {code}." : message)
         {
             Code = code;
+            Strategy = strategy;
         }
 
         public ErrorCode Code { get; }
+        public WebsocketReconnectStrategy Strategy { get; }
 
         public static bool IsJoinErrorCode(ErrorCode code)
         {

@@ -15,7 +15,8 @@ The authoritative procedure is
 `docs/specs/2026-12-16-android-adb-call-recovery-stress.md`.
 Read sections 6 and 9 completely before the first `adb` command.
 Section 9 is the run. Section 6 is how commands and `command-failed`
-work. If this skill and the spec disagree, follow the spec.
+work. Follow the spec for the steps and timing. The two-device media gate
+below supersedes track-only success criteria.
 
 ## Mode
 
@@ -46,8 +47,10 @@ full. Do not start mid to confirm a failure short already showed.
   to the background.
 - Require one Android device in `adb devices -l`. If several are
   attached, ask which serial to use.
-- Read the package name and the command-file directory from the device
-  and from `hook-ready`. Do not guess them.
+- Resolve the app identifiers from the connected devices. The Android
+  command file is `/sdcard/Android/data/<package>/files/adbtest-cmd`.
+- Require `xcrun devicectl` access to the iOS development app container
+  and Python 3.9+. See `Tools/DeviceStress/README.md`.
 - `SuspendAudioOnBackground` stays false. The Android player is the one
   built with `STREAM_VIDEO_BACKGROUND_AUDIO`.
 
@@ -59,14 +62,28 @@ Do not commit the logs.
 - `<mode>-<utc>.log` — host log, in the spec's format. First line
   includes `mode=`, `radio=`, `cycle=20261216`, the Unity version, the
   Android application id, and `startedUtc`.
-- Android: `adb logcat -v time` for the `Unity` tag.
-- iOS: the device syslog, to its own file, started at the same time as
-  logcat. If no syslog capture is available, stop and ask. Do not run
-  without the iOS file.
+- Filter both Android logcat and iOS syslog **before** writing captures.
+  Keep only `ADBTEST` events and the media check's sanitized verdicts.
+  Do not save raw logs, SDP, tokens, API keys or credentials. Identifiers
+  in `ADBTEST` are aliases. Use the local session alias to match the remote.
 
-Do not log tokens, API keys, or credentials. Grep both captures for
-`ADBTEST`, and the Android file for `Going Offline` and
-`Call state changed`.
+## Two-device media gate
+
+For every foreground in-call settle, start this check at the beginning
+of the window, using the remaining deadline. Do not run the separate
+full sequence in the Python tool. Append `--muted audio` and/or `--muted video`
+for intentional Android mutes, and `--stimulus <speech.wav>` if needed for DTX.
+
+```sh
+python3 -B Tools/DeviceStress/run.py --check-only --android <serial> --package <package> \
+  --ios <device> --bundle <bundle> --settle-seconds <remaining>
+```
+
+Require exit 0 **and** the expected track flags. Exit 1 is failure; exit 2
+or missing counters is inconclusive. Stop on either. During an intentional
+pause, leave or outage check the expected transition only. Require the
+media gate on return. For S7/M8, start the second cut on the new Joined
+session without waiting for media; gate after the final recovery.
 
 ## Execution rules
 
@@ -75,12 +92,10 @@ still apply in full.
 
 - Run P1–P9, including P8b, before S1 / M1. The clock starts at P4.
 - Append command lines. Never truncate `adbtest-cmd` with `>` during a run.
-- The settle window is a deadline. Pass on the first matching iOS
-  `ADBTEST remote` line for the Android user. Do not sleep out the rest
-  of a window that already passed.
+- A matching iOS `ADBTEST remote` line alone is never proof of delivery.
 - P4 chooses `radio=airplane` or `radio=svc` for the whole run.
-- "Radio Ns" starts N only once Android logs `Going Offline` or the
-  state is `Offline` or `Reconnecting`, except a paused phone, which is
+- "Radio Ns" starts N only once the Android state is `Offline` or
+  `Reconnecting`, except a paused phone, which is
   judged from the iOS line.
 - Do not start the next step while a settle deadline is open, except
   the one overlapping cut (S7, M8).

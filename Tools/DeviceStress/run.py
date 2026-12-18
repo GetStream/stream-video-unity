@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""Verify media on two development players already joined to the same call."""
+
+import argparse
+import json
+import math
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from media import Window
+
+
+class Stop(Exception):
+    def __init__(self, reason, verdict="inconclusive"):
+        super().__init__(reason)
+        self.verdict = verdict
+
+
+def run(*args):
+    # Never echo subprocess output, identifiers or paths, even on failure.
+    return subprocess.run(args, check=True, timeout=10, capture_output=True).stdout
+
+
+class Device:
+    def __init__(self, android, args, directory):
+        self.android = android
+        self.name = "Android" if android else "iOS"
+        self.args = args
+        self.directory = Path(directory)
+
+    def adb(self, *args):
+        return run("adb", "-s", self.args.android, *args)
+
+    def copy(self, name, write=False):
+        path = self.directory / name
+        if not write:
+            path.unlink(missing_ok=True)
+        if self.android:
+            remote = f"/sdcard/Android/data/{self.args.package}/files/{name}"
+            if write:
+                self.adb("push", path, remote)
+            else:
+                self.adb("pull", remote, path)
+        else:
+            remote = "Documents/" + name
+            run("xcrun", "devicectl", "device", "copy", "to" if write else "from",
+                "--device", self.args.ios, "--domain-type", "appDataContainer",
+                "--domain-identifier", self.args.bundle, "--source", path if write else remote,
+                "--destination", remote if write else path, "--quiet")
+        return path
+
+    def read(self):
+        try:
+            return json.loads(self.copy("adbtest-media").read_text(encoding="utf-8-sig"))
+        except (ValueError, subprocess.SubprocessError, OSError):
+            # A snapshot can be mid-write. Never reuse a previous file on a failed copy.
+            return None
+
+    def wait(self, predicate, seconds, reason):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            sample = self.read()
+            if sample and predicate(sample) and time.monotonic() <= end:
+                return sample
+            time.sleep(0.2)
+        raise Stop(f"{self.name}: {reason}")
+
+    def command(self, cmd):
+        action = secrets.randbelow(2**31 - 1) + 1
+        (self.directory / "adbtest-action").write_text(f"{action} {cmd}\n", encoding="ascii")
+        self.copy("adbtest-action", write=True)
+        sample = self.wait(lambda s: s["action"] == action, 12, "no action acknowledgement")
+        if sample["failed"]:
+            raise Stop(f"{self.name}: {cmd} failed", "fail")
+
+    def network(self, off):
+        if self.android:
+            self.adb("shell", "cmd", "connectivity", "airplane-mode", "enable" if off else "disable")
+        elif self.args.ios_network:
+            run(self.args.ios_network, "off" if off else "on")
+        else:
+            print("Operator: switch iOS network " + ("OFF" if off else "ON") + " now", flush=True)
+
+    def cut(self, before, seconds, immediate=False):
+        # Start the hold only after the SDK observed a new outage. Always request restoration.
+        try:
+            self.network(True)
+            dropped = self.wait(lambda s: s["outages"] > before["outages"] and s["state"] == "Offline",
+                                5 if immediate else 15, "no fresh offline transition")
+            if immediate and not 0 <= dropped["joinedBeforeOutageMs"] <= 5000:
+                raise Stop("missed the post-REJOIN overlap window")
+            time.sleep(seconds)
+            held = self.read()
+            if not held or held["state"] != "Offline" or held["outages"] != dropped["outages"]:
+                raise Stop("outage not sustained")
+        finally:
+            self.network(False)
+
+    def overlap(self, before):
+        self.cut(before, 45)
+        # FAST/MIGRATE retain the session. Do not settle media before the second cut.
+        joined = self.wait(lambda s: s["state"] == "Joined" and s["session"] and
+                           s["session"] != before["session"], 60, "no REJOIN after long outage")
+        self.cut(joined, 3, immediate=True)
+
+    def background(self, before):
+        try:
+            if self.android:
+                self.adb("shell", "input", "keyevent", "KEYCODE_HOME")
+            else:
+                print("Operator: background iOS now", flush=True)
+            self.wait(lambda s: s["paused"] and s["pauses"] > before["pauses"], 15, "pause not observed")
+            time.sleep(10)
+            held = self.read()
+            if not held or not held["paused"]:
+                raise Stop("background hold not observed")
+        finally:
+            if self.android:
+                self.adb("shell", "monkey", "-p", self.args.package, "-c", "android.intent.category.LAUNCHER", "1")
+            else:
+                print("Operator: foreground iOS now", flush=True)
+
+
+class Stress:
+    def __init__(self, args, directory):
+        self.args = args
+        self.devices = [Device(android, args, directory) for android in (True, False)]
+        self.wanted = [[True, True], [True, True]]
+        self.pair = None
+
+    def settle(self, step, seconds=60):
+        print(f"checking {step}", flush=True)
+        window = Window(self.wanted, bool(self.args.stimulus))
+        end = time.monotonic() + seconds
+        sound = None
+        baseline = None
+        try:
+            while time.monotonic() < end:
+                if self.args.stimulus and (sound is None or sound.poll() is not None):
+                    if sound and sound.returncode:
+                        raise Stop("stimulus playback failed")
+                    sound = subprocess.Popen(["afplay", "-v", "0.3", self.args.stimulus],
+                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                pair = [device.read() for device in self.devices]
+                if all(pair) and time.monotonic() <= end:
+                    # Either file may predate the action. Require both to refresh before sampling.
+                    if baseline is None:
+                        baseline = [s["sequence"] for s in pair]
+                    elif all(s["sequence"] > n for s, n in zip(pair, baseline)) and window.observe(pair):
+                        self.pair = pair
+                        print(f"pass {step}: {window.reason}", flush=True)
+                        return
+                else:
+                    window.reset("device snapshot unavailable")
+                time.sleep(0.5)
+            raise Stop(window.reason, window.verdict)
+        finally:
+            if sound and sound.poll() is None:
+                sound.terminate()
+                sound.wait()
+
+    def step(self, i, action):
+        device = self.devices[i]
+        before = self.pair[i]
+        print(f"start {device.name} {action}", flush=True)
+        if action == "background":
+            device.background(before)
+        elif action == "overlap":
+            device.overlap(before)
+        elif action.startswith("outage-"):
+            device.cut(before, int(action.split("-")[1]))
+        else:
+            device.command(action)
+            if action != "flip-camera":
+                kind, enabled = action.split()
+                self.wanted[i][int(kind == "video")] = enabled == "1"
+        self.settle(f"{device.name} {action}")
+
+    def execute(self):
+        for device in self.devices:
+            device.command("status")
+        self.settle("normal join")
+        for i in (0, 1):
+            for action in ("flip-camera", "flip-camera", "audio 0", "audio 1", "video 0",
+                           "video 1", "outage-3", "outage-45", "background"):
+                self.step(i, action)
+            for n in range(self.args.repeats):
+                print(f"overlap {n + 1}/{self.args.repeats}", flush=True)
+                self.step(i, "overlap")
+        end = time.monotonic() + 60 * self.args.soak_minutes
+        while time.monotonic() < end:
+            self.settle("soak")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--android", required=True, help="USB adb serial")
+    parser.add_argument("--ios", required=True, help="devicectl device")
+    parser.add_argument("--package", required=True, help="Android package")
+    parser.add_argument("--bundle", required=True, help="iOS bundle ID")
+    parser.add_argument("--ios-network", help="optional executable controlling the iPhone link; takes off/on")
+    parser.add_argument("--stimulus", help="speech clip to loop on nearby Mac speakers during checks")
+    parser.add_argument("--check-only", action="store_true", help="read both probes without driving either phone")
+    parser.add_argument("--muted", choices=("audio", "video"), action="append", default=[],
+                        help="expected Android mute during --check-only; repeat for both")
+    parser.add_argument("--settle-seconds", type=float, default=60, help="remaining check-only deadline")
+    parser.add_argument("--repeats", type=int, default=10)
+    parser.add_argument("--soak-minutes", type=float, default=15)
+    args = parser.parse_args()
+    if not re.fullmatch(r"[A-Za-z0-9_.]+", args.package):
+        parser.error("invalid Android package")
+    if args.repeats < 1 or not math.isfinite(args.soak_minutes) or args.soak_minutes <= 0:
+        parser.error("positive repeats and soak duration required")
+    if not math.isfinite(args.settle_seconds) or args.settle_seconds <= 0:
+        parser.error("positive settle window required")
+    if not args.check_only and (args.muted or args.settle_seconds != 60):
+        parser.error("--muted and --settle-seconds require --check-only")
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            stress = Stress(args, directory)
+            if args.check_only:
+                stress.wanted[0] = [kind not in args.muted for kind in ("audio", "video")]
+                stress.settle("media", args.settle_seconds)
+            else:
+                stress.execute()
+    except Stop as stop:
+        print(f"{stop.verdict}: {stop}", file=sys.stderr)
+        return 1 if stop.verdict == "fail" else 2
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        print("inconclusive: device transport, stimulus or sample format error", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

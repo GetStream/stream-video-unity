@@ -256,6 +256,7 @@ namespace StreamVideo.Tests.Editor
         public bool AutoRespondToHealthChecks { get; set; } = true;
         public int FastReconnectDeadlineSeconds { get; set; } = 30;
         public ErrorCode? NextIceRestartErrorCode { get; set; }
+        public int RetryableAnswerErrorsLeft { get; set; }
         public List<SfuParticipant> InitialParticipants { get; } = new List<SfuParticipant>();
 
         public FakeSfu(Action schedulePump)
@@ -280,6 +281,13 @@ namespace StreamVideo.Tests.Editor
         }
 
         public void StallNextJoinResponses(int count = 1) => _stalledJoinCount += count;
+
+        public void ReleaseStalledJoinResponse()
+        {
+            var send = _sendStalledResponse ?? throw new InvalidOperationException("No stalled SFU join.");
+            _sendStalledResponse = null;
+            send();
+        }
 
         public void FailNextSocketConnects(int count = 1, Exception exception = null)
         {
@@ -391,13 +399,7 @@ namespace StreamVideo.Tests.Editor
             {
                 case SfuRequest.RequestPayloadOneofCase.JoinRequest:
                     JoinRequests.Add(request.JoinRequest);
-                    if (_stalledJoinCount > 0)
-                    {
-                        _stalledJoinCount--;
-                        return;
-                    }
-
-                    if (_joinRejections.Count > 0)
+                    if (_stalledJoinCount == 0 && _joinRejections.Count > 0)
                     {
                         var rejection = _joinRejections.Dequeue();
                         socket.EnqueueInbound(new SfuEvent
@@ -418,7 +420,7 @@ namespace StreamVideo.Tests.Editor
                     }
 
                     var reconnected = true;
-                    if (_respondNextWithReconnectedFalse)
+                    if (_stalledJoinCount == 0 && _respondNextWithReconnectedFalse)
                     {
                         _respondNextWithReconnectedFalse = false;
                         reconnected = false;
@@ -442,7 +444,7 @@ namespace StreamVideo.Tests.Editor
                         callState.Participants.Add(remote.Clone());
                     }
 
-                    socket.EnqueueInbound(new SfuEvent
+                    var response = new SfuEvent
                     {
                         JoinResponse = new JoinResponse
                         {
@@ -450,8 +452,15 @@ namespace StreamVideo.Tests.Editor
                             FastReconnectDeadlineSeconds = FastReconnectDeadlineSeconds,
                             CallState = callState
                         }
-                    }.ToByteArray());
-                    _schedulePump?.Invoke();
+                    };
+                    if (_stalledJoinCount > 0)
+                    {
+                        _stalledJoinCount--;
+                        _sendStalledResponse = () => EnqueueEvent(response, socket);
+                        return;
+                    }
+
+                    EnqueueEvent(response, socket);
                     break;
 
                 case SfuRequest.RequestPayloadOneofCase.LeaveCallRequest:
@@ -477,6 +486,7 @@ namespace StreamVideo.Tests.Editor
         private readonly Queue<(ErrorCode code, WebsocketReconnectStrategy strategy, string message)> _joinRejections
             = new Queue<(ErrorCode, WebsocketReconnectStrategy, string)>();
         private int _stalledJoinCount;
+        private Action _sendStalledResponse;
         private int _updateMuteStatesFailuresLeft;
         private bool _respondNextWithReconnectedFalse;
 
@@ -615,7 +625,14 @@ namespace StreamVideo.Tests.Editor
                 else if (path.EndsWith("/SendAnswer", StringComparison.Ordinal))
                 {
                     _owner.SendAnswerRequests.Add(SendAnswerRequest.Parser.ParseFrom(payload));
-                    responseMessage = new SendAnswerResponse();
+                    var answer = new SendAnswerResponse();
+                    if (_owner.RetryableAnswerErrorsLeft > 0)
+                    {
+                        _owner.RetryableAnswerErrorsLeft--;
+                        answer.Error = new SfuError { Code = ErrorCode.Unspecified, ShouldRetry = true, Message = "Retry answer" };
+                    }
+
+                    responseMessage = answer;
                 }
                 else if (path.EndsWith("/IceRestart", StringComparison.Ordinal))
                 {
@@ -1087,8 +1104,11 @@ namespace StreamVideo.Tests.Editor
         public Tracer PeerTracer => Tracer;
         public int InitTracksCount { get; private set; }
         public int RestartIceCount { get; private set; }
-        public bool IsDisposed { get; private set; }
+        public int DisposeCount { get; private set; }
+        public bool IsDisposed => DisposeCount != 0;
+        public Task RestartIceTask { get; set; } = Task.CompletedTask;
         public Exception NextRestartIceException { get; set; }
+        public Action CreateOfferHook { get; set; }
         public Action InitTracksHook { get; set; }
         public List<RTCIceCandidateInit> AddedIceCandidates { get; } = new List<RTCIceCandidateInit>();
         public List<TrackInfo> AnnouncedTracks { get; } = new List<TrackInfo>
@@ -1116,6 +1136,7 @@ namespace StreamVideo.Tests.Editor
         public override Task<RTCSessionDescription> CreateOfferAsync(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            CreateOfferHook?.Invoke();
             return Task.FromResult(new RTCSessionDescription
             {
                 type = RTCSdpType.Offer,
@@ -1158,7 +1179,7 @@ namespace StreamVideo.Tests.Editor
                 return Task.FromException(ex);
             }
 
-            return Task.CompletedTask;
+            return RestartIceTask;
         }
 
         public override void AddIceCandidate(RTCIceCandidateInit iceCandidateInit)
@@ -1178,7 +1199,7 @@ namespace StreamVideo.Tests.Editor
 
         protected override void OnDisposing()
         {
-            IsDisposed = true;
+            DisposeCount++;
             base.OnDisposing();
         }
     }
@@ -1195,10 +1216,13 @@ namespace StreamVideo.Tests.Editor
 
         public Tracer PeerTracer => Tracer;
         public int RestartIceCount { get; private set; }
+        public bool IceRestartPending => IsIceRestarting;
         public int SetRemoteDescriptionCount { get; private set; }
         public int SetLocalDescriptionCount { get; private set; }
         public int PendingIceCandidatesAddedCount { get; private set; }
-        public bool IsDisposed { get; private set; }
+        public int DisposeCount { get; private set; }
+        public bool IsDisposed => DisposeCount != 0;
+        public TaskCompletionSource<bool> RemoteDescriptionGate { get; set; }
         public List<RTCIceCandidateInit> AddedIceCandidates { get; } = new List<RTCIceCandidateInit>();
 
         public FakeSubscriberPeerConnection(
@@ -1230,11 +1254,16 @@ namespace StreamVideo.Tests.Editor
             });
         }
 
-        public override Task SetRemoteDescriptionAsync(RTCSessionDescription offer, CancellationToken cancellationToken)
+        public override async Task SetRemoteDescriptionAsync(RTCSessionDescription offer, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             SetRemoteDescriptionCount++;
-            return Task.CompletedTask;
+            var gate = RemoteDescriptionGate;
+            if (gate != null)
+            {
+                using var registration = cancellationToken.Register(() => gate.TrySetCanceled(cancellationToken));
+                await gate.Task;
+            }
         }
 
         public override Task SetLocalDescriptionAsync(ref RTCSessionDescription offer, CancellationToken cancellationToken)
@@ -1269,9 +1298,43 @@ namespace StreamVideo.Tests.Editor
 
         protected override void OnDisposing()
         {
-            IsDisposed = true;
+            DisposeCount++;
             base.OnDisposing();
         }
+    }
+
+    /// <summary>
+    /// Counts overlapping strategy attempts without replacing any <see cref="RtcSession"/> recovery logic.
+    /// </summary>
+    internal sealed class RecordingRecoverySession : RtcSession
+    {
+        public int PeakConcurrentAttempts { get; private set; }
+
+        public RecordingRecoverySession(ISfuWebSocketFactory factory, Func<IStreamCall, HttpClient> httpClientFactory,
+            ILogs logs, ISerializer serializer, ITimeService clock, StreamVideoLowLevelClient client,
+            IStreamClientConfig config, INetworkMonitor network)
+            : base(factory, httpClientFactory, logs, serializer, clock, client, config, network)
+        {
+        }
+
+        protected override Task ReconnectFast() => CountAttemptAsync(base.ReconnectFast);
+        protected override Task ReconnectRejoin() => CountAttemptAsync(base.ReconnectRejoin);
+        protected override Task ReconnectMigrate() => CountAttemptAsync(base.ReconnectMigrate);
+
+        private async Task CountAttemptAsync(Func<Task> run)
+        {
+            PeakConcurrentAttempts = Math.Max(PeakConcurrentAttempts, ++_activeAttempts);
+            try
+            {
+                await run();
+            }
+            finally
+            {
+                _activeAttempts--;
+            }
+        }
+
+        private int _activeAttempts;
     }
 
     /// <summary>
@@ -1290,7 +1353,7 @@ namespace StreamVideo.Tests.Editor
         public StreamClientConfig Config { get; }
         public StreamVideoClient Client { get; }
         public StreamVideoLowLevelClient LowLevelClient => ((IInternalStreamVideoClient)Client).InternalLowLevelClient;
-        public RtcSession Session => LowLevelClient.RtcSession;
+        public RecordingRecoverySession Session => (RecordingRecoverySession)LowLevelClient.RtcSession;
         public List<(CallingState previous, CallingState current)> StateTransitions { get; }
             = new List<(CallingState previous, CallingState current)>();
 
@@ -1335,7 +1398,7 @@ namespace StreamVideo.Tests.Editor
                         appInfo,
                         StreamVideoLowLevelClient.SDKVersion);
 
-                    var rtcSession = new RtcSession(
+                    var rtcSession = new RecordingRecoverySession(
                         sfuFactory,
                         Sfu.CreateTwirpHttpClient,
                         logs,

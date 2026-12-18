@@ -58,6 +58,8 @@ namespace StreamVideo.Tests.Editor
                 networkMonitor: _networkMonitor
             );
 
+            _session.SessionId.Regenerate();
+            _session.PeerConnectionsHealthy = true;
             _session.CreateNewSfuWebSocket(out _);
         }
 

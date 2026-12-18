@@ -56,6 +56,7 @@ namespace StreamVideo.Tests.Editor
                 config: _config,
                 networkMonitor: _networkMonitor
             );
+            _session.SessionId.Regenerate();
             _session.CallStateChanged += (_, current) => _session.RecordedStates.Add(current);
         }
 

@@ -2,6 +2,7 @@
 using System;
 using System.Collections;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
@@ -17,6 +18,7 @@ using StreamVideo.v1.Sfu.Models;
 using Unity.WebRTC;
 using UnityEngine;
 using UnityEngine.TestTools;
+using SfuErrorEvent = StreamVideo.v1.Sfu.Events.Error;
 using SfuParticipant = StreamVideo.v1.Sfu.Models.Participant;
 using SfuTrackType = StreamVideo.v1.Sfu.Models.TrackType;
 using TrackType = StreamVideo.Core.Models.Sfu.TrackType;
@@ -297,6 +299,100 @@ namespace StreamVideo.Tests.Editor
             => When_device_stays_offline_with_reconnect_timeout_zero_expect_call_kept_and_recovered_when_online_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
+        [UnityTest]
+        public IEnumerator When_short_outage_leaves_an_unusable_peer_expect_rejoin(
+            [ValueSource(nameof(UnusablePeers))] UnusablePeer peer)
+            => When_short_outage_leaves_an_unusable_peer_expect_rejoin_Async(peer).RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_both_peers_are_disconnected_expect_fast()
+            => When_both_peers_are_disconnected_expect_fast_Async().RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_peer_fails_after_fast_selection_expect_no_fast_join()
+            => When_peer_fails_after_fast_selection_expect_no_fast_join_Async().RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_ice_fails_then_recovers_during_fast_expect_rejoin()
+            => When_ice_fails_then_recovers_during_fast_expect_rejoin_Async().RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_fast_join_is_rejected_with_rejoin_strategy_expect_immediate_rejoin()
+            => When_fast_join_is_rejected_with_rejoin_strategy_expect_immediate_rejoin_Async().RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_rejoin_then_fast_arrive_during_fast_join_expect_rejoin_then_independent_fast()
+            => When_rejoin_then_fast_arrive_during_fast_join_expect_rejoin_then_independent_fast_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_publish_track_not_found_during_fast_publisher_negotiation_expect_rejoin()
+            => When_publish_track_not_found_during_fast_publisher_negotiation_expect_rejoin_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_rejoin_precedes_fast_socket_disconnect_expect_rejoin()
+            => When_rejoin_precedes_fast_socket_disconnect_expect_rejoin_Async().RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_offline_interrupts_mandatory_recovery_expect_rejoin_on_return()
+            => When_offline_interrupts_mandatory_recovery_expect_rejoin_on_return_Async().RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_leaving_with_pending_rejoin_expect_no_resurrection()
+            => When_leaving_with_pending_rejoin_expect_no_resurrection_Async().RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_go_away_during_fast_expect_migrate_from_draining_edge()
+            => When_go_away_during_fast_expect_migrate_from_draining_edge_Async().RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_negotiated_subscriber_gets_offer_within_five_seconds_expect_fast()
+            => When_negotiated_subscriber_gets_offer_within_five_seconds_expect_fast_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_offer_follows_fast_join_response_in_same_drain_expect_negotiation_awaited()
+            => When_offer_follows_fast_join_response_in_same_drain_expect_negotiation_awaited_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_no_offer_five_seconds_from_fast_connect_expect_reconnecting_then_rejoin()
+            => When_no_offer_five_seconds_from_fast_connect_expect_reconnecting_then_rejoin_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_old_socket_dispatches_offer_and_error_expect_fast_still_waits_for_current_offer()
+            => When_old_socket_dispatches_offer_and_error_expect_fast_still_waits_for_current_offer_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_fast_reuses_healthy_socket_expect_no_subscriber_offer_wait()
+            => When_fast_reuses_healthy_socket_expect_no_subscriber_offer_wait_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_first_subscriber_offer_arrives_during_fast_expect_negotiation_awaited()
+            => When_first_subscriber_offer_arrives_during_fast_expect_negotiation_awaited_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_fast_send_answer_exhausts_rpc_retries_expect_rejoin()
+            => When_fast_send_answer_exhausts_rpc_retries_expect_rejoin_Async().RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_leaving_during_fast_offer_wait_expect_immediate_cancellation()
+            => When_leaving_during_fast_offer_wait_expect_immediate_cancellation_Async().RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_leaving_during_fast_negotiation_expect_immediate_cancellation()
+            => When_leaving_during_fast_negotiation_expect_immediate_cancellation_Async().RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_second_outage_interrupts_rejoined_subscriber_negotiation_expect_another_rejoin()
+            => When_second_outage_interrupts_rejoined_subscriber_negotiation_expect_another_rejoin_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
         private async Task When_r01_sfu_ws_closes_unexpectedly_with_healthy_pcs_expect_fast_reconnect_keeps_session_and_pcs_Async()
         {
             await _harness.ConnectAndJoinAsync();
@@ -469,11 +565,7 @@ namespace StreamVideo.Tests.Editor
         {
             await _harness.ConnectAndJoinAsync();
             var completedCount = 0;
-            var currentSfuWsField = typeof(RtcSession).GetField(
-                "_sfuWebSocket",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-            var sfuWs = (StreamVideo.Core.LowLevelClient.WebSockets.ISfuWebSocket)currentSfuWsField.GetValue(_harness.Session);
-            sfuWs.ParticipantMigrationComplete += () => completedCount++;
+            CurrentSfuWebSocket.ParticipantMigrationComplete += () => completedCount++;
 
             _harness.Sfu.SendParticipantMigrationComplete();
             await _harness.SettleAsync();
@@ -559,8 +651,7 @@ namespace StreamVideo.Tests.Editor
         private async Task When_r11_network_offline_then_online_within_deadline_expect_fast_reconnect_Async()
         {
             await _harness.ConnectAndJoinAsync();
-            var initialSessionId = _harness.Session.SessionId.ToString();
-            var initialPublisher = _harness.PeerConnections.CurrentPublisher;
+            var before = new Media(_harness);
 
             _harness.Network.SetOnline(false);
             Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Offline),
@@ -570,16 +661,8 @@ namespace StreamVideo.Tests.Editor
             _harness.Network.SetOnline(true);
             await _harness.SettleAsync();
 
-            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
-                "R-11: Returning online within fast_reconnect_deadline_seconds must recover to Joined.");
-            Assert.That(_harness.Sfu.JoinRequests.Last().ReconnectDetails.Strategy,
-                Is.EqualTo(WebsocketReconnectStrategy.Fast),
-                "R-11: Short offline outage (<=30s) must use FAST reconnect.");
-            Assert.That(_harness.Session.SessionId.ToString(), Is.EqualTo(initialSessionId),
-                "R-11: FAST reconnect after short offline outage must keep SessionId.");
-            Assert.That(_harness.PeerConnections.CurrentPublisher, Is.SameAs(initialPublisher),
-                "R-11: FAST reconnect after short offline outage must keep PublisherPeerConnection.");
-            Assert.That(_harness.Sfu.LeaveRequests.Any(r => r.SessionId == initialSessionId), Is.False,
+            AssertFast(before);
+            Assert.That(_harness.Sfu.LeaveRequests.Any(r => r.SessionId == before.SessionId), Is.False,
                 "R-11: FAST reconnect after going online must not send LeaveCallRequest for the resumed session.");
         }
 
@@ -871,23 +954,17 @@ namespace StreamVideo.Tests.Editor
         private async Task When_r22_overlapping_reconnect_triggers_fire_expect_single_serialized_recovery_Async()
         {
             await _harness.ConnectAndJoinAsync();
-            var publisher = _harness.PeerConnections.CurrentPublisher;
-            var subscriber = _harness.PeerConnections.CurrentSubscriber;
-
-            // Fire SFU WS disconnect, SFU Error, and PC failure back-to-back in the same frame
-            _harness.Sfu.SimulateUnexpectedDisconnect();
+            var before = new Media(_harness);
+            await StartStalledFastAsync();
+            before.Subscriber.SimulateConnectionState(RTCPeerConnectionState.Failed);
+            before.Publisher.SimulateConnectionState(RTCPeerConnectionState.Failed);
             _harness.Sfu.SendError(ErrorCode.ParticipantSignalLost, WebsocketReconnectStrategy.Fast);
-            subscriber.SimulateConnectionState(RTCPeerConnectionState.Failed);
-            publisher.SimulateConnectionState(RTCPeerConnectionState.Failed);
+            _harness.Sfu.ReleaseStalledJoinResponse();
+            await _harness.SettleAsync();
 
-            await _harness.SettleAsync(20);
-
-            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
-                "R-22: Overlapping triggers must complete recovery in Joined state.");
-            Assert.That(_harness.Session.IsReconnectInProgress, Is.False,
-                "R-22: ReconnectGuard must be released after recovery finishes.");
-            Assert.That(_harness.Sfu.JoinRequests.Count, Is.EqualTo(2),
-                "R-22: ReconnectGuard must serialize overlapping triggers into a single recovery attempt.");
+            Assert.That(_harness.Session.PeakConcurrentAttempts, Is.EqualTo(1),
+                "R-22: FAST and the mandatory follow-up must never overlap.");
+            AssertRejoined(before, afterFast: true);
         }
 
         private async Task When_r23_app_backgrounded_and_foregrounded_expect_media_suspended_and_restored_with_session_intact_Async()
@@ -1462,6 +1539,572 @@ namespace StreamVideo.Tests.Editor
                 "S-12: The call must recover after the network returns.");
             Assert.That((_harness.Clock.UtcNow - onlineAt).TotalSeconds, Is.LessThanOrEqualTo(5),
                 "S-12: The call must recover within 5 s of the network returning.");
+        }
+
+        public enum UnusablePeer
+        {
+            FailedPublisher, FailedSubscriber, ClosedPublisher, ClosedSubscriber,
+            FailedPublisherIce, ClosedSubscriberIce, MissingPublisher, MissingSubscriber
+        }
+
+        private static readonly Array UnusablePeers = Enum.GetValues(typeof(UnusablePeer));
+
+        private async Task When_short_outage_leaves_an_unusable_peer_expect_rejoin_Async(UnusablePeer peer)
+        {
+            await _harness.ConnectAndJoinAsync();
+            var before = new Media(_harness);
+            _harness.Network.SetOnline(false);
+            await _harness.AdvanceSecondsAsync(1);
+
+            // No failure callback: the online path must check both peers itself.
+            switch (peer)
+            {
+                case UnusablePeer.FailedPublisher:
+                    before.Publisher.MutableConnectionState = RTCPeerConnectionState.Failed;
+                    break;
+                case UnusablePeer.FailedSubscriber:
+                    before.Subscriber.MutableConnectionState = RTCPeerConnectionState.Failed;
+                    break;
+                case UnusablePeer.ClosedPublisher:
+                    before.Publisher.MutableConnectionState = RTCPeerConnectionState.Closed;
+                    break;
+                case UnusablePeer.ClosedSubscriber:
+                    before.Subscriber.MutableConnectionState = RTCPeerConnectionState.Closed;
+                    break;
+                case UnusablePeer.FailedPublisherIce:
+                    before.Publisher.MutableIceConnectionState = RTCIceConnectionState.Failed;
+                    break;
+                case UnusablePeer.ClosedSubscriberIce:
+                    before.Subscriber.MutableIceConnectionState = RTCIceConnectionState.Closed;
+                    break;
+                case UnusablePeer.MissingPublisher:
+                case UnusablePeer.MissingSubscriber:
+                    // Use the session's teardown to detach all handlers as well as clear the reference.
+                    var method = peer == UnusablePeer.MissingPublisher ? "DisposePublisher" : "DisposeSubscriber";
+                    typeof(RtcSession).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)
+                        .Invoke(_harness.Session, null);
+                    break;
+            }
+
+            _harness.Network.SetOnline(true);
+            await _harness.SettleAsync();
+            AssertRejoined(before);
+        }
+
+        private async Task When_both_peers_are_disconnected_expect_fast_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var before = new Media(_harness);
+            _harness.Network.SetOnline(false);
+            before.Publisher.MutableConnectionState = before.Subscriber.MutableConnectionState = RTCPeerConnectionState.Disconnected;
+            before.Publisher.MutableIceConnectionState = before.Subscriber.MutableIceConnectionState = RTCIceConnectionState.Disconnected;
+            _harness.Network.SetOnline(true);
+            await _harness.SettleAsync();
+            AssertFast(before);
+        }
+
+        private async Task When_peer_fails_after_fast_selection_expect_no_fast_join_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var before = new Media(_harness);
+            before.Publisher.CreateOfferHook = () => before.Subscriber.MutableConnectionState = RTCPeerConnectionState.Failed;
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+            Assert.That(before.Subscriber.ConnectionState, Is.EqualTo(RTCPeerConnectionState.Failed),
+                "The subscriber must fail during offer creation, after FAST selection but before ConnectAsync.");
+            AssertRejoined(before);
+        }
+
+        private async Task When_ice_fails_then_recovers_during_fast_expect_rejoin_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var before = new Media(_harness);
+            var negotiation = await BlockFastPublisherAsync(before);
+            before.Subscriber.SimulateIceState(RTCIceConnectionState.Failed);
+            before.Subscriber.SimulateIceState(RTCIceConnectionState.Connected);
+            negotiation.SetResult(true);
+            await _harness.SettleAsync();
+            AssertRejoined(before, afterFast: true);
+        }
+
+        private async Task When_fast_join_is_rejected_with_rejoin_strategy_expect_immediate_rejoin_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var before = new Media(_harness);
+            // SfuFull rejects ConnectAsync directly instead of raising the general SFU error event.
+            _harness.Sfu.RejectNextJoinsWithSfuError(1, ErrorCode.SfuFull, WebsocketReconnectStrategy.Rejoin);
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+            AssertRejoined(before, afterFast: true);
+        }
+
+        private async Task When_rejoin_then_fast_arrive_during_fast_join_expect_rejoin_then_independent_fast_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var before = new Media(_harness);
+            await StartStalledFastAsync();
+            _harness.Sfu.SendError(ErrorCode.PublishTrackNotFound, WebsocketReconnectStrategy.Rejoin);
+            _harness.Sfu.SendError(ErrorCode.ParticipantSignalLost, WebsocketReconnectStrategy.Fast);
+            _harness.Sfu.SendError(ErrorCode.ParticipantSignalLost, WebsocketReconnectStrategy.Fast);
+            // No JoinResponse: the explicit REJOIN must wake FAST before the join timeout.
+            await _harness.SettleAsync();
+            AssertRejoined(before, afterFast: true);
+
+            var recovered = new Media(_harness);
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+            AssertFast(recovered);
+        }
+
+        private async Task When_publish_track_not_found_during_fast_publisher_negotiation_expect_rejoin_Async()
+        {
+            var before = await JoinNegotiatedAsync();
+            var negotiation = await BlockFastPublisherAsync(before);
+            _harness.Sfu.SendError(ErrorCode.PublishTrackNotFound, WebsocketReconnectStrategy.Rejoin);
+            _harness.Sfu.SendError(ErrorCode.ParticipantSignalLost, WebsocketReconnectStrategy.Fast);
+            _harness.Sfu.SendError(ErrorCode.ParticipantSignalLost, WebsocketReconnectStrategy.Fast);
+            _harness.Tick();
+            negotiation.SetResult(true);
+            await _harness.SettleAsync();
+            AssertRejoined(before, afterFast: true);
+        }
+
+        private async Task When_rejoin_precedes_fast_socket_disconnect_expect_rejoin_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var before = new Media(_harness);
+            var negotiation = await BlockFastPublisherAsync(before);
+            _harness.Sfu.SendError(ErrorCode.PublishTrackNotFound, WebsocketReconnectStrategy.Rejoin);
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            // Both are pending in the same Update; the socket processes the disconnect first.
+            _harness.Tick();
+            negotiation.SetResult(true);
+            await _harness.SettleAsync();
+            AssertRejoined(before, afterFast: true);
+        }
+
+        private async Task When_offline_interrupts_mandatory_recovery_expect_rejoin_on_return_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var before = new Media(_harness);
+            var negotiation = await BlockFastPublisherAsync(before);
+            _harness.Sfu.SendError(ErrorCode.PublishTrackNotFound, WebsocketReconnectStrategy.Rejoin);
+            _harness.Tick();
+            _harness.Network.SetOnline(false);
+            negotiation.SetResult(true);
+            await _harness.SettleAsync();
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Offline),
+                "An interrupted FAST must not restore Joined while offline.");
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.False, "Offline must release the recovery guard.");
+            Assert.That(_harness.Sfu.JoinRequests.Count, Is.EqualTo(2), "REJOIN must wait for the network.");
+            _harness.Network.SetOnline(true);
+            await _harness.SettleAsync();
+            AssertRejoined(before, afterFast: true);
+        }
+
+        private async Task When_leaving_with_pending_rejoin_expect_no_resurrection_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var before = new Media(_harness);
+            var negotiation = await BlockFastPublisherAsync(before);
+            _harness.Sfu.SendError(ErrorCode.PublishTrackNotFound, WebsocketReconnectStrategy.Rejoin);
+            _harness.Tick();
+            await _harness.Session.StopAsync("Leave during FAST");
+            negotiation.SetResult(true);
+            await _harness.AdvanceSecondsAsync(6);
+            AssertLeftDuringFast(before);
+        }
+
+        private async Task When_go_away_during_fast_expect_migrate_from_draining_edge_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var before = new Media(_harness);
+            var negotiation = await BlockFastPublisherAsync(before);
+            _harness.Sfu.SendGoAway();
+            _harness.Tick();
+            negotiation.SetResult(true);
+            await _harness.SettleAsync();
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Migrating),
+                "GoAway must supersede FAST and wait for migration confirmation.");
+            Assert.That(_harness.Coordinator.JoinRequests.Last().MigratingFrom, Is.EqualTo("sfu-a"),
+                "The coordinator must exclude the draining edge.");
+            Assert.That(before.Publisher.IsDisposed || before.Subscriber.IsDisposed, Is.False,
+                "Migration keeps old media alive until confirmation.");
+            _harness.Sfu.SendParticipantMigrationComplete();
+            await _harness.SettleAsync();
+
+            AssertStrategies(before, WebsocketReconnectStrategy.Fast, WebsocketReconnectStrategy.Migrate);
+            Assert.That(_harness.Session.SfuHost, Does.Contain("sfu-b"), "Migration must move to the replacement edge.");
+            Assert.That(_harness.Session.SessionId.ToString(), Is.EqualTo(before.SessionId), "Migration keeps the session.");
+            Assert.That(_harness.Sfu.JoinRequests.Last().SessionId, Is.EqualTo(before.SessionId),
+                "MIGRATE must send the same session ID to the replacement SFU.");
+            AssertFreshPeers(before);
+        }
+
+        private async Task When_negotiated_subscriber_gets_offer_within_five_seconds_expect_fast_Async()
+        {
+            var before = await JoinNegotiatedAsync();
+            _harness.Network.SetOnline(false);
+            await _harness.AdvanceSecondsAsync(2);
+            _harness.Network.SetOnline(true);
+            await _harness.SettleAsync();
+            await _harness.AdvanceSecondsAsync(4.9);
+            AssertWaitingForOffer(before);
+            _harness.Sfu.SendSubscriberOffer();
+            await _harness.SettleAsync();
+            AssertNegotiated(before, 2);
+            AssertFast(before);
+        }
+
+        private async Task When_offer_follows_fast_join_response_in_same_drain_expect_negotiation_awaited_Async()
+        {
+            var before = await JoinNegotiatedAsync();
+            await StartStalledFastAsync();
+            var gate = before.Subscriber.RemoteDescriptionGate = new TaskCompletionSource<bool>();
+            _harness.Sfu.ReleaseStalledJoinResponse();
+            _harness.Sfu.SendSubscriberOffer();
+            _harness.Tick();
+            await _harness.AdvanceSecondsAsync(5.1);
+            Assert.That(before.Subscriber.SetRemoteDescriptionCount, Is.EqualTo(2),
+                "The offer immediately behind JoinResponse must reach the reused subscriber.");
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.True,
+                "Receipt cancels the five-second deadline, but negotiation must still finish.");
+            Assert.That(_harness.Sfu.SendAnswerRequests.Count, Is.EqualTo(1), "No answer before SDP succeeds.");
+            gate.SetResult(true);
+            await _harness.SettleAsync();
+            AssertNegotiated(before, 2);
+            AssertFast(before);
+        }
+
+        private async Task When_no_offer_five_seconds_from_fast_connect_expect_reconnecting_then_rejoin_Async()
+        {
+            var before = await JoinNegotiatedAsync();
+            _harness.Clock.AutoAdvanceShortDelays = false;
+            await StartStalledFastAsync();
+            var lateOffer = CaptureSocketHandler<SubscriberOffer>(nameof(SfuWebSocket.SubscriberOffer));
+            await _harness.AdvanceSecondsAsync(3);
+            _harness.Sfu.ReleaseStalledJoinResponse();
+            await _harness.SettleAsync();
+            await _harness.AdvanceSecondsAsync(1.99);
+            AssertWaitingForOffer(before);
+
+            // Hold retry backoff to observe the failure before REJOIN can restore Joined.
+            await _harness.AdvanceSecondsAsync(0.01);
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Reconnecting),
+                "The five seconds include ConnectAsync; waiting must not restart after JoinResponse.");
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.True, "The same recovery loop must own the fallback.");
+            lateOffer(new SubscriberOffer { Sdp = "late" });
+            await _harness.AdvanceSecondsAsync(1);
+
+            AssertRejoined(before, afterFast: true);
+            Assert.That(before.Subscriber.SetRemoteDescriptionCount, Is.EqualTo(1), "A late offer cannot revive expired FAST.");
+            Assert.That(_harness.PeerConnections.CurrentSubscriber.SetRemoteDescriptionCount, Is.Zero,
+                "A late offer must not transfer to the replacement subscriber.");
+            Assert.That(_harness.Sfu.SendAnswerRequests.Count, Is.EqualTo(1), "No answer may be sent for the late offer.");
+        }
+
+        private async Task When_old_socket_dispatches_offer_and_error_expect_fast_still_waits_for_current_offer_Async()
+        {
+            var before = await JoinNegotiatedAsync();
+            var oldSocket = CurrentSfuWebSocket;
+            var oldOffer = CaptureSocketHandler<SubscriberOffer>(nameof(SfuWebSocket.SubscriberOffer));
+            var oldError = CaptureSocketHandler<SfuErrorEvent>(nameof(SfuWebSocket.Error));
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+            Assert.That(CurrentSfuWebSocket, Is.Not.SameAs(oldSocket), "FAST must have replaced the dropped socket.");
+            // Invoke callbacks captured before unsubscribe, not events on a now-empty invocation list.
+            oldOffer(new SubscriberOffer { Sdp = "stale" });
+            oldError(new SfuErrorEvent
+            {
+                Error_ = new StreamVideo.v1.Sfu.Models.Error { Code = ErrorCode.PublishTrackNotFound },
+                ReconnectStrategy = WebsocketReconnectStrategy.Rejoin
+            });
+            await _harness.SettleAsync();
+            AssertWaitingForOffer(before);
+            _harness.Sfu.SendSubscriberOffer();
+            await _harness.SettleAsync();
+            AssertNegotiated(before, 2);
+            AssertFast(before);
+        }
+
+        private async Task When_fast_reuses_healthy_socket_expect_no_subscriber_offer_wait_Async()
+        {
+            var before = await JoinNegotiatedAsync();
+            var socket = CurrentSfuWebSocket;
+            _harness.Session.QueuePendingReconnectRequest(WebsocketReconnectStrategy.Fast, "Reuse healthy signaling");
+            await _harness.SettleAsync();
+            Assert.That(CurrentSfuWebSocket, Is.SameAs(socket), "Healthy signaling must not be replaced.");
+            AssertNegotiated(before, 1);
+            AssertFast(before, reusedSocket: true);
+        }
+
+        private async Task When_first_subscriber_offer_arrives_during_fast_expect_negotiation_awaited_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var before = new Media(_harness);
+            Assert.That(before.Subscriber.HasReceivedRemoteDescription, Is.False, "An initial local offer is not negotiation.");
+            var publisher = await BlockFastPublisherAsync(before);
+            var gate = before.Subscriber.RemoteDescriptionGate = new TaskCompletionSource<bool>();
+            _harness.Sfu.SendSubscriberOffer();
+            _harness.Tick();
+            publisher.SetResult(true);
+            await _harness.SettleAsync();
+            Assert.That(before.Subscriber.SetRemoteDescriptionCount, Is.EqualTo(1), "The optional offer must be in flight.");
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.True, "An optional offer must be awaited once received.");
+            gate.SetResult(true);
+            await _harness.SettleAsync();
+            AssertNegotiated(before, 1);
+            AssertFast(before);
+        }
+
+        private async Task When_fast_send_answer_exhausts_rpc_retries_expect_rejoin_Async()
+        {
+            var before = await JoinNegotiatedAsync();
+            _harness.Sfu.RetryableAnswerErrorsLeft = RtcSession.SfuRpcMaxAttempts;
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+            _harness.Sfu.SendSubscriberOffer();
+            await _harness.SettleAsync();
+
+            var retries = _harness.Sfu.SendAnswerRequests.Skip(1).ToArray();
+            Assert.That(retries.Length, Is.EqualTo(RtcSession.SfuRpcMaxAttempts), "SendAnswer must exhaust the RPC retry policy.");
+            Assert.That(retries.All(r => r.SessionId == before.SessionId), Is.True, "All retries target the FAST session.");
+            Assert.That(before.Subscriber.SetLocalDescriptionCount, Is.EqualTo(2), "Retry the RPC, not the SDP negotiation.");
+            AssertRejoined(before, afterFast: true);
+        }
+
+        private async Task When_leaving_during_fast_offer_wait_expect_immediate_cancellation_Async()
+        {
+            var before = await JoinNegotiatedAsync();
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+            AssertWaitingForOffer(before);
+            await _harness.Session.StopAsync("Leave during offer wait");
+            await _harness.SettleAsync();
+            AssertLeftDuringFast(before);
+            Assert.That(_harness.Clock.ScheduledDelayCount, Is.Zero, "Leave must cancel the offer timer without advancing time.");
+        }
+
+        private async Task When_leaving_during_fast_negotiation_expect_immediate_cancellation_Async()
+        {
+            var before = await JoinNegotiatedAsync();
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+            var gate = before.Subscriber.RemoteDescriptionGate = new TaskCompletionSource<bool>();
+            _harness.Sfu.SendSubscriberOffer();
+            await _harness.SettleAsync();
+            Assert.That(before.Subscriber.SetRemoteDescriptionCount, Is.EqualTo(2), "Negotiation must have started before leave.");
+            await _harness.Session.StopAsync("Leave during negotiation");
+            await _harness.SettleAsync();
+            Assert.That(gate.Task.IsCanceled, Is.True, "Leave must cancel the in-flight subscriber operation.");
+            Assert.That(_harness.Sfu.SendAnswerRequests.Count, Is.EqualTo(1), "Never answer the cancelled offer.");
+            AssertLeftDuringFast(before);
+        }
+
+        private async Task When_second_outage_interrupts_rejoined_subscriber_negotiation_expect_another_rejoin_Async()
+        {
+            var first = await JoinNegotiatedAsync();
+            _harness.Network.SetOnline(false);
+            await _harness.AdvanceSecondsAsync(_harness.Sfu.FastReconnectDeadlineSeconds + 1);
+            first.Publisher.SimulateConnectionState(RTCPeerConnectionState.Failed);
+            first.Subscriber.SimulateConnectionState(RTCPeerConnectionState.Failed);
+            _harness.Network.SetOnline(true);
+            await _harness.SettleAsync();
+            AssertRejoined(first);
+
+            var second = new Media(_harness);
+            var gate = second.Subscriber.RemoteDescriptionGate = new TaskCompletionSource<bool>();
+            _harness.Sfu.SendSubscriberOffer();
+            await _harness.SettleAsync();
+            Assert.That(second.Subscriber.SetRemoteDescriptionCount, Is.EqualTo(1), "The second subscriber must be negotiating.");
+            Assert.That(second.Subscriber.HasReceivedRemoteDescription, Is.False, "A pending remote SDP is not applied yet.");
+            _harness.Network.SetOnline(false);
+            second.Subscriber.SimulateConnectionState(RTCPeerConnectionState.Failed);
+            await _harness.AdvanceSecondsAsync(1);
+            _harness.Network.SetOnline(true);
+            await _harness.SettleAsync();
+            AssertRejoined(second);
+
+            // A native operation may complete after its peer has been replaced.
+            gate.TrySetResult(true);
+            await _harness.SettleAsync();
+            Assert.That(second.Subscriber.SetLocalDescriptionCount, Is.Zero, "Do not finish SDP on the failed peer.");
+            Assert.That(_harness.PeerConnections.CurrentSubscriber.SetLocalDescriptionCount, Is.Zero,
+                "Do not finish the interrupted negotiation on the replacement peer.");
+            Assert.That(_harness.Sfu.SendAnswerRequests.Count, Is.EqualTo(1), "Only the first negotiation should have answered.");
+            var third = new Media(_harness);
+            Assert.That(third.SessionId, Is.Not.EqualTo(first.SessionId), "The third session must also differ from the first.");
+            _harness.Sfu.SendSubscriberOffer();
+            await _harness.SettleAsync();
+            AssertNegotiated(third, 1);
+            AssertRecovered();
+        }
+
+        private async Task<Media> JoinNegotiatedAsync()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var before = new Media(_harness);
+            _harness.Sfu.SendSubscriberOffer();
+            await _harness.SettleAsync();
+            AssertNegotiated(before, 1);
+            return before;
+        }
+
+        private void AssertNegotiated(Media media, int count)
+        {
+            Assert.That(media.Subscriber.HasReceivedRemoteDescription, Is.True, "A successful remote SDP must mark this subscriber.");
+            Assert.That(media.Subscriber.SetRemoteDescriptionCount, Is.EqualTo(count), "Apply each offer once.");
+            Assert.That(media.Subscriber.SetLocalDescriptionCount, Is.EqualTo(count), "Apply one local answer per offer.");
+            Assert.That(_harness.Sfu.SendAnswerRequests.Count(r => r.SessionId == media.SessionId), Is.EqualTo(count),
+                "Submit each answer with the negotiated session ID.");
+        }
+
+        private void AssertWaitingForOffer(Media before)
+        {
+            AssertStrategies(before, WebsocketReconnectStrategy.Fast);
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.True, "A previously negotiated subscriber must await its offer.");
+            Assert.That(before.Subscriber.SetRemoteDescriptionCount, Is.EqualTo(1), "No current FAST offer has been applied yet.");
+            Assert.That(_harness.Sfu.SendAnswerRequests.Count, Is.EqualTo(1), "Only the initial offer has been answered.");
+        }
+
+        private async Task StartStalledFastAsync()
+        {
+            _harness.Sfu.StallNextJoinResponses();
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+            Assert.That(_harness.Sfu.JoinRequests.Last().ReconnectDetails.Strategy, Is.EqualTo(WebsocketReconnectStrategy.Fast),
+                "The stalled request must be a FAST join.");
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joining), "FAST must still await JoinResponse.");
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.True, "FAST must own the recovery guard.");
+        }
+
+        private async Task<TaskCompletionSource<bool>> BlockFastPublisherAsync(Media before)
+        {
+            var negotiation = new TaskCompletionSource<bool>();
+            before.Publisher.RestartIceTask = negotiation.Task;
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+            AssertStrategies(before, WebsocketReconnectStrategy.Fast);
+            Assert.That(before.Publisher.RestartIceCount, Is.EqualTo(1), "FAST must have entered publisher ICE restart.");
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.True, "FAST must await the publisher negotiation.");
+            return negotiation;
+        }
+
+        private SfuWebSocket CurrentSfuWebSocket => (SfuWebSocket)typeof(RtcSession)
+            .GetField("_sfuWebSocket", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(_harness.Session);
+
+        private Action<T> CaptureSocketHandler<T>(string eventName) => (Action<T>)typeof(SfuWebSocket)
+            .GetField(eventName, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(CurrentSfuWebSocket);
+
+        private readonly struct Media
+        {
+            public readonly string SessionId;
+            public readonly FakePublisherPeerConnection Publisher;
+            public readonly FakeSubscriberPeerConnection Subscriber;
+            public readonly int SfuJoins;
+            public readonly int CoordinatorJoins;
+            public readonly int Generation;
+
+            public Media(RtcSessionRecoveryHarness harness)
+            {
+                SessionId = harness.Session.SessionId.ToString();
+                Publisher = harness.PeerConnections.CurrentPublisher;
+                Subscriber = harness.PeerConnections.CurrentSubscriber;
+                SfuJoins = harness.Sfu.JoinRequests.Count;
+                CoordinatorJoins = harness.Coordinator.JoinRequests.Count;
+                Generation = harness.PeerConnections.CreatedPublishers.Count;
+            }
+        }
+
+        private void AssertStrategies(Media before, params WebsocketReconnectStrategy[] expected)
+        {
+            var joins = _harness.Sfu.JoinRequests.Skip(before.SfuJoins).ToArray();
+            Assert.That(joins.Select(j => j.ReconnectDetails.Strategy), Is.EqualTo(expected),
+                "Only the expected strategies may reach the SFU, in order.");
+            foreach (var join in joins.Where(j => j.ReconnectDetails.Strategy == WebsocketReconnectStrategy.Fast))
+            {
+                Assert.That(join.SessionId, Is.EqualTo(before.SessionId), "FAST must send the existing session ID.");
+            }
+        }
+
+        private void AssertFast(Media before, bool reusedSocket = false)
+        {
+            if (reusedSocket)
+            {
+                AssertStrategies(before);
+            }
+            else
+            {
+                AssertStrategies(before, WebsocketReconnectStrategy.Fast);
+            }
+            Assert.That(_harness.Coordinator.JoinRequests.Count, Is.EqualTo(before.CoordinatorJoins),
+                "FAST must not request new credentials.");
+            Assert.That(_harness.Session.SessionId.ToString(), Is.EqualTo(before.SessionId), "FAST must keep the session ID.");
+            Assert.That(_harness.Session.Publisher, Is.SameAs(before.Publisher), "FAST must reuse the publisher.");
+            Assert.That(_harness.Session.Subscriber, Is.SameAs(before.Subscriber), "FAST must reuse the subscriber.");
+            Assert.That(_harness.PeerConnections.CreatedPublishers.Count, Is.EqualTo(before.Generation),
+                "FAST must not allocate an extra publisher.");
+            Assert.That(_harness.PeerConnections.CreatedSubscribers.Count, Is.EqualTo(before.Generation),
+                "FAST must not allocate an extra subscriber.");
+            Assert.That(before.Publisher.DisposeCount, Is.Zero, "FAST must not dispose the publisher.");
+            Assert.That(before.Subscriber.DisposeCount, Is.Zero, "FAST must not dispose the subscriber.");
+            Assert.That(before.Publisher.RestartIceCount, Is.EqualTo(1), "FAST must restart publisher ICE once.");
+            Assert.That(before.Subscriber.RestartIceCount, Is.Zero, "The SFU controls subscriber ICE during FAST.");
+            AssertRecovered();
+        }
+
+        private void AssertRejoined(Media before, bool afterFast = false)
+        {
+            if (afterFast)
+            {
+                AssertStrategies(before, WebsocketReconnectStrategy.Fast, WebsocketReconnectStrategy.Rejoin);
+            }
+            else
+            {
+                AssertStrategies(before, WebsocketReconnectStrategy.Rejoin);
+            }
+            var join = _harness.Sfu.JoinRequests.Last();
+            Assert.That(join.ReconnectDetails.PreviousSessionId, Is.EqualTo(before.SessionId),
+                "REJOIN must reference the last joined session.");
+            Assert.That(join.SessionId, Is.Not.Empty.And.Not.EqualTo(before.SessionId), "REJOIN must send a new session ID.");
+            Assert.That(_harness.Session.SessionId.ToString(), Is.EqualTo(join.SessionId),
+                "The active session must match the successful REJOIN.");
+            Assert.That(_harness.Coordinator.JoinRequests.Count, Is.EqualTo(before.CoordinatorJoins + 1),
+                "The replacement needs exactly one new coordinator join.");
+            AssertFreshPeers(before);
+        }
+
+        private void AssertFreshPeers(Media before)
+        {
+            var peers = _harness.PeerConnections;
+            Assert.That(peers.CreatedPublishers.Count, Is.EqualTo(before.Generation + 1), "Create just one new publisher.");
+            Assert.That(peers.CreatedSubscribers.Count, Is.EqualTo(before.Generation + 1), "Create just one new subscriber.");
+            Assert.That(before.Publisher.DisposeCount, Is.EqualTo(1), "Dispose the old publisher exactly once.");
+            Assert.That(before.Subscriber.DisposeCount, Is.EqualTo(1), "Dispose the old subscriber exactly once.");
+            Assert.That(_harness.Session.Publisher, Is.Not.SameAs(before.Publisher).And.SameAs(peers.CurrentPublisher),
+                "The active publisher must be the newly created instance.");
+            Assert.That(_harness.Session.Subscriber, Is.Not.SameAs(before.Subscriber).And.SameAs(peers.CurrentSubscriber),
+                "The active subscriber must be the newly created instance.");
+            Assert.That(peers.CurrentPublisher.InitTracksCount, Is.EqualTo(1), "Initialize the replacement publisher exactly once.");
+            Assert.That(peers.CurrentPublisher.IsDisposed || peers.CurrentSubscriber.IsDisposed, Is.False,
+                "Replacement peers must remain live.");
+            AssertRecovered();
+        }
+
+        private void AssertRecovered()
+        {
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined), "Recovery must finish Joined.");
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.False, "Recovery must release its guard.");
+        }
+
+        private void AssertLeftDuringFast(Media before)
+        {
+            AssertStrategies(before, WebsocketReconnectStrategy.Fast);
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Left), "Leave must stay final.");
+            Assert.That(_harness.Session.ActiveCall, Is.Null, "Leave must clear the active call.");
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.False, "Leave must unblock FAST.");
+            Assert.That(before.Publisher.DisposeCount, Is.EqualTo(1), "Leave must dispose the publisher once.");
+            Assert.That(before.Subscriber.DisposeCount, Is.EqualTo(1), "Leave must dispose the subscriber once.");
         }
 
         private Func<DateTime?> RecordGiveUpTime()

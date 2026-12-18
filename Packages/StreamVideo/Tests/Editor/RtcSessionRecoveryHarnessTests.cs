@@ -362,8 +362,18 @@ namespace StreamVideo.Tests.Editor
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
-        public IEnumerator When_no_offer_five_seconds_from_fast_connect_expect_reconnecting_then_rejoin()
-            => When_no_offer_five_seconds_from_fast_connect_expect_reconnecting_then_rejoin_Async()
+        public IEnumerator When_no_offer_five_seconds_after_fast_join_expect_reconnecting_then_rejoin()
+            => When_no_offer_five_seconds_after_fast_join_expect_reconnecting_then_rejoin_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_slow_fast_join_gets_offer_within_five_seconds_after_join_expect_fast()
+            => When_slow_fast_join_gets_offer_within_five_seconds_after_join_expect_fast_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_negotiated_fast_join_times_out_expect_fast_retry_before_rejoin()
+            => When_negotiated_fast_join_times_out_expect_fast_retry_before_rejoin_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
@@ -1811,7 +1821,7 @@ namespace StreamVideo.Tests.Editor
             AssertFast(before);
         }
 
-        private async Task When_no_offer_five_seconds_from_fast_connect_expect_reconnecting_then_rejoin_Async()
+        private async Task When_no_offer_five_seconds_after_fast_join_expect_reconnecting_then_rejoin_Async()
         {
             var before = await JoinNegotiatedAsync();
             _harness.Clock.AutoAdvanceShortDelays = false;
@@ -1820,13 +1830,13 @@ namespace StreamVideo.Tests.Editor
             await _harness.AdvanceSecondsAsync(3);
             _harness.Sfu.ReleaseStalledJoinResponse();
             await _harness.SettleAsync();
-            await _harness.AdvanceSecondsAsync(1.99);
+            await _harness.AdvanceSecondsAsync(4.99);
             AssertWaitingForOffer(before);
 
             // Hold retry backoff to observe the failure before REJOIN can restore Joined.
             await _harness.AdvanceSecondsAsync(0.01);
             Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Reconnecting),
-                "The five seconds include ConnectAsync; waiting must not restart after JoinResponse.");
+                "The five-second offer budget starts after JoinResponse, not before ConnectAsync.");
             Assert.That(_harness.Session.IsReconnectInProgress, Is.True, "The same recovery loop must own the fallback.");
             lateOffer(new SubscriberOffer { Sdp = "late" });
             await _harness.AdvanceSecondsAsync(1);
@@ -1836,6 +1846,51 @@ namespace StreamVideo.Tests.Editor
             Assert.That(_harness.PeerConnections.CurrentSubscriber.SetRemoteDescriptionCount, Is.Zero,
                 "A late offer must not transfer to the replacement subscriber.");
             Assert.That(_harness.Sfu.SendAnswerRequests.Count, Is.EqualTo(1), "No answer may be sent for the late offer.");
+        }
+
+        private async Task When_slow_fast_join_gets_offer_within_five_seconds_after_join_expect_fast_Async()
+        {
+            var before = await JoinNegotiatedAsync();
+            _harness.Session.SfuJoinTimeoutSeconds = 10;
+            await StartStalledFastAsync();
+            await _harness.AdvanceSecondsAsync(6);
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joining),
+                "A raised join timeout must not be cut short by the offer timer before JoinResponse.");
+            _harness.Sfu.ReleaseStalledJoinResponse();
+            await _harness.SettleAsync();
+            await _harness.AdvanceSecondsAsync(2);
+            AssertWaitingForOffer(before);
+            _harness.Sfu.SendSubscriberOffer();
+            await _harness.SettleAsync();
+            AssertNegotiated(before, 2);
+            AssertFast(before);
+        }
+
+        private async Task When_negotiated_fast_join_times_out_expect_fast_retry_before_rejoin_Async()
+        {
+            var before = await JoinNegotiatedAsync();
+            _harness.Sfu.StallNextJoinResponses(1);
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+
+            // Advance past the 5s SFU join timeout and retry backoff.
+            await _harness.AdvanceSecondsAsync(_harness.Session.SfuJoinTimeoutSeconds + 1);
+            AssertStrategies(before, WebsocketReconnectStrategy.Fast, WebsocketReconnectStrategy.Fast);
+            Assert.That(_harness.Session.IsReconnectInProgress, Is.True,
+                "The retried FAST attempt must still await the subscriber offer.");
+            _harness.Sfu.SendSubscriberOffer();
+            await _harness.SettleAsync();
+
+            AssertStrategies(before, WebsocketReconnectStrategy.Fast, WebsocketReconnectStrategy.Fast);
+            Assert.That(_harness.Coordinator.JoinRequests.Count, Is.EqualTo(before.CoordinatorJoins),
+                "A single join timeout must retry FAST without requesting REJOIN credentials.");
+            Assert.That(_harness.Session.SessionId.ToString(), Is.EqualTo(before.SessionId),
+                "Retried FAST must keep the existing session ID.");
+            Assert.That(_harness.Session.Publisher, Is.SameAs(before.Publisher), "Retried FAST must reuse the publisher.");
+            Assert.That(_harness.Session.Subscriber, Is.SameAs(before.Subscriber), "Retried FAST must reuse the subscriber.");
+            Assert.That(before.Publisher.RestartIceCount, Is.EqualTo(1), "Restart publisher ICE once after the successful join.");
+            AssertNegotiated(before, 2);
+            AssertRecovered();
         }
 
         private async Task When_old_socket_dispatches_offer_and_error_expect_fast_still_waits_for_current_offer_Async()

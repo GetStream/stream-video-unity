@@ -890,9 +890,9 @@ namespace StreamVideo.Core.LowLevelClient
                         ValidateFastReconnect(checkDeadline: true);
                         if (Subscriber.HasReceivedRemoteDescription)
                         {
-                            // The five-second offer budget includes connect. JoinResponse and
-                            // SubscriberOffer can also arrive in the same socket drain.
-                            _fastSubscriber.ExpectOffer(this);
+                            // Arm offer tracking before connect because JoinResponse and
+                            // SubscriberOffer can arrive in the same socket drain.
+                            _fastSubscriber.ExpectOffer();
                         }
                     }
                     var joinResponse = await ConnectSfuWithTimeoutAsync(joinRequest, joinCallToken);
@@ -918,6 +918,11 @@ namespace StreamVideo.Core.LowLevelClient
                     {
                         throw new FastReconnectRejectedException(
                             "Fast reconnect was rejected by the SFU (reconnected=false).");
+                    }
+
+                    if (isFast)
+                    {
+                        _fastSubscriber.StartOfferTimer(this);
                     }
                     
                     // OnSfuJoinResponse applies this roster before the socket queue continues, so a
@@ -1146,19 +1151,37 @@ namespace StreamVideo.Core.LowLevelClient
             }
         }
 
-        // One per FAST attempt. Receipt stops the offer timer; success also requires SendAnswer
-        // for every offer queued during recovery. A reused healthy socket has no required offer.
+        // One per FAST attempt. ExpectOffer arms the wait before connect so an offer drained
+        // with JoinResponse is observed; StartOfferTimer starts the five-second budget after
+        // JoinResponse if no offer arrived yet. A reused healthy socket has no required offer.
         private sealed class FastSubscriberRecovery : IDisposable
         {
             private CancellationTokenSource _timeout;
             private TaskCompletionSource<bool> _ready;
             private int _negotiations;
+            private bool _awaitingOffer;
+            private bool _disposed;
 
             public Task Ready => _ready?.Task ?? Task.CompletedTask;
 
-            public void ExpectOffer(RtcSession session)
+            public void ExpectOffer()
             {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _awaitingOffer = true;
                 _ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+
+            public void StartOfferTimer(RtcSession session)
+            {
+                if (_disposed || !_awaitingOffer || _timeout != null)
+                {
+                    return;
+                }
+
                 _timeout = new CancellationTokenSource();
                 WaitForTimeoutAsync(session, _timeout.Token).LogIfFailed();
             }
@@ -1182,6 +1205,12 @@ namespace StreamVideo.Core.LowLevelClient
 
             public void BeginNegotiation()
             {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _awaitingOffer = false;
                 _timeout?.Cancel();
                 if (_ready == null || _ready.Task.IsCompleted)
                 {
@@ -1192,6 +1221,11 @@ namespace StreamVideo.Core.LowLevelClient
 
             public void EndNegotiation()
             {
+                if (_disposed)
+                {
+                    return;
+                }
+
                 if (--_negotiations == 0)
                 {
                     _ready.TrySetResult(true);
@@ -1200,6 +1234,8 @@ namespace StreamVideo.Core.LowLevelClient
 
             public void Dispose()
             {
+                _disposed = true;
+                _awaitingOffer = false;
                 _timeout?.Cancel();
                 _timeout?.Dispose();
                 _timeout = null;

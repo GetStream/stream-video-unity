@@ -217,7 +217,8 @@ namespace StreamVideo.Core.LowLevelClient
 
                 var prevState = _callState;
                 _callState = value;
-                if (value == CallingState.Joined || value == CallingState.Left)
+                // Joined precedes ICE restart. Only a validated recovery ends the outage.
+                if (value == CallingState.Left || (value == CallingState.Joined && !IsReconnectInProgress))
                 {
                     _connectionLostAt = null;
                 }
@@ -704,8 +705,9 @@ namespace StreamVideo.Core.LowLevelClient
                 _activeCallCts = null;
             }
 
-            _joinCallCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            var joinCallToken = _joinCallCts.Token;
+            var joinCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _joinCallCts = joinCts;
+            var joinCallToken = joinCts.Token;
             _pendingIceTrickleRequests.Clear();
             var previousSfuWebSocket = _sfuWebSocket;
             var isMigration = _reconnectStrategy == WebsocketReconnectStrategy.Migrate;
@@ -789,14 +791,15 @@ namespace StreamVideo.Core.LowLevelClient
 
                 _httpClient = _httpClientFactory(ActiveCall);
 
-                var isWsHealthy = previousSfuWebSocket?.IsHealthy ?? false;
+                var isWsHealthy = previousSfuWebSocket?.IsHealthy == true && _subscriberSignaling?.IsCancellationRequested != true;
                 var startNewSfuWsSession = isRejoin || isMigration || !isWsHealthy;
 
-                // Following JS: Publisher/Subscriber are only recreated for REJOIN/MIGRATE.
-                // For FAST reconnect (even with unhealthy WS), we keep existing pub/sub.
-                // Also create new ones if they don't exist (initial join).
-                var startNewPeerConnections = isRejoin || isMigration || Publisher == null || !Publisher.IsHealthy ||
-                                              Subscriber == null || !Subscriber.IsHealthy;
+                // FAST is a socket replacement, never a peer replacement.
+                if (isFast)
+                {
+                    ValidateFastReconnect(checkDeadline: true);
+                }
+                var startNewPeerConnections = !isFast && (isRejoin || isMigration || !ArePeerConnectionsHealthy());
 
                 var previousSessionId = !string.IsNullOrEmpty(_lastJoinedSessionId)
                     ? _lastJoinedSessionId
@@ -804,7 +807,7 @@ namespace StreamVideo.Core.LowLevelClient
 
                 // a new session_id is necessary for the REJOIN strategy.
                 // we use the previous session_id if available
-                if (isRejoin || SessionId.IsEmpty)
+                if (isRejoin || (!isFast && SessionId.IsEmpty))
                 {
                     _logs.WarningIfDebug($"{nameof(DoJoin)} - Regenerate session ID. {nameof(isRejoin)}:{isRejoin}, SessionID is empty: {SessionId.IsEmpty}");
                     SessionId.Regenerate();
@@ -831,8 +834,7 @@ namespace StreamVideo.Core.LowLevelClient
                     {
                         _logs.WarningIfDebug($"{nameof(DoJoin)} - Create new Publisher and Subscriber");
                         
-                        // REJOIN/MIGRATE: Create new Publisher and Subscriber after capturing old announced tracks
-                        CaptureAnnouncedTracksForReconnect();
+                        // Announced tracks were captured before requesting replacement credentials.
                         CreatePublisher(call.Credentials.IceServers);
                         CreateSubscriber(call.Credentials.IceServers);
                     }
@@ -846,7 +848,9 @@ namespace StreamVideo.Core.LowLevelClient
 
                     // We don't set initial offer as local. Later on we set generated answer as a local
                     var subscriberOffer = await Subscriber.CreateOfferAsync(joinCallToken);
+                    joinCallToken.ThrowIfCancellationRequested();
                     var publisherOffer = await Publisher.CreateOfferAsync(joinCallToken);
+                    joinCallToken.ThrowIfCancellationRequested();
 
                     _sfuWebSocket.InitNewSession(SessionId.ToString(), sfuUrl, sfuToken, subscriberOffer.sdp, publisherOffer.sdp);
 
@@ -881,7 +885,20 @@ namespace StreamVideo.Core.LowLevelClient
 
                     _logs.WarningIfDebug($"{nameof(DoJoin)} - SFU Sending join request");
                     ActiveCall.PrepareForSfuJoin();
+                    if (isFast)
+                    {
+                        ValidateFastReconnect(checkDeadline: true);
+                        if (Subscriber.HasReceivedRemoteDescription)
+                        {
+                            // ConnectAsync may drain JoinResponse and SubscriberOffer together.
+                            _fastSubscriber.ExpectOffer(this);
+                        }
+                    }
                     var joinResponse = await ConnectSfuWithTimeoutAsync(joinRequest, joinCallToken);
+                    if (isFast)
+                    {
+                        ValidateFastReconnect();
+                    }
                     
                     //StreamTODO: if we try to rejoin a call with no other participants we'll get error from SFU not call FOUND
                     // What should we do then?
@@ -947,13 +964,18 @@ namespace StreamVideo.Core.LowLevelClient
                     throw new Exception("SFU WebSocket disconnected before the join completed");
                 }
 
-                if (_stopRequestedDuringJoin ||
+                joinCallToken.ThrowIfCancellationRequested();
+                if (_stopRequestedDuringJoin || CallState == CallingState.Offline ||
                     CallState == CallingState.Leaving ||
                     CallState == CallingState.Left)
                 {
                     throw new OperationCanceledException(joinCallToken);
                 }
 
+                if (isFast)
+                {
+                    ValidateFastReconnect();
+                }
                 if (!isMigration)
                 {
                     // in MIGRATION, `JOINED` state is set in `this.reconnectMigrate()`
@@ -964,8 +986,12 @@ namespace StreamVideo.Core.LowLevelClient
                 // The SFU automatically issues an ICE restart on the subscriber, we don't have to do it ourselves.
                 if (isFast)
                 {
+                    ValidateFastReconnect();
                     _logs.WarningIfDebug($"{nameof(DoJoin)} - Restart ICE");
                     await Publisher.RestartIce(); //StreamTODO: cancellation token
+                    joinCallToken.ThrowIfCancellationRequested();
+                    ValidateFastReconnect();
+                    await WaitForFastSubscriberAsync();
 
                     // FAST keeps the publisher and skips InitPublisherTracksAsync, so nothing else creates a missing track.
                     // After RestartIce, because a negotiation in progress would defer the ICE restart out of DoJoin.
@@ -996,8 +1022,6 @@ namespace StreamVideo.Core.LowLevelClient
                     _reconnectAnnouncedTracks.Clear();
                 }
 
-                _reconnectStrategy = WebsocketReconnectStrategy.Unspecified;
-                _reconnectReason = string.Empty;
                 _lastJoinedSessionId = SessionId.ToString();
 
                 if (UseNativeAudioBindings)
@@ -1019,7 +1043,7 @@ namespace StreamVideo.Core.LowLevelClient
                 _logs.Error($"{nameof(DoJoin)} failed with exception: {e.Message}");
                 _logs.Exception(e);
 
-                var stoppedDuringJoin = _stopRequestedDuringJoin ||
+                var stoppedDuringJoin = _joinCallCts != joinCts || _stopRequestedDuringJoin ||
                                         CallState == CallingState.Leaving ||
                                         CallState == CallingState.Left;
 
@@ -1032,7 +1056,17 @@ namespace StreamVideo.Core.LowLevelClient
                 {
                     if (!stoppedDuringJoin)
                     {
-                        if (_reconnectGuard.IsReconnecting)
+                        if (isFast && _requiredRecovery == WebsocketReconnectStrategy.Migrate &&
+                            _sfuWebSocket?.IsHealthy == true)
+                        {
+                            // GoAway needs the active socket for ParticipantMigrationComplete.
+                            if (previousSfuWebSocket != _sfuWebSocket)
+                            {
+                                await ClosePreviousSfuWebSocketAsync(previousSfuWebSocket,
+                                    "Migrating after FAST", sendLeaveCallRequest: false);
+                            }
+                        }
+                        else if (_reconnectGuard.IsReconnecting)
                         {
                             await ClearFailedReconnectAttemptAsync(previousSfuWebSocket, sendLeaveCallRequest: !isFast);
                         }
@@ -1051,11 +1085,11 @@ namespace StreamVideo.Core.LowLevelClient
             }
             finally
             {
-                if (_joinCallCts != null)
+                if (_joinCallCts == joinCts)
                 {
-                    _joinCallCts.Dispose();
                     _joinCallCts = null;
                 }
+                joinCts.Dispose();
             }
         }
 
@@ -1108,6 +1142,81 @@ namespace StreamVideo.Core.LowLevelClient
             public FastReconnectRejectedException(string message)
                 : base(message)
             {
+            }
+        }
+
+        // One per FAST attempt. Receipt stops the offer timer; success also requires SendAnswer
+        // for every offer queued during recovery. A reused healthy socket has no required offer.
+        private sealed class FastSubscriberRecovery : IDisposable
+        {
+            private CancellationTokenSource _timeout;
+            private TaskCompletionSource<bool> _ready;
+            private int _negotiations;
+
+            public Task Ready => _ready?.Task ?? Task.CompletedTask;
+
+            public void ExpectOffer(RtcSession session)
+            {
+                _ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _timeout = new CancellationTokenSource();
+                WaitForTimeoutAsync(session, _timeout.Token).LogIfFailed();
+            }
+
+            private async Task WaitForTimeoutAsync(RtcSession session, CancellationToken token)
+            {
+                try
+                {
+                    await session.DelayAsync(TimeSpan.FromSeconds(5), token);
+                    if (!token.IsCancellationRequested && session._fastSubscriber == this)
+                    {
+                        session.RequireRecovery(WebsocketReconnectStrategy.Rejoin);
+                        if (session.CallState == CallingState.Joined)
+                        {
+                            session.CallState = CallingState.Reconnecting;
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            }
+
+            public void BeginNegotiation()
+            {
+                _timeout?.Cancel();
+                if (_ready == null || _ready.Task.IsCompleted)
+                {
+                    _ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                }
+                _negotiations++;
+            }
+
+            public void EndNegotiation()
+            {
+                if (--_negotiations == 0)
+                {
+                    _ready.TrySetResult(true);
+                }
+            }
+
+            public void Dispose()
+            {
+                _timeout?.Cancel();
+                _timeout?.Dispose();
+                _timeout = null;
+                _ready?.TrySetCanceled();
+            }
+        }
+
+        private async Task WaitForFastSubscriberAsync()
+        {
+            // A second offer can arrive before the first answer's continuation resumes.
+            while (_fastSubscriber.Ready.Status != TaskStatus.RanToCompletion)
+            {
+                await _fastSubscriber.Ready;
+            }
+            ValidateFastReconnect();
+            if (_sfuWebSocket?.IsHealthy != true)
+            {
+                throw new InvalidOperationException("SFU disconnected during FAST recovery.");
             }
         }
 
@@ -1198,6 +1307,11 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             _stopRequestedDuringJoin = true;
+            _fastSubscriber?.Dispose();
+            _subscriberSignaling?.Cancel();
+            _requiredRecovery = WebsocketReconnectStrategy.Unspecified;
+            _pendingReconnectRequest = null;
+            _resumeOnlineRequested = false;
 
             if (CallState == CallingState.Leaving || CallState == CallingState.Left)
             {
@@ -1569,15 +1683,53 @@ namespace StreamVideo.Core.LowLevelClient
         protected virtual bool ArePeerConnectionsHealthy()
             => (Publisher?.IsHealthy ?? false) && (Subscriber?.IsHealthy ?? false);
 
-        protected virtual bool IsOfflineTimeWithinFastReconnectDeadline()
+        private bool CanAttemptFast(DateTime? now = null)
+            => _requiredRecovery == WebsocketReconnectStrategy.Unspecified &&
+               !SessionId.IsEmpty && ArePeerConnectionsHealthy() &&
+               (!now.HasValue || !_connectionLostAt.HasValue ||
+                (now.Value - _connectionLostAt.Value).TotalSeconds <= _fastReconnectDeadlineSeconds);
+
+        private void ValidateFastReconnect(bool checkDeadline = false)
         {
-            var offlineTime = _timeService.UtcNow - _lastTimeOffline;
-            return offlineTime.TotalSeconds <= _fastReconnectDeadlineSeconds;
+            if (_stopRequestedDuringJoin || CallState == CallingState.Offline ||
+                CallState == CallingState.Leaving || CallState == CallingState.Left)
+            {
+                throw new OperationCanceledException("FAST interrupted.");
+            }
+
+            // Once the SFU has accepted the session, its join deadline no longer applies.
+            if (!CanAttemptFast(checkDeadline ? _timeService.UtcNow : (DateTime?)null))
+            {
+                throw new FastReconnectRejectedException("FAST requires the original session and both usable peers.");
+            }
         }
 
-        //StreamTODO: add triggering from SFU WS closed.
-        // In JS -> Call.ts -> onSignalClose -> handleSfuSignalClose -> reconnect
-        //StreamTODO: add triggering from network changed -> js Call.ts "network.changed"
+        private void OnIceFailed()
+        {
+            if (_reconnectStrategy == WebsocketReconnectStrategy.Fast)
+            {
+                RequireRecovery(WebsocketReconnectStrategy.Rejoin);
+            }
+        }
+
+        private void RequireRecovery(WebsocketReconnectStrategy strategy)
+        {
+            if (_stopRequestedDuringJoin || _requiredRecovery == WebsocketReconnectStrategy.Rejoin ||
+                (strategy != WebsocketReconnectStrategy.Rejoin && strategy != WebsocketReconnectStrategy.Migrate))
+            {
+                return;
+            }
+
+            _requiredRecovery = strategy;
+            if (_reconnectStrategy == WebsocketReconnectStrategy.Fast)
+            {
+                // Wake a pending ConnectAsync even when the SFU sends an error instead of JoinResponse.
+                _fastSubscriber?.Dispose();
+                _subscriberSignaling?.Cancel();
+                _joinCallCts?.Cancel();
+            }
+        }
+
         protected virtual async Task Reconnect(WebsocketReconnectStrategy strategy, string reason)
         {
             if (!AssertMainThread())
@@ -1586,8 +1738,21 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
+            if (_stopRequestedDuringJoin)
+            {
+                return;
+            }
+            if (CallState == CallingState.Offline && !_networkMonitor.IsNetworkAvailable)
+            {
+                RequireRecovery(strategy);
+                return;
+            }
             if (!_reconnectGuard.TryBeginReconnection(CallState))
             {
+                if (IsReconnectInProgress && _reconnectStrategy == WebsocketReconnectStrategy.Fast)
+                {
+                    RequireRecovery(strategy);
+                }
                 _logs.WarningIfDebug($"[Reconnect] Ignoring reconnect request. CallState: {CallState}, IsReconnecting: {_reconnectGuard.IsReconnecting}");
                 return;
             }
@@ -1609,10 +1774,8 @@ namespace StreamVideo.Core.LowLevelClient
                 };
 
                 var attempt = 0;
-                var reconnectStartTime = _timeService.UtcNow;
-                _connectionLostAt = _connectionLostAt ?? reconnectStartTime;
-
-                //StreamTODO: we should handle cancellation token between each await
+                var now = _timeService.UtcNow;
+                _connectionLostAt ??= now;
 
                 do
                 {
@@ -1622,8 +1785,19 @@ namespace StreamVideo.Core.LowLevelClient
                         return;
                     }
 
+                    if (_reconnectStrategy == WebsocketReconnectStrategy.Fast && !CanAttemptFast(now))
+                    {
+                        _reconnectStrategy = _requiredRecovery == WebsocketReconnectStrategy.Migrate
+                            ? WebsocketReconnectStrategy.Migrate : WebsocketReconnectStrategy.Rejoin;
+                    }
+
                     var isRejoinOrMigrate = _reconnectStrategy == WebsocketReconnectStrategy.Rejoin ||
                                             _reconnectStrategy == WebsocketReconnectStrategy.Migrate;
+                    if (_reconnectStrategy == WebsocketReconnectStrategy.Rejoin)
+                    {
+                        // The replacement must still happen if this attempt is interrupted by another outage.
+                        RequireRecovery(WebsocketReconnectStrategy.Rejoin);
+                    }
                     if (isRejoinOrMigrate && !TryRegisterRejoinAttempt())
                     {
                         await GiveUpReconnectAsync(
@@ -1651,6 +1825,7 @@ namespace StreamVideo.Core.LowLevelClient
                                 break;
                             case WebsocketReconnectStrategy.Fast:
                                 await ReconnectFast();
+                                ValidateFastReconnect();
                                 break;
                             case WebsocketReconnectStrategy.Rejoin:
                                 await ReconnectRejoin();
@@ -1660,6 +1835,12 @@ namespace StreamVideo.Core.LowLevelClient
                                 break;
                             default:
                                 throw new ArgumentOutOfRangeException();
+                        }
+
+                        if (CallState == CallingState.Joined)
+                        {
+                            _connectionLostAt = null;
+                            _requiredRecovery = WebsocketReconnectStrategy.Unspecified;
                         }
                     }
                     catch (Exception e)
@@ -1671,7 +1852,28 @@ namespace StreamVideo.Core.LowLevelClient
                             break;
                         }
                         
-                        // We don't check for Offline CallState here because the call will remain Offline until connecting back again, even if network is back online
+                        if (_reconnectStrategy == WebsocketReconnectStrategy.Fast)
+                        {
+                            // Join-specific SFU errors complete ConnectAsync instead of raising Error.
+                            if (e is SfuJoinException rejection)
+                            {
+                                if (rejection.Strategy == WebsocketReconnectStrategy.Disconnect)
+                                {
+                                    await StopAsync("SFU instructed to disconnect");
+                                    return;
+                                }
+                                RequireRecovery(rejection.Strategy);
+                            }
+                            if (e is FastReconnectRejectedException && _requiredRecovery == WebsocketReconnectStrategy.Unspecified)
+                            {
+                                RequireRecovery(WebsocketReconnectStrategy.Rejoin);
+                            }
+                            if (CallState == CallingState.Joined)
+                            {
+                                CallState = CallingState.Reconnecting;
+                            }
+                        }
+
                         if (!_networkMonitor.IsNetworkAvailable)
                         {
                             _logs.WarningIfDebug("[Reconnect] Can't reconnect while network is down, stopping reconnection attempts");
@@ -1703,31 +1905,16 @@ namespace StreamVideo.Core.LowLevelClient
                             StoreJoinCallData(WithMigrationSource(_joinCallData, CurrentSfuEdgeName));
                         }
 
-                        var fastReconnectTimeout = (_timeService.UtcNow - reconnectStartTime).TotalSeconds >
-                                                   _fastReconnectDeadlineSeconds;
-
-                        var peerConnectionsHealthy = ArePeerConnectionsHealthy();
-                        var fastRejected = e is FastReconnectRejectedException;
-
-                        // don't immediately switch to the REJOIN strategy, but instead attempt
-                        // to reconnect with the FAST strategy for a few times before switching.
-                        // in some cases, we immediately switch to the REJOIN strategy.
-                        var shouldRejoin = _reconnectStrategy == WebsocketReconnectStrategy.Rejoin ||
-                                           wasMigrating ||
-                                           (EnableFastToRejoinEscalation &&
-                                            (fastRejected || fastReconnectTimeout || attempt >= CallRejoinMaxFastAttempts ||
-                                             !peerConnectionsHealthy));
+                        now = _timeService.UtcNow;
+                        if (wasMigrating || (EnableFastToRejoinEscalation && attempt >= CallRejoinMaxFastAttempts &&
+                                             _requiredRecovery == WebsocketReconnectStrategy.Unspecified))
+                        {
+                            RequireRecovery(WebsocketReconnectStrategy.Rejoin);
+                        }
 
                         attempt++;
-
-                        _reconnectStrategy
-                            = shouldRejoin ? WebsocketReconnectStrategy.Rejoin : WebsocketReconnectStrategy.Fast;
-
-                        _logs.WarningIfDebug(
-                            $"Reconnect failed, attempt: {attempt}, next strategy: {_reconnectStrategy}, wasMigrating: {wasMigrating}, " +
-                            $"fastReconnectTimeout: {fastReconnectTimeout}, arePeerConnectionsHealthy: {peerConnectionsHealthy}");
-
-                        //StreamTODO: handle cancellation token
+                        _reconnectStrategy = _requiredRecovery == WebsocketReconnectStrategy.Unspecified
+                            ? WebsocketReconnectStrategy.Fast : _requiredRecovery;
                     }
                 } while (finishedStates.All(s => s != CallState));
             }
@@ -1900,13 +2087,16 @@ namespace StreamVideo.Core.LowLevelClient
         private CancellationTokenSource _activeCallCts;
         
         private readonly ReconnectGuard _reconnectGuard = new ReconnectGuard();
-        private readonly SemaphoreSlim _subscriberNegotiationLock = new SemaphoreSlim(1, 1);
+        private SemaphoreSlim _subscriberNegotiationLock = new SemaphoreSlim(1, 1);
+        private CancellationTokenSource _subscriberSignaling;
+        private FastSubscriberRecovery _fastSubscriber;
 
         private TaskCompletionSource<bool> _joinTaskCompletionSource;
         internal int _fastReconnectDeadlineSeconds;
         private Task _ongoingStopTask;
 
         private WebsocketReconnectStrategy _reconnectStrategy = WebsocketReconnectStrategy.Unspecified;
+        private WebsocketReconnectStrategy _requiredRecovery = WebsocketReconnectStrategy.Unspecified;
         private string _reconnectReason;
         private int _reconnectAttempts;
         private readonly Queue<DateTime> _rejoinAttemptTimes = new Queue<DateTime>();
@@ -1924,7 +2114,6 @@ namespace StreamVideo.Core.LowLevelClient
         private Credentials _lastJoinCallCredentials;
         private string _lastJoinedSessionId;
         private bool _stopRequestedDuringJoin;
-        private DateTime _lastTimeOffline;
         private DateTime? _connectionLostAt;
         private bool _resumeOnlineRequested;
         private int _mainThreadId;
@@ -1976,10 +2165,8 @@ namespace StreamVideo.Core.LowLevelClient
             _incomingAudioRequestedByParticipantSessionId.Clear();
             _tracerManager?.Clear();
 
-            Subscriber?.Dispose();
-            Subscriber = null;
-            Publisher?.Dispose();
-            Publisher = null;
+            DisposeSubscriber();
+            DisposePublisher();
 
             _httpClient = null;
 
@@ -2398,32 +2585,31 @@ namespace StreamVideo.Core.LowLevelClient
             _logs.Warning("OnSfuSubscriberOffer");
 #endif
 
+            var cancellationToken = _subscriberSignaling?.Token ?? GetCurrentCancellationTokenOrDefault();
+            if (cancellationToken.IsCancellationRequested || _stopRequestedDuringJoin)
+            {
+                return;
+            }
+
+            var recovery = _fastSubscriber;
+            var negotiationLock = _subscriberNegotiationLock;
+            recovery?.BeginNegotiation();
             try
             {
-                var cancellationToken = GetCurrentCancellationTokenOrDefault();
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    return;
-                }
-
-                await _subscriberNegotiationLock.WaitAsync(cancellationToken);
+                await negotiationLock.WaitAsync(cancellationToken);
                 try
                 {
-                    if (cancellationToken.IsCancellationRequested)
-                    {
-                        return;
-                    }
-
+                    cancellationToken.ThrowIfCancellationRequested();
                     await NegotiateSubscriberOfferAsync(subscriberOffer, cancellationToken);
                 }
                 finally
                 {
-                    _subscriberNegotiationLock.Release();
+                    negotiationLock.Release();
                 }
             }
-            catch (OperationCanceledException)
+            catch (Exception) when (cancellationToken.IsCancellationRequested || _stopRequestedDuringJoin)
             {
-                // Expected during shutdown, don't log as error
+                // The socket or subscriber was superseded. It cannot fail the next FAST attempt.
             }
             catch (DisposedDuringOperationException)
             {
@@ -2431,8 +2617,16 @@ namespace StreamVideo.Core.LowLevelClient
             }
             catch (Exception e)
             {
+                if (recovery != null && recovery == _fastSubscriber)
+                {
+                    RequireRecovery(WebsocketReconnectStrategy.Rejoin);
+                }
                 _subscriberTracer?.Trace(PeerConnectionTraceKey.NegotiateErrorSubmit, e.Message ?? "unknown");
                 _logs.Exception(e);
+            }
+            finally
+            {
+                recovery?.EndNegotiation();
             }
         }
 
@@ -2450,8 +2644,9 @@ namespace StreamVideo.Core.LowLevelClient
             try
             {
                 await Subscriber.SetRemoteDescriptionAsync(rtcSessionDescription, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 Subscriber.ThrowDisposedDuringOperationIfNull();
-
+                Subscriber.HasReceivedRemoteDescription = true;
                 Subscriber.AddPendingIceCandidates();
             }
             catch (Exception e)
@@ -2462,6 +2657,7 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             var answer = await Subscriber.CreateAnswerAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             Subscriber.ThrowDisposedDuringOperationIfNull();
 
             //StreamTodo: mangle SDP
@@ -2469,6 +2665,7 @@ namespace StreamVideo.Core.LowLevelClient
             try
             {
                 await Subscriber.SetLocalDescriptionAsync(ref answer, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 Subscriber.ThrowDisposedDuringOperationIfNull();
             }
             catch (Exception e)
@@ -2485,8 +2682,13 @@ namespace StreamVideo.Core.LowLevelClient
                 SessionId = SessionId.ToString()
             };
 
-            await RpcCallAsync(sendAnswerRequest, GeneratedAPI.SendAnswer, nameof(GeneratedAPI.SendAnswer),
-                cancellationToken, response => response.Error, preLog: true);
+            var result = await RpcCallAsync(sendAnswerRequest, GeneratedAPI.SendAnswer, nameof(GeneratedAPI.SendAnswer),
+                cancellationToken, response => response.Error);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (result.Error != null)
+            {
+                throw new NegotiationException(result.Error.Code);
+            }
             Subscriber.ThrowDisposedDuringOperationIfNull();
 
             Subscriber.ResetIceRestart();
@@ -2616,9 +2818,18 @@ namespace StreamVideo.Core.LowLevelClient
                 _logs.WarningIfDebug($"Reconnect triggered by {nameof(OnReconnectionNeeded)}");
                 if (strategy == WebsocketReconnectStrategy.Fast && _sfuWebSocket != null)
                 {
-                    await _sfuWebSocket.DisconnectWithoutLeaveAsync(
+                    if (IsReconnectInProgress)
+                    {
+                        return;
+                    }
+                    var socket = _sfuWebSocket;
+                    await socket.DisconnectWithoutLeaveAsync(
                         WebSocketCloseStatus.NormalClosure,
                         "Closing WS after signal lost");
+                    if (socket != _sfuWebSocket)
+                    {
+                        return;
+                    }
                 }
 
                 await Reconnect(strategy, reason);
@@ -2665,19 +2876,33 @@ namespace StreamVideo.Core.LowLevelClient
         {
             _sfuTracer?.Trace(PeerConnectionTraceKey.FastReconnect, new { Reason = _reconnectReason });
             _reconnectStrategy = WebsocketReconnectStrategy.Fast;
-            CallState = CallingState.Reconnecting;
-            await DoJoin(_joinCallData, GetCurrentCancellationTokenOrDefault());
-
-            // Refresh state, it might have changed while we were shortly offline 
-            if (_lowLevelClient?.InternalVideoClientApi != null && ActiveCall != null)
+            _fastSubscriber = new FastSubscriberRecovery();
+            try
             {
-                var getCallResponse
-                    = await _lowLevelClient.InternalVideoClientApi.GetCallAsync(ActiveCall.Type, ActiveCall.Id,
-                        new GetOrCreateCallRequestInternalDTO(), GetCurrentCancellationTokenOrDefault());
-                if (getCallResponse != null)
+                CallState = CallingState.Reconnecting;
+                await DoJoin(_joinCallData, GetCurrentCancellationTokenOrDefault());
+                ValidateFastReconnect();
+
+                // Refresh state only after subscriber recovery.
+                if (_lowLevelClient?.InternalVideoClientApi != null && ActiveCall != null)
                 {
-                    _cache?.TryCreateOrUpdate(getCallResponse);
+                    var token = _subscriberSignaling.Token;
+                    var getCallResponse
+                        = await _lowLevelClient.InternalVideoClientApi.GetCallAsync(ActiveCall.Type, ActiveCall.Id,
+                            new GetOrCreateCallRequestInternalDTO(), token);
+                    token.ThrowIfCancellationRequested();
+                    ValidateFastReconnect();
+                    if (getCallResponse != null)
+                    {
+                        _cache?.TryCreateOrUpdate(getCallResponse);
+                    }
                 }
+                await WaitForFastSubscriberAsync();
+            }
+            finally
+            {
+                _fastSubscriber.Dispose();
+                _fastSubscriber = null;
             }
         }
 
@@ -2715,8 +2940,6 @@ namespace StreamVideo.Core.LowLevelClient
                     return;
                 }
 
-                // DoJoin clears the strategy. A failed wait must still be treated as a failed migration.
-                _reconnectStrategy = WebsocketReconnectStrategy.Migrate;
                 CallState = CallingState.Migrating;
                 RestoreSubscribedTracks();
 
@@ -3311,7 +3534,7 @@ namespace StreamVideo.Core.LowLevelClient
             var response = await RunSfuRpcWithRetryAsync(ct => rpcCallAsync(httpClient, request, ct), getError,
                 allowRetry: debugRequestName != nameof(GeneratedAPI.SendStats),
                 isSameSession: () => SessionVersion == sessionVersion && _httpClient == httpClient,
-                delayAsync: Task.Delay, fastFailureLimit: SfuRpcFastFailureLimit, logs: _logs,
+                delayAsync: DelayAsync, fastFailureLimit: SfuRpcFastFailureLimit, logs: _logs,
                 debugRequestName: debugRequestName, cancellationToken: cancellationToken);
 
             if (!skipTracing)
@@ -3713,11 +3936,13 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             var factory = PeerConnectionFactory ?? DefaultPeerConnectionFactory.Instance;
+            _subscriberNegotiationLock = new SemaphoreSlim(1, 1);
             Subscriber = factory.CreateSubscriber(_logs, iceServers, _subscriberTracer, _serializer,
                 sfuClient: this);
             Subscriber.IceTrickled += OnIceTrickled;
             Subscriber.StreamAdded += OnSubscriberStreamAdded;
             Subscriber.ReconnectionNeeded += OnReconnectionNeeded;
+            Subscriber.IceFailed += OnIceFailed;
         }
 
         private void DisposeSubscriber() => UnbindSubscriber()?.Dispose();
@@ -3733,6 +3958,7 @@ namespace StreamVideo.Core.LowLevelClient
             subscriber.IceTrickled -= OnIceTrickled;
             subscriber.StreamAdded -= OnSubscriberStreamAdded;
             subscriber.ReconnectionNeeded -= OnReconnectionNeeded;
+            subscriber.IceFailed -= OnIceFailed;
             Subscriber = null;
             return subscriber;
         }
@@ -3756,6 +3982,7 @@ namespace StreamVideo.Core.LowLevelClient
             Publisher.PublisherAudioTrackChanged += OnPublisherAudioTrackChanged;
             Publisher.PublisherVideoTrackChanged += OnPublisherVideoTrackChanged;
             Publisher.ReconnectionNeeded += OnReconnectionNeeded;
+            Publisher.IceFailed += OnIceFailed;
             Publisher.Disconnected += PublisherOnDisconnected;
         }
 
@@ -3810,6 +4037,7 @@ namespace StreamVideo.Core.LowLevelClient
             publisher.PublisherAudioTrackChanged -= OnPublisherAudioTrackChanged;
             publisher.PublisherVideoTrackChanged -= OnPublisherVideoTrackChanged;
             publisher.ReconnectionNeeded -= OnReconnectionNeeded;
+            publisher.IceFailed -= OnIceFailed;
             publisher.Disconnected -= PublisherOnDisconnected;
             Publisher = null;
             return publisher;
@@ -3934,6 +4162,7 @@ namespace StreamVideo.Core.LowLevelClient
         private void OnSfuWebSocketDisconnected()
         {
             AssertMainThread();
+            _fastSubscriber?.Dispose();
             // JS client doesn't trigger reconnect() in these cases
             switch (CallState)
             {
@@ -4006,13 +4235,14 @@ namespace StreamVideo.Core.LowLevelClient
                         return;
                     }
 
-                    var strategy = IsOfflineTimeWithinFastReconnectDeadline()
+                    var strategy = CanAttemptFast(_timeService.UtcNow)
                         ? WebsocketReconnectStrategy.Fast
                         : WebsocketReconnectStrategy.Rejoin;
 
                     // Close the previous SFU WS client to force a clean WS join
                     // JS always re-creates the SFU WS when getting back online
-                    if (_sfuWebSocket != null)
+                    var socket = _sfuWebSocket;
+                    if (socket != null)
                     {
                         const string closeReason = "Closing WS to reconnect after going online";
                         if (ActiveCall != null && strategy == WebsocketReconnectStrategy.Fast)
@@ -4026,7 +4256,7 @@ namespace StreamVideo.Core.LowLevelClient
                         }
                     }
 
-                    if (ActiveCall == null)
+                    if (ActiveCall == null || socket != _sfuWebSocket || _stopRequestedDuringJoin)
                     {
                         return;
                     }
@@ -4042,12 +4272,16 @@ namespace StreamVideo.Core.LowLevelClient
             else
             {
                 _logs.WarningIfDebug("Going Offline");
-                _lastTimeOffline = _timeService.UtcNow;
-
-                if (ActiveCall != null)
+                if (ActiveCall != null && !_stopRequestedDuringJoin)
                 {
-                    _connectionLostAt = _connectionLostAt ?? _lastTimeOffline;
+                    _connectionLostAt ??= _timeService.UtcNow;
                     CallState = CallingState.Offline;
+                    _subscriberSignaling?.Cancel();
+                    _fastSubscriber?.Dispose();
+                    if (_reconnectStrategy == WebsocketReconnectStrategy.Fast)
+                    {
+                        _joinCallCts?.Cancel();
+                    }
                 }
             }
         }
@@ -4066,24 +4300,46 @@ namespace StreamVideo.Core.LowLevelClient
             return true;
         }
 
+        private Action _unsubscribeSignaling;
+
         private void SubscribeToSfuEvents(ISfuWebSocket sfuWebSocket)
         {
-            sfuWebSocket.SubscriberOffer += OnSfuSubscriberOffer;
+            // SessionVersion is unchanged across FAST attempts. Bind callbacks and async
+            // continuations to this socket, including delegates already queued at unsubscribe.
+            _subscriberSignaling = new CancellationTokenSource();
+            var token = _subscriberSignaling.Token;
+            void Offer(SubscriberOffer offer) { if (!token.IsCancellationRequested) OnSfuSubscriberOffer(offer); }
+            void Ice(SfuICETrickle ice) { if (!token.IsCancellationRequested) OnSfuIceTrickle(ice); }
+            void Joined(JoinResponse response) { if (!token.IsCancellationRequested) OnSfuJoinResponse(response); }
+            void Error(SfuError error) { if (sfuWebSocket == _sfuWebSocket) OnSfuWebSocketOnError(error); }
+            void Migrate(GoAway goAway) { if (sfuWebSocket == _sfuWebSocket) OnSfuGoAway(goAway); }
+            void Disconnected() { if (sfuWebSocket == _sfuWebSocket) OnSfuWebSocketDisconnected(); }
+            sfuWebSocket.SubscriberOffer += Offer;
+            sfuWebSocket.IceTrickle += Ice;
+            sfuWebSocket.JoinResponse += Joined;
+            sfuWebSocket.Error += Error;
+            sfuWebSocket.GoAway += Migrate;
+            sfuWebSocket.Disconnected += Disconnected;
+            _unsubscribeSignaling = () =>
+            {
+                sfuWebSocket.SubscriberOffer -= Offer;
+                sfuWebSocket.IceTrickle -= Ice;
+                sfuWebSocket.JoinResponse -= Joined;
+                sfuWebSocket.Error -= Error;
+                sfuWebSocket.GoAway -= Migrate;
+                sfuWebSocket.Disconnected -= Disconnected;
+            };
             sfuWebSocket.PublisherAnswer += OnSfuPublisherAnswer;
             sfuWebSocket.ConnectionQualityChanged += OnSfuConnectionQualityChanged;
             sfuWebSocket.AudioLevelChanged += OnSfuAudioLevelChanged;
-            sfuWebSocket.IceTrickle += OnSfuIceTrickle;
             sfuWebSocket.ChangePublishQuality += OnSfuChangePublishQuality;
             sfuWebSocket.ParticipantJoined += OnSfuParticipantJoined;
             sfuWebSocket.ParticipantLeft += OnSfuParticipantLeft;
             sfuWebSocket.DominantSpeakerChanged += OnSfuDominantSpeakerChanged;
-            sfuWebSocket.JoinResponse += OnSfuJoinResponse;
             sfuWebSocket.HealthCheck += OnSfuHealthCheck;
             sfuWebSocket.TrackPublished += OnSfuTrackPublished;
             sfuWebSocket.TrackUnpublished += OnSfuTrackUnpublished;
-            sfuWebSocket.Error += OnSfuWebSocketOnError;
             sfuWebSocket.CallGrantsUpdated += OnSfuCallGrantsUpdated;
-            sfuWebSocket.GoAway += OnSfuGoAway;
             sfuWebSocket.IceRestart += OnSfuIceRestart;
             sfuWebSocket.PinsUpdated += OnSfuPinsUpdated;
             sfuWebSocket.CallEnded += OnSfuWebSocketOnCallEnded;
@@ -4091,28 +4347,29 @@ namespace StreamVideo.Core.LowLevelClient
             sfuWebSocket.ParticipantMigrationComplete += OnSfuWebSocketOnParticipantMigrationComplete;
             sfuWebSocket.ChangePublishOptions += OnSfuWebSocketOnChangePublishOptions;
             sfuWebSocket.InboundStateNotification += OnSfuInboundStateNotification;
-
-            sfuWebSocket.Disconnected += OnSfuWebSocketDisconnected;
         }
 
         private void UnsubscribeFromSfuEvents(ISfuWebSocket sfuWebSocket)
         {
-            sfuWebSocket.SubscriberOffer -= OnSfuSubscriberOffer;
+            if (sfuWebSocket == _sfuWebSocket)
+            {
+                _unsubscribeSignaling?.Invoke();
+                _unsubscribeSignaling = null;
+                _subscriberSignaling?.Cancel();
+                _subscriberSignaling?.Dispose();
+                _subscriberSignaling = null;
+            }
             sfuWebSocket.PublisherAnswer -= OnSfuPublisherAnswer;
             sfuWebSocket.ConnectionQualityChanged -= OnSfuConnectionQualityChanged;
             sfuWebSocket.AudioLevelChanged -= OnSfuAudioLevelChanged;
-            sfuWebSocket.IceTrickle -= OnSfuIceTrickle;
             sfuWebSocket.ChangePublishQuality -= OnSfuChangePublishQuality;
             sfuWebSocket.ParticipantJoined -= OnSfuParticipantJoined;
             sfuWebSocket.ParticipantLeft -= OnSfuParticipantLeft;
             sfuWebSocket.DominantSpeakerChanged -= OnSfuDominantSpeakerChanged;
-            sfuWebSocket.JoinResponse -= OnSfuJoinResponse;
             sfuWebSocket.HealthCheck -= OnSfuHealthCheck;
             sfuWebSocket.TrackPublished -= OnSfuTrackPublished;
             sfuWebSocket.TrackUnpublished -= OnSfuTrackUnpublished;
-            sfuWebSocket.Error -= OnSfuWebSocketOnError;
             sfuWebSocket.CallGrantsUpdated -= OnSfuCallGrantsUpdated;
-            sfuWebSocket.GoAway -= OnSfuGoAway;
             sfuWebSocket.IceRestart -= OnSfuIceRestart;
             sfuWebSocket.PinsUpdated -= OnSfuPinsUpdated;
             sfuWebSocket.CallEnded -= OnSfuWebSocketOnCallEnded;
@@ -4120,8 +4377,6 @@ namespace StreamVideo.Core.LowLevelClient
             sfuWebSocket.ParticipantMigrationComplete -= OnSfuWebSocketOnParticipantMigrationComplete;
             sfuWebSocket.ChangePublishOptions -= OnSfuWebSocketOnChangePublishOptions;
             sfuWebSocket.InboundStateNotification -= OnSfuInboundStateNotification;
-
-            sfuWebSocket.Disconnected -= OnSfuWebSocketDisconnected;
         }
 
         private bool AssertMainThread()

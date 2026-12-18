@@ -437,7 +437,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
             }
 
             _joinEventReceivedCompletionSource.TrySetException(
-                new SfuJoinException(sfuError.Error_.Code, sfuError.Error_.Message));
+                new SfuJoinException(sfuError.Error_.Code, sfuError.Error_.Message, sfuError.ReconnectStrategy));
             return true;
         }
 

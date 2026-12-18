@@ -85,6 +85,7 @@ namespace StreamVideo.Core.LowLevelClient
         public event Action<RTCIceCandidate, StreamPeerType> IceTrickled; //StreamTODO: remove StreamPeerType?
 
         public event Action Disconnected;
+        internal event Action IceFailed;
 
         //StreamTODO: change to custom delegate
         public event Action<WebsocketReconnectStrategy, string, StreamPeerType> ReconnectionNeeded;
@@ -525,6 +526,10 @@ namespace StreamVideo.Core.LowLevelClient
 #endif
             Tracer?.Trace(PeerConnectionTraceKey.OnIceConnectionStateChange, state.ToString());
 
+            if (!IsDetached && (state == RTCIceConnectionState.Failed || state == RTCIceConnectionState.Closed))
+            {
+                IceFailed?.Invoke();
+            }
             HandleConnectionStateUpdate(state);
         }
 

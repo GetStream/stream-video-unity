@@ -14,6 +14,9 @@ namespace StreamVideo.Core.LowLevelClient
 {
     internal class SubscriberPeerConnection : PeerConnectionBase
     {
+        // FAST reuses this peer. Remember negotiation without querying a native description during recovery.
+        internal bool HasReceivedRemoteDescription { get; set; }
+
         public SubscriberPeerConnection(ILogs logs, IEnumerable<ICEServer> iceServers, Tracer tracer,
             ISerializer serializer, ISfuClient sfuClient)
             : base(logs, StreamPeerType.Subscriber, iceServers, tracer, serializer, sfuClient)

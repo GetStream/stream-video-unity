@@ -2797,7 +2797,10 @@ namespace StreamVideo.Core.LowLevelClient
             // Optionally available. Read TrackUnpublished.participant comment in events.proto
             var participantSfuDto = trackPublished.Participant;
 
-            UpdateParticipantTracksState(userId, sessionId, type, isEnabled: true, updateLocalParticipantState: true,
+            // A local TrackPublished is an echo of our own publish or unmute. Applying it to local
+            // publisher state lets a late echo (for example from a resume unsuspend) undo a newer
+            // local disable.
+            UpdateParticipantTracksState(userId, sessionId, type, isEnabled: true, updateLocalParticipantState: false,
                 out var participant);
 
             participant = EnsureParticipantFromSfuDto(participant, participantSfuDto);
@@ -2830,28 +2833,32 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
-            if (participant.IsLocalParticipant && updateLocalParticipantState)
+            if (participant.IsLocalParticipant)
             {
-                //StreamTODO: most probably expose RtcSession TrackStateChanged event so that AudioDeviceManager can subscribe
-
-                switch (trackType)
+                if (updateLocalParticipantState)
                 {
-                    case TrackType.Unspecified:
-                        break;
-                    case TrackType.Audio:
-                        TrySetPublisherAudioTrackEnabled(isEnabled);
-                        break;
-                    case TrackType.Video:
-                        TrySetPublisherVideoTrackEnabled(isEnabled);
-                        break;
-                    case TrackType.ScreenShare:
-                        break;
-                    case TrackType.ScreenShareAudio:
-                        break;
-                    default:
-                        throw new ArgumentOutOfRangeException(nameof(trackType), trackType, null);
+                    //StreamTODO: most probably expose RtcSession TrackStateChanged event so that AudioDeviceManager can subscribe
+
+                    switch (trackType)
+                    {
+                        case TrackType.Unspecified:
+                            break;
+                        case TrackType.Audio:
+                            TrySetPublisherAudioTrackEnabled(isEnabled);
+                            break;
+                        case TrackType.Video:
+                            TrySetPublisherVideoTrackEnabled(isEnabled);
+                            break;
+                        case TrackType.ScreenShare:
+                            break;
+                        case TrackType.ScreenShareAudio:
+                            break;
+                        default:
+                            throw new ArgumentOutOfRangeException(nameof(trackType), trackType, null);
+                    }
                 }
 
+                ActiveCall.NotifyTrackStateChanged(participant, trackType, isEnabled);
                 return;
             }
 

@@ -23,7 +23,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _errorLabel = root.Q<Label>("call-id-error-label");
             _joinButton = root.Q<Button>("join-button");
             _startNewCallButton = root.Q<Button>("start-new-call-button");
-            root.Q<Label>("build-version").text = Application.version;
+            root.Q<Label>("build-version").text = FormatBuildVersion(Application.version, app.BuildNumber);
 
             _callIdInput.RegisterValueChangedCallback(_ => OnCallIdChanged());
             _callIdInput.RegisterCallback<FocusInEvent>(_ => _callIdField.AddToClassList(FocusedClass));
@@ -75,6 +75,15 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _header.SetUser(App.LocalUserName, App.ConnectFailed);
             SubmitOnKeyboardDone();
             _keyboardAvoidance.Tick();
+        }
+
+        // Matches TestFlight's "1.0 (229)" format using Application.version and the target's build number.
+        private static string FormatBuildVersion(string version, string buildNumber)
+        {
+            var trimmed = buildNumber?.Trim();
+            return string.IsNullOrEmpty(trimmed)
+                ? version
+                : $"{version} ({trimmed})";
         }
 
         private const string FocusedClass = "is-focused";

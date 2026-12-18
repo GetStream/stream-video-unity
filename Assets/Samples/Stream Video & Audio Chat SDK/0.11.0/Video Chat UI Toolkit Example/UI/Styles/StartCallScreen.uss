@@ -141,6 +141,16 @@
     color: var(--color-text-tertiary);
 }
 
+.start-call__version {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 4px;
+    font-size: 11px;
+    color: var(--color-text-tertiary);
+    -unity-text-align: middle-center;
+}
+
 /* Landscape: intro on the left, form on the right */
 .landscape .start-call__body {
     flex-direction: row;

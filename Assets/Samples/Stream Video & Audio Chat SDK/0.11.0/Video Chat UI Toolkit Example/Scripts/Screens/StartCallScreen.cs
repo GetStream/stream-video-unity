@@ -23,6 +23,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _errorLabel = root.Q<Label>("call-id-error-label");
             _joinButton = root.Q<Button>("join-button");
             _startNewCallButton = root.Q<Button>("start-new-call-button");
+            root.Q<Label>("build-version").text = Application.version;
 
             _callIdInput.RegisterValueChangedCallback(_ => OnCallIdChanged());
             _callIdInput.RegisterCallback<FocusInEvent>(_ => _callIdField.AddToClassList(FocusedClass));

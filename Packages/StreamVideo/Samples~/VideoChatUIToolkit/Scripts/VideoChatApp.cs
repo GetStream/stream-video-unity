@@ -503,11 +503,16 @@ namespace StreamVideo.ExampleProject.UIToolkit
                 return;
             }
 
-            var buildNumber = BuildStamp.ForPlayerBuild();
+            string buildNumber = null;
             foreach (var root in scene.GetRootGameObjects())
             {
                 foreach (var app in root.GetComponentsInChildren<VideoChatApp>(true))
                 {
+                    if (buildNumber == null)
+                    {
+                        buildNumber = BuildStamp.ForPlayerBuild();
+                    }
+
                     app.SetBuildNumber(buildNumber);
                     EditorUtility.SetDirty(app);
                 }

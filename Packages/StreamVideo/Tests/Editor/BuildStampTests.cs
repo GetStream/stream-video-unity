@@ -1,4 +1,5 @@
 #if STREAM_TESTS_ENABLED
+using System.Diagnostics;
 using System.IO;
 using NUnit.Framework;
 using StreamVideo.ExampleProject.UIToolkit;
@@ -95,8 +96,107 @@ namespace StreamVideo.Tests.Editor
             }
             finally
             {
-                Directory.Delete(root, true);
+                DeleteDirectory(root);
             }
+        }
+
+        [Test]
+        public void When_git_status_starts_with_unstaged_project_settings_expect_commit_without_suffix()
+        {
+            var root = NewRoot();
+            try
+            {
+                var commit = InitGitRepo(root, ("ProjectSettings/ProjectSettings.asset", "initial"));
+                Write(root, "ProjectSettings/ProjectSettings.asset", "android-defines");
+
+                var stamp = BuildStamp.Compute(root);
+                Assert.That(stamp, Is.EqualTo(commit),
+                    "An unstaged ProjectSettings edit at the start of git status output must keep its leading space and be ignored.");
+            }
+            finally
+            {
+                DeleteDirectory(root);
+            }
+        }
+
+        [Test]
+        public void When_git_status_starts_with_unstaged_source_file_expect_suffix_reflects_bytes()
+        {
+            var root = NewRoot();
+            try
+            {
+                var commit = InitGitRepo(root, ("Assets/Note.txt", "initial"));
+
+                Write(root, "Assets/Note.txt", "one");
+                var first = BuildStamp.Compute(root);
+
+                Write(root, "Assets/Note.txt", "two");
+                var second = BuildStamp.Compute(root);
+
+                Assert.That(first, Does.StartWith(commit + "+"),
+                    "An unstaged source edit must produce a dirty suffix.");
+                Assert.That(first.Substring(commit.Length + 1), Has.Length.EqualTo(4),
+                    "The dirty suffix is 4 hex characters.");
+                Assert.That(second, Is.Not.EqualTo(first),
+                    "The first unstaged file in git status output must not have its path truncated before hashing.");
+            }
+            finally
+            {
+                DeleteDirectory(root);
+            }
+        }
+
+        private static string InitGitRepo(string root, params (string relative, string contents)[] files)
+        {
+            RunGit(root, "init");
+            foreach (var (relative, contents) in files)
+            {
+                Write(root, relative, contents);
+            }
+
+            RunGit(root, "add .");
+            RunGit(root, "-c user.name=Test -c user.email=test@example.com -c commit.gpgsign=false commit -m init");
+            return RunGit(root, "rev-parse --short=7 HEAD");
+        }
+
+        private static string RunGit(string workingDirectory, string arguments)
+        {
+            var start = new ProcessStartInfo
+            {
+                FileName = "git",
+                Arguments = arguments,
+                WorkingDirectory = workingDirectory,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            start.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0";
+            using (var process = Process.Start(start))
+            {
+                Assert.That(process, Is.Not.Null, "git process must start.");
+                var stdout = process.StandardOutput.ReadToEnd();
+                var stderr = process.StandardError.ReadToEnd();
+                process.WaitForExit();
+                Assert.That(process.ExitCode, Is.EqualTo(0),
+                    $"git {arguments} failed: {stderr}");
+                return stdout.Trim();
+            }
+        }
+
+        private static void DeleteDirectory(string path)
+        {
+            if (!Directory.Exists(path))
+            {
+                return;
+            }
+
+            foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+            {
+                File.SetAttributes(file, FileAttributes.Normal);
+            }
+
+            Directory.Delete(path, true);
         }
 
         private static string NewRoot()

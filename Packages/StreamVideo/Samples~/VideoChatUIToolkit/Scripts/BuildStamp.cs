@@ -91,22 +91,24 @@ namespace StreamVideo.ExampleProject.UIToolkit
             return files.Count == 0 ? "" : HashPaths(root, files, SourceHashLength);
         }
 
-        private static string Compute()
+        private static string Compute() => Compute(ProjectRoot);
+
+        internal static string Compute(string root)
         {
             try
             {
-                if (TryGitCommit(out var commit))
+                if (TryGitCommit(root, out var commit))
                 {
-                    if (!TryGit("-c core.quotepath=false status --porcelain -uall", out var porcelain))
+                    if (!TryGit(root, "-c core.quotepath=false status --porcelain -uall", out var porcelain))
                     {
                         return commit;
                     }
 
-                    return StampFromStatus(commit, porcelain, ProjectRoot);
+                    return StampFromStatus(commit, porcelain, root);
                 }
 
                 var source = HashDirectories(
-                    ProjectRoot,
+                    root,
                     new[] { "Assets", "Packages" },
                     new[] { "ProjectSettings/ProjectVersion.txt" });
                 return string.IsNullOrEmpty(source) ? Unknown : source;
@@ -193,15 +195,15 @@ namespace StreamVideo.ExampleProject.UIToolkit
             }
         }
 
-        private static bool TryGitCommit(out string commit)
+        private static bool TryGitCommit(string root, out string commit)
         {
             commit = null;
-            if (!TryGit("rev-parse --is-inside-work-tree", out var inside) || inside != "true")
+            if (!TryGit(root, "rev-parse --is-inside-work-tree", out var inside) || inside != "true")
             {
                 return false;
             }
 
-            if (!TryGit("rev-parse --short=7 HEAD", out commit) || commit.Length < 7)
+            if (!TryGit(root, "rev-parse --short=7 HEAD", out commit) || commit.Length < 7)
             {
                 commit = null;
                 return false;
@@ -220,7 +222,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
             return true;
         }
 
-        private static bool TryGit(string arguments, out string stdout)
+        private static bool TryGit(string workingDirectory, string arguments, out string stdout)
         {
             stdout = null;
             try
@@ -229,7 +231,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
                 {
                     FileName = "git",
                     Arguments = arguments,
-                    WorkingDirectory = ProjectRoot,
+                    WorkingDirectory = workingDirectory,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                     UseShellExecute = false,
@@ -256,7 +258,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
                     process.BeginOutputReadLine();
                     process.BeginErrorReadLine();
                     process.WaitForExit();
-                    stdout = output.ToString().Trim();
+                    stdout = output.ToString().TrimEnd('\r', '\n');
                     return process.ExitCode == 0;
                 }
             }

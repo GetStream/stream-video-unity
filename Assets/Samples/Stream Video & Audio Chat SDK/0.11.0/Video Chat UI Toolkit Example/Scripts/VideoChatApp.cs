@@ -14,7 +14,6 @@ using StreamVideo.Libs.Utils;
 using UnityEngine;
 using UnityEngine.UIElements;
 #if UNITY_EDITOR
-using System.Globalization;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
@@ -44,7 +43,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
             get
             {
 #if UNITY_EDITOR
-                return BuildNumberSceneProcessor.GetBuildNumber(EditorUserBuildSettings.activeBuildTarget);
+                return BuildStamp.ForEditor();
 #else
                 return _buildNumber;
 #endif
@@ -491,8 +490,8 @@ namespace StreamVideo.ExampleProject.UIToolkit
     }
 
 #if UNITY_EDITOR
-    // Unity has no runtime API for the platform build number, so stamp PlayerSettings onto the temporary
-    // build scene during build processing without touching the scene asset on disk.
+    // Unity has no runtime API for a build id that matches across platforms, so stamp one onto the
+    // temporary build scene during build processing without touching the scene asset on disk.
     internal sealed class BuildNumberSceneProcessor : IProcessSceneWithReport
     {
         public int callbackOrder => 0;
@@ -504,7 +503,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
                 return;
             }
 
-            var buildNumber = GetBuildNumber(report.summary.platform);
+            var buildNumber = BuildStamp.ForPlayerBuild();
             foreach (var root in scene.GetRootGameObjects())
             {
                 foreach (var app in root.GetComponentsInChildren<VideoChatApp>(true))
@@ -512,23 +511,6 @@ namespace StreamVideo.ExampleProject.UIToolkit
                     app.SetBuildNumber(buildNumber);
                     EditorUtility.SetDirty(app);
                 }
-            }
-        }
-
-        internal static string GetBuildNumber(BuildTarget target)
-        {
-            switch (target)
-            {
-                case BuildTarget.iOS:
-                    return PlayerSettings.iOS.buildNumber;
-                case BuildTarget.Android:
-                    return PlayerSettings.Android.bundleVersionCode.ToString(CultureInfo.InvariantCulture);
-                case BuildTarget.StandaloneOSX:
-                    return PlayerSettings.macOS.buildNumber;
-                case BuildTarget.tvOS:
-                    return PlayerSettings.tvOS.buildNumber;
-                default:
-                    return null;
             }
         }
     }

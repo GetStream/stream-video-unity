@@ -5,6 +5,7 @@
 **Upgrade notice:** Android and iOS calls now keep audio and connection health checks running by default when the screen locks or the app enters the background. `STREAM_VIDEO_BACKGROUND_AUDIO` is no longer required. Review your app's microphone disclosures and store declarations before shipping.
 
 - Video publishing pauses while the app is backgrounded. Camera video in the background is not supported.
+- On iOS, while publishing camera video, Unity keeps running when an overlay such as Control Center or Notification Center leaves the app in the foreground. This avoids a video mute and camera restart. **All scripts** still receive focus changes, but `OnApplicationPause(true)` is deferred until iOS reports background entry. This applies to other temporary interruptions too. If iOS backgrounds the app or interrupts camera access, video can still stop. To keep Unity's original pause timing, add `STREAM_VIDEO_DISABLE_IOS_CAMERA_PAUSE_DEFERRAL` to the iOS scripting defines and rebuild.
 - Microphone and speaker mute settings are preserved.
 - Android shows an ongoing notification titled "Call in progress" and runs a microphone foreground service. The service stops when the call ends, when the task is removed, when the client is disposed, or while background audio is suspended.
 - iOS builds add `audio` to `UIBackgroundModes`. They do not add `voip`. Modes the app already declared are kept.

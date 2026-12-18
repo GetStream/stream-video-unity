@@ -29,5 +29,6 @@
                 <ui:Button name="start-new-call-button" text="Start New Call" class="btn btn-primary" />
             </ui:VisualElement>
         </ui:VisualElement>
+        <ui:Label name="build-version" picking-mode="Ignore" class="start-call__version" />
     </ui:VisualElement>
 </ui:UXML>

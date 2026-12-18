@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using UnityEditor;
@@ -12,36 +11,43 @@ using Debug = UnityEngine.Debug;
 namespace StreamVideo.DevTools.Editor
 {
     /// <summary>
-    /// Development players of the UI Toolkit sample for the call-recovery device runs in
+    /// Development player builds of the UI Toolkit sample for the call-recovery device runs in
     /// <c>docs/specs/2026-12-16-android-adb-call-recovery-stress.md</c>.
+    /// The menu items live in the local Stream Builder Tools package, prefixed with [ADB].
     /// Player defines and the Android player settings are applied for the build only and restored afterwards.
-    /// iOS automatic signing is left on. Turning it back off stores the Unity 6 value that ignores the Xcode default.
+    /// The caller switches the active platform and asks any questions before <see cref="BuildIosDevelopmentPlayer"/>
+    /// or <see cref="BuildAndroidDevelopmentPlayer"/>.
     /// </summary>
-    internal static class AdbTestBuildMenu
+    public static class AdbTestBuildMenu
     {
-        // Next to the SDK's Tools/Stream define toggles. StreamVideoLowLevelClient.MenuPrefix is internal to the SDK.
-        private const string MenuPath = "Tools/Stream/ADB Test/";
-        private const string DialogTitle = "ADB test build";
+        public const string IosOutputPath = "Builds/AdbTest/iOS";
+        public const string AndroidApkPath = "Builds/AdbTest/Android/stream-video-adbtest.apk";
 
         // VideoChatUIToolkit.unity. The hook binds to its VideoChatApp.
         private const string SceneGuid = "36242caf18524354bbb757851eecfb33";
 
-        private const string OutputRoot = "Builds/AdbTest";
+        public static bool TryGetSampleScenePath(out string scenePath)
+        {
+            scenePath = AssetDatabase.GUIDToAssetPath(SceneGuid);
+            return !string.IsNullOrEmpty(scenePath) && File.Exists(scenePath);
+        }
 
-        [MenuItem(MenuPath + "Build and Run Android development player")]
-        private static void BuildAndRunAndroid()
+        public static bool BuildIosDevelopmentPlayer()
+        {
+            return Build(BuildTarget.iOS, BuildTargetGroup.iOS, IosOutputPath, BuildOptions.None,
+                "STREAM_VIDEO_ADB_TEST_HOOK", "STREAM_DEBUG_ENABLED");
+        }
+
+        public static bool BuildAndroidDevelopmentPlayer()
         {
             var buildAppBundle = EditorUserBuildSettings.buildAppBundle;
             var exportProject = EditorUserBuildSettings.exportAsGoogleAndroidProject;
             try
             {
-                // Build and Run can only install an APK, not an app bundle or an exported Gradle project.
+                // An APK can be installed with adb. An app bundle or an exported Gradle project cannot.
                 EditorUserBuildSettings.buildAppBundle = false;
                 EditorUserBuildSettings.exportAsGoogleAndroidProject = false;
-
-                // Installs and launches on the device chosen as Run Device in Build Settings.
-                Build(BuildTarget.Android, BuildTargetGroup.Android,
-                    OutputRoot + "/Android/stream-video-adbtest.apk", BuildOptions.AutoRunPlayer,
+                return Build(BuildTarget.Android, BuildTargetGroup.Android, AndroidApkPath, BuildOptions.None,
                     "STREAM_VIDEO_ADB_TEST_HOOK", "STREAM_DEBUG_ENABLED", "STREAM_VIDEO_BACKGROUND_AUDIO");
             }
             finally
@@ -51,62 +57,41 @@ namespace StreamVideo.DevTools.Editor
             }
         }
 
-        [MenuItem(MenuPath + "Build iOS development player and open Xcode")]
-        private static void BuildIOS()
+        public static void OpenInXcode(string outputPath)
         {
-            // The getter also returns the team from Preferences > Xcode Default Settings when Player Settings
-            // leave it empty. The team is not stored here because this repository is public.
-            var teamId = PlayerSettings.iOS.appleDeveloperTeamID;
-            if (string.IsNullOrEmpty(teamId) && !EditorUtility.DisplayDialog(DialogTitle,
-                    "No Signing Team ID is set in Player Settings > iOS, or in Preferences > External Tools > " +
-                    "Xcode Default Settings. Set one to have the Xcode project signed automatically, " +
-                    "or choose a team in Xcode before running.",
-                    "Build anyway", "Cancel"))
+            var xcodeProject = Path.Combine(Path.GetFullPath(outputPath), "Unity-iPhone.xcodeproj");
+            if (Application.platform != RuntimePlatform.OSXEditor || !Directory.Exists(xcodeProject))
             {
+                EditorUtility.RevealInFinder(outputPath);
                 return;
             }
 
-            // Unity 6 stores this as 0 (follow the Xcode default), 1 (automatic), or 2 (off).
-            // Assigning false writes 2, which turns automatic signing off for the next build.
-            // Leave it on so the exported project keeps ProvisioningStyle = Automatic.
-            if (!string.IsNullOrEmpty(teamId))
+            try
             {
-                PlayerSettings.iOS.appleEnableAutomaticSigning = true;
+                System.Diagnostics.Process.Start("open", "-a Xcode \"" + xcodeProject + "\"");
             }
-
-            var outputPath = OutputRoot + "/iOS";
-            if (Build(BuildTarget.iOS, BuildTargetGroup.iOS, outputPath, BuildOptions.None,
-                    "STREAM_VIDEO_ADB_TEST_HOOK", "STREAM_DEBUG_ENABLED"))
+            catch (Exception exception)
             {
-                OpenInXcode(outputPath);
+                Debug.LogWarning($"[{nameof(AdbTestBuildMenu)}] Could not open Xcode: {exception.Message}");
+                EditorUtility.RevealInFinder(outputPath);
             }
         }
 
         private static bool Build(BuildTarget target, BuildTargetGroup group, string outputPath,
             BuildOptions extraOptions, params string[] defines)
         {
-            var scenePath = AssetDatabase.GUIDToAssetPath(SceneGuid);
-            if (string.IsNullOrEmpty(scenePath) || !File.Exists(scenePath))
+            if (!TryGetSampleScenePath(out var scenePath))
             {
-                EditorUtility.DisplayDialog(DialogTitle,
-                    "The Video Chat UI Toolkit sample scene was not found. Import the sample first.", "OK");
+                Debug.LogError($"[{nameof(AdbTestBuildMenu)}] The Video Chat UI Toolkit sample scene was not found.");
                 return false;
             }
 
             if (EditorUserBuildSettings.activeBuildTarget != target)
             {
-                if (!EditorUtility.DisplayDialog(DialogTitle,
-                        $"The active platform is {EditorUserBuildSettings.activeBuildTarget}. Switch to {target} and build?",
-                        "Switch and build", "Cancel"))
-                {
-                    return false;
-                }
-
-                if (!EditorUserBuildSettings.SwitchActiveBuildTarget(group, target))
-                {
-                    Debug.LogError($"[{nameof(AdbTestBuildMenu)}] Could not switch the active platform to {target}.");
-                    return false;
-                }
+                Debug.LogError(
+                    $"[{nameof(AdbTestBuildMenu)}] The active platform is {EditorUserBuildSettings.activeBuildTarget}. " +
+                    $"Switch to {target} before building.");
+                return false;
             }
 
             var namedTarget = NamedBuildTarget.FromBuildTargetGroup(group);
@@ -145,7 +130,11 @@ namespace StreamVideo.DevTools.Editor
                     PlayerSettings.SetGraphicsAPIs(BuildTarget.Android, new[] { GraphicsDeviceType.OpenGLES3 });
                 }
 
-                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputPath)));
+                var parent = Path.GetDirectoryName(Path.GetFullPath(outputPath));
+                if (!string.IsNullOrEmpty(parent))
+                {
+                    Directory.CreateDirectory(parent);
+                }
 
                 var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
                 {
@@ -190,26 +179,6 @@ namespace StreamVideo.DevTools.Editor
                 {
                     PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.Android, originalUseDefaultGraphicsApis.Value);
                 }
-            }
-        }
-
-        private static void OpenInXcode(string outputPath)
-        {
-            var xcodeProject = Path.Combine(Path.GetFullPath(outputPath), "Unity-iPhone.xcodeproj");
-            if (Application.platform != RuntimePlatform.OSXEditor || !Directory.Exists(xcodeProject))
-            {
-                EditorUtility.RevealInFinder(outputPath);
-                return;
-            }
-
-            try
-            {
-                Process.Start("open", $"-a Xcode \"{xcodeProject}\"");
-            }
-            catch (Exception exception)
-            {
-                Debug.LogWarning($"[{nameof(AdbTestBuildMenu)}] Could not open Xcode: {exception.Message}");
-                EditorUtility.RevealInFinder(outputPath);
             }
         }
     }

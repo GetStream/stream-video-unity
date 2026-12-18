@@ -6,6 +6,7 @@ using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 using UnityEngine;
+using UnityEngine.Rendering;
 using Debug = UnityEngine.Debug;
 
 namespace StreamVideo.DevTools.Editor
@@ -123,6 +124,12 @@ namespace StreamVideo.DevTools.Editor
             var originalAndroidArchitectures = target == BuildTarget.Android
                 ? PlayerSettings.Android.targetArchitectures
                 : (AndroidArchitecture?)null;
+            var originalUseDefaultGraphicsApis = target == BuildTarget.Android
+                ? PlayerSettings.GetUseDefaultGraphicsAPIs(BuildTarget.Android)
+                : (bool?)null;
+            var originalGraphicsApis = target == BuildTarget.Android
+                ? PlayerSettings.GetGraphicsAPIs(BuildTarget.Android)
+                : null;
 
             try
             {
@@ -132,6 +139,10 @@ namespace StreamVideo.DevTools.Editor
                 {
                     PlayerSettings.SetScriptingBackend(namedTarget, ScriptingImplementation.IL2CPP);
                     PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
+
+                    // With Vulkan the published video stalls after the first frame on some devices (Samsung A35, Mali-G68)
+                    PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.Android, false);
+                    PlayerSettings.SetGraphicsAPIs(BuildTarget.Android, new[] { GraphicsDeviceType.OpenGLES3 });
                 }
 
                 Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputPath)));
@@ -168,6 +179,16 @@ namespace StreamVideo.DevTools.Editor
                 if (originalAndroidArchitectures.HasValue)
                 {
                     PlayerSettings.Android.targetArchitectures = originalAndroidArchitectures.Value;
+                }
+
+                if (originalGraphicsApis != null)
+                {
+                    PlayerSettings.SetGraphicsAPIs(BuildTarget.Android, originalGraphicsApis);
+                }
+
+                if (originalUseDefaultGraphicsApis.HasValue)
+                {
+                    PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.Android, originalUseDefaultGraphicsApis.Value);
                 }
             }
         }

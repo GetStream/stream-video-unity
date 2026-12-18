@@ -228,15 +228,7 @@ namespace StreamVideo.Core
 
         public void Update()
         {
-            if (_iosAudioResumeRetryPending)
-            {
-                _iosAudioResumeRetryPending = false;
-                // The resume restart may have configured the session. Retry only if it is still down.
-                if (IosSessionNeedsResumeRetry())
-                {
-                    InternalLowLevelClient.RtcSession.RestartAudioDevicesAfterResume();
-                }
-            }
+            UpdateAudioDeviceRecovery(Time.unscaledTime);
 
             InternalLowLevelClient.Update();
             _videoDeviceManager?.Update();
@@ -256,12 +248,10 @@ namespace StreamVideo.Core
                 return;
             }
 
-            // Pause must not read the iOS session or restart audio. The resume read happens
-            // after the restart: IsHardwareNoiseCancellationActive throws unless IsSupported is true.
             ApplyMobileApplicationPause(pauseStatus);
         }
 
-        internal bool IosAudioResumeRetryPending => _iosAudioResumeRetryPending;
+        internal bool AudioDeviceCheckPending => _audioDeviceCheckDueAt.HasValue;
 
         /// <summary>
         /// Editor tests set this so <see cref="OnApplicationPause"/> runs the mobile body.
@@ -271,34 +261,100 @@ namespace StreamVideo.Core
 
         /// <summary>
         /// Editor tests set this because <see cref="IOSAudioManager.IsSupported"/> is false
-        /// off the iOS player. Null uses the real session check.
+        /// off the iOS player. Read and cleared like the native request.
         /// </summary>
-        internal bool? IosAudioResumeRetryForTests { get; set; }
+        internal bool IosAudioDeviceRestartRequestedForTests { get; set; }
 
-        internal static bool NeedsIosAudioResumeRetry(bool iosAudioSupported, bool hardwareVpioActive)
-            => iosAudioSupported && !hardwareVpioActive;
-
-        internal bool IosSessionNeedsResumeRetry()
+        /// <summary>
+        /// Restarts capture and playback after an iOS interruption or media services reset,
+        /// then checks that the audio device is running after each restart and restarts again
+        /// a bounded number of times when it is not.
+        /// </summary>
+        internal void UpdateAudioDeviceRecovery(float unscaledNow)
         {
-            if (IosAudioResumeRetryForTests.HasValue)
+            var rtcSession = InternalLowLevelClient.RtcSession;
+
+            if (ConsumeIosAudioDeviceRestartRequest())
             {
-                return IosAudioResumeRetryForTests.Value;
+                _logs.Info("iOS audio session requested a capture and playback restart.");
+                rtcSession.RestartAudioDevicesAfterResume();
+                BeginAudioDeviceCheck(unscaledNow);
+                return;
             }
 
-            if (!IOSAudioManager.IsSupported)
+            if (!_audioDeviceCheckDueAt.HasValue || unscaledNow < _audioDeviceCheckDueAt.Value)
             {
-                return false;
+                return;
             }
 
-            return NeedsIosAudioResumeRetry(true, IOSAudioManager.IsHardwareNoiseCancellationActive);
+            if (!rtcSession.TryGetNativeAudioFramesPlayed(out var framesPlayed))
+            {
+                _audioDeviceCheckDueAt = null;
+                return;
+            }
+
+            if (!_audioDeviceCheckBaseline.HasValue)
+            {
+                // Sampled after the settle delay so frames played before a later stop do not count.
+                _audioDeviceCheckBaseline = framesPlayed;
+                _audioDeviceCheckDueAt = unscaledNow + AudioDeviceCheckSampleSeconds;
+                return;
+            }
+
+            if (framesPlayed > _audioDeviceCheckBaseline.Value)
+            {
+                _audioDeviceCheckDueAt = null;
+                return;
+            }
+
+            if (_audioDeviceRestartAttempts >= MaxAudioDeviceRestartAttempts)
+            {
+                _logs.Error("Audio device is still not running after " + _audioDeviceRestartAttempts
+                    + " restarts. Microphone and speaker stay silent until the next resume or interruption end.");
+                _audioDeviceCheckDueAt = null;
+                return;
+            }
+
+            _audioDeviceRestartAttempts++;
+            _logs.Warning("Audio device is not running after resume. Restart attempt " + _audioDeviceRestartAttempts
+                + " of " + MaxAudioDeviceRestartAttempts + ".");
+            rtcSession.RestartAudioDevicesAfterResume();
+            ScheduleAudioDeviceCheck(unscaledNow);
+        }
+
+        private bool ConsumeIosAudioDeviceRestartRequest()
+        {
+            if (IosAudioDeviceRestartRequestedForTests)
+            {
+                IosAudioDeviceRestartRequestedForTests = false;
+                return true;
+            }
+
+            return IOSAudioManager.IsSupported && IOSAudioManager.ConsumeAudioDeviceRestartRequest();
+        }
+
+        private void BeginAudioDeviceCheck(float unscaledNow)
+        {
+            _audioDeviceRestartAttempts = 0;
+            ScheduleAudioDeviceCheck(unscaledNow);
+        }
+
+        private void ScheduleAudioDeviceCheck(float unscaledNow)
+        {
+            _audioDeviceCheckBaseline = null;
+            _audioDeviceCheckDueAt = unscaledNow + AudioDeviceCheckSettleSeconds;
+        }
+
+        private void CancelAudioDeviceCheck()
+        {
+            _audioDeviceCheckDueAt = null;
+            _audioDeviceCheckBaseline = null;
         }
 
         internal void ApplyMobileApplicationPause(bool pauseStatus)
         {
             var rtcSession = InternalLowLevelClient.RtcSession;
-            var suspendAudio = pauseStatus && _config.Audio.SuspendAudioOnBackground;
-            // The keeper and the pause timer run only when STREAM_VIDEO_BACKGROUND_AUDIO is set.
-            // Video still suspends. SuspendAudioOnBackground still mutes capture and playback.
+            var suspendAudio = pauseStatus && (!_backgroundAudio.Enabled || _config.Audio.SuspendAudioOnBackground);
             // Release the service before capture stops. On resume, restore capture before the
             // service is allowed to start again.
             _backgroundAudio.OnApplicationPauseBeforeCapture(
@@ -309,14 +365,26 @@ namespace StreamVideo.Core
 
             if (pauseStatus)
             {
-                _iosAudioResumeRetryPending = false;
+                CancelAudioDeviceCheck();
+                // Only iOS exposes the duplex callback counter. Never tear down a working
+                // background call just because Unity resumes its player loop.
+                _iosFramesAtPause = _backgroundAudio.KeepsAudioAlive
+                    && rtcSession.TryGetNativeAudioFramesPlayed(out var framesAtPause)
+                    ? framesAtPause : (ulong?)null;
             }
             else
             {
-                rtcSession.RestartAudioDevicesAfterResume();
-                // A lock often leaves the session non-VPIO before this restart, which then
-                // configures it. Reading that earlier value would always schedule a second restart.
-                _iosAudioResumeRetryPending = IosSessionNeedsResumeRetry();
+                var audioContinued = _iosFramesAtPause.HasValue
+                    && rtcSession.TryGetNativeAudioFramesPlayed(out var framesNow)
+                    && framesNow > _iosFramesAtPause.Value;
+                _iosFramesAtPause = null;
+                if (ConsumeIosAudioDeviceRestartRequest() || !audioContinued)
+                {
+                    rtcSession.RestartAudioDevicesAfterResume();
+                }
+
+                // Progress during the lock doesn't rule out a stall near unlock.
+                BeginAudioDeviceCheck(Time.unscaledTime);
             }
 
             _backgroundAudio.OnApplicationPauseAfterCapture(suspendAudio, Time.unscaledTime);
@@ -616,12 +684,19 @@ namespace StreamVideo.Core
         private readonly StreamVideoDeviceManager _videoDeviceManager;
         private readonly StreamAudioDeviceManager _audioDeviceManager;
         private readonly CallBackgroundAudioSession _backgroundAudio;
-        private bool _iosAudioResumeRetryPending;
+        private ulong? _iosFramesAtPause;
+        private float? _audioDeviceCheckDueAt;
+        private ulong? _audioDeviceCheckBaseline;
+        private int _audioDeviceRestartAttempts;
         private bool _runMobilePauseForTests;
         private readonly IStreamClientConfig _config;
         private MonoBehaviour _captureCoroutineRunner;
 
         private const int DestroyDisconnectTimeoutMs = 1000;
+
+        private const float AudioDeviceCheckSettleSeconds = 1f;
+        private const float AudioDeviceCheckSampleSeconds = 0.5f;
+        private const int MaxAudioDeviceRestartAttempts = 5;
 
         // Final stats are sent before the leave request, so they must leave room for the leave flush inside the Destroy budget.
         private const int DestroyFinalStatsTimeoutMs = 400;
@@ -704,11 +779,11 @@ namespace StreamVideo.Core
 
             _videoDeviceManager = new StreamVideoDeviceManager(InternalLowLevelClient.RtcSession, this, _logs);
             _audioDeviceManager = new StreamAudioDeviceManager(InternalLowLevelClient.RtcSession, this, _logs);
-            var healthTimer = BackgroundAudioOptIn.IsCompiledIn
+            var healthTimer = MobileBackgroundAudio.IsCompiledIn
                 ? new CallBackgroundHealthTimer(new LowLevelBackgroundHealthChecks(InternalLowLevelClient))
                 : null;
             _backgroundAudio = new CallBackgroundAudioSession(
-                BackgroundAudioOptIn.IsCompiledIn,
+                MobileBackgroundAudio.IsCompiledIn,
                 CallMicrophoneBackgroundKeeper.Create(_logs),
                 healthTimer);
 
@@ -1073,6 +1148,8 @@ namespace StreamVideo.Core
 
             if (newState == CallingState.Leaving)
             {
+                _iosFramesAtPause = null;
+                CancelAudioDeviceCheck();
                 CallLeaving.SafeInvoke(ActiveCall, _logs);
             }
             if (newState == CallingState.Left)

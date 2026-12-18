@@ -9,7 +9,7 @@ using UnityEngine;
 namespace StreamVideo.EditorTools
 {
     /// <summary>
-    /// Turns <see cref="BackgroundAudioOptIn.Define"/> on or off for the Android and iOS players.
+    /// Turns <see cref="MobileBackgroundAudio.DisableDefine"/> on or off for the Android and iOS players.
     /// Standalone is left alone. A fresh project does not have the define.
     /// </summary>
     public static class BackgroundAudioDefineMenu
@@ -20,7 +20,7 @@ namespace StreamVideo.EditorTools
             BuildTarget.iOS
         };
 
-        [MenuItem("Tools/" + StreamVideoLowLevelClient.MenuPrefix + "Toggle " + BackgroundAudioOptIn.Define + " compiler flag")]
+        [MenuItem("Tools/" + StreamVideoLowLevelClient.MenuPrefix + "Toggle Mobile Background Audio")]
         public static void ToggleBackgroundAudioDefine()
         {
             var symbols = new UnityDefineSymbolsFactory().CreateDefault();
@@ -43,17 +43,16 @@ namespace StreamVideo.EditorTools
                 }
                 catch (Exception exception)
                 {
-                    Debug.LogWarning("[Stream Video] Could not set " + BackgroundAudioOptIn.Define + " for " +
+                    Debug.LogWarning("[Stream Video] Could not set " + MobileBackgroundAudio.DisableDefine + " for " +
                                      target + ": " + exception.Message);
                 }
             }
 
             AssetDatabase.SaveAssets();
             Debug.Log(enable
-                ? "[Stream Video] Enabled " + BackgroundAudioOptIn.Define +
-                  " for Android and iOS. A backgrounded call keeps the microphone, pauses video, and shows an Android \"Call in progress\" notification. iOS builds add the audio background mode."
-                : "[Stream Video] Cleared " + BackgroundAudioOptIn.Define +
-                  " for Android and iOS. Backgrounded calls no longer keep the process alive.");
+                ? "[Stream Video] Enabled background call audio for Android and iOS."
+                : "[Stream Video] Disabled background call audio for Android and iOS with " +
+                  MobileBackgroundAudio.DisableDefine + ".");
         }
 
         private static bool TryIsEnabled(IUnityDefineSymbols symbols, BuildTarget target)
@@ -77,18 +76,18 @@ namespace StreamVideo.EditorTools
         {
             if (symbols == null)
             {
-                return false;
+                return true;
             }
 
             foreach (var symbol in symbols)
             {
-                if (symbol != null && symbol.Trim() == BackgroundAudioOptIn.Define)
+                if (symbol != null && symbol.Trim() == MobileBackgroundAudio.DisableDefine)
                 {
-                    return true;
+                    return false;
                 }
             }
 
-            return false;
+            return true;
         }
 
         public static List<string> Apply(IEnumerable<string> symbols, bool enabled)
@@ -103,7 +102,7 @@ namespace StreamVideo.EditorTools
                         continue;
                     }
 
-                    if (symbol.Trim() == BackgroundAudioOptIn.Define)
+                    if (symbol.Trim() == MobileBackgroundAudio.DisableDefine)
                     {
                         continue;
                     }
@@ -112,9 +111,9 @@ namespace StreamVideo.EditorTools
                 }
             }
 
-            if (enabled)
+            if (!enabled)
             {
-                result.Add(BackgroundAudioOptIn.Define);
+                result.Add(MobileBackgroundAudio.DisableDefine);
             }
 
             return result;

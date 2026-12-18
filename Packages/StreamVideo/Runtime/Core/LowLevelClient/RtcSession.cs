@@ -1394,19 +1394,18 @@ namespace StreamVideo.Core.LowLevelClient
         internal IReadOnlyList<AudioDeviceResumeStep> LastAudioResumeActions => _audioResumeSteps;
 
         /// <summary>
-        /// Stop-starts native capture when the microphone should be published, then stop-starts
-        /// playback and reapplies the current speaker mute. Does not send mute state and does not
-        /// change the user mute or suspension flags.
+        /// Restarts the open playback device and any published microphone without changing
+        /// user mute or suspension flags, or sending a mute request.
         /// </summary>
         internal virtual void RestartAudioDevicesAfterResume()
-            => RestartAudioDevicesAfterResume(UseNativeAudioBindings);
+            => RestartAudioDevicesAfterResume(UseNativeAudioBindings, Libs.iOSAudioManagers.IOSAudioManager.IsSupported);
 
         /// <summary>
         /// <paramref name="nativeAudioInUse"/> is <see cref="UseNativeAudioBindings"/> on the player.
         /// Editor tests pass true because that const is false in the Editor, where the native
         /// calls are not compiled. The native stop and start run only when the const is true.
         /// </summary>
-        internal void RestartAudioDevicesAfterResume(bool nativeAudioInUse)
+        internal void RestartAudioDevicesAfterResume(bool nativeAudioInUse, bool isIos)
         {
             _audioResumeSteps.Clear();
             if (!nativeAudioInUse)
@@ -1414,24 +1413,34 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
-            // A still-published microphone is already "on", so UpdateAudioRecording would start
-            // without stopping. The device the lock tore down needs a stop first.
-            if (HasPublisherAudioTrackForResume()
+            var restartCapture = HasPublisherAudioTrackForResume()
                 && IsPublisherAudioPublished
-                && _activeAudioRecordingDevice.IsValid)
+                && _activeAudioRecordingDevice.IsValid;
+            // A rejoin can be in Joining with playback still open from the previous join.
+            var restartPlayback = HasNativePlaybackForThisCall();
+
+            // On iOS StopAudioPlayback closes the shared duplex unit and detaches its capture
+            // target. Reattach the microphone only after playback has reopened that unit.
+            var attachAfterPlayback = isIos && restartPlayback && restartCapture;
+            if (restartCapture)
             {
                 _audioResumeSteps.Add(AudioDeviceResumeStep.StopCapture);
-                _audioResumeSteps.Add(AudioDeviceResumeStep.ConfigureIosSession);
-                _audioResumeSteps.Add(AudioDeviceResumeStep.StartCapture);
+                if (!attachAfterPlayback)
+                {
+                    _audioResumeSteps.Add(AudioDeviceResumeStep.ConfigureIosSession);
+                    _audioResumeSteps.Add(AudioDeviceResumeStep.StartCapture);
+                }
             }
 
-            // Opened at the end of a successful join and closed in StopAsync. DoJoin sets
-            // Joining for a rejoin while that device is still open, so call state is not the signal.
-            if (HasNativePlaybackForThisCall())
+            if (restartPlayback)
             {
                 _audioResumeSteps.Add(AudioDeviceResumeStep.StopPlayback);
                 _audioResumeSteps.Add(AudioDeviceResumeStep.ConfigureIosSession);
                 _audioResumeSteps.Add(AudioDeviceResumeStep.StartPlayback);
+                if (attachAfterPlayback)
+                {
+                    _audioResumeSteps.Add(AudioDeviceResumeStep.StartCapture);
+                }
                 _audioResumeSteps.Add(AudioDeviceResumeStep.ApplyPlaybackState);
             }
 
@@ -1463,6 +1472,26 @@ namespace StreamVideo.Core.LowLevelClient
         /// Editor tests set this. The player sets it beside the native playback start and stop.
         /// </summary>
         internal void SetNativeAudioPlaybackOpenForTests(bool open) => _nativeAudioPlaybackOpen = open;
+
+        /// <summary>
+        /// The iOS mixer counts frames even when it writes silence for a muted speaker.
+        /// Progress confirms the shared audio callback runs, not that a microphone is attached.
+        /// </summary>
+        internal virtual bool TryGetNativeAudioFramesPlayed(out ulong framesPlayed)
+        {
+            framesPlayed = 0;
+#if UNITY_IOS && !UNITY_EDITOR
+            if (!HasNativePlaybackForThisCall() || _audioPlaybackSuspended)
+            {
+                return false;
+            }
+
+            WebRTC.GetAudioPlayoutStats(out framesPlayed, out _);
+            return true;
+#else
+            return false;
+#endif
+        }
 
         private void ApplyAudioResumeSteps()
         {

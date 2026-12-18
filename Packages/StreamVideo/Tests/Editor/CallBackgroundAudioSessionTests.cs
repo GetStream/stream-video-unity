@@ -29,9 +29,9 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
-        public void When_opt_in_off_expect_pause_does_not_start_the_service_or_enqueue_health_checks()
+        public void When_background_audio_disabled_expect_pause_does_not_start_the_service_or_enqueue_health_checks()
         {
-            _session = new CallBackgroundAudioSession(optedIn: false, _keeper, _timer);
+            _session = new CallBackgroundAudioSession(backgroundAudioEnabled: false, _keeper, _timer);
 
             _session.OnCallingStateChanged(CallingState.Joined, Now);
             Pause(true, suspendAudio: false, CallingState.Joined, Now);
@@ -42,43 +42,43 @@ namespace StreamVideo.Tests.Editor
             }
 
             Assert.That(_service.Starts, Is.EqualTo(0),
-                "Without STREAM_VIDEO_BACKGROUND_AUDIO the client must not start the microphone service.");
+                "A build opt-out must prevent the microphone service from starting.");
             Assert.That(_health.Resets, Is.EqualTo(0),
-                "Without the opt-in the pause timer is not started.");
+                "The pause timer does not start after opting out.");
             Assert.That(_health.Enqueues, Is.EqualTo(0),
-                "A simulated pause with the opt-in unset enqueues no health checks.");
+                "A paused call with background audio disabled enqueues no health checks.");
         }
 
         [Test]
-        public void When_opt_in_on_and_joined_expect_service_starts_and_pause_enqueues()
+        public void When_background_audio_enabled_and_joined_expect_service_starts_and_pause_enqueues()
         {
-            _session = new CallBackgroundAudioSession(optedIn: true, _keeper, _timer);
+            _session = new CallBackgroundAudioSession(backgroundAudioEnabled: true, _keeper, _timer);
 
             _session.OnCallingStateChanged(CallingState.Joined, Now);
             Pause(true, suspendAudio: false, CallingState.Joined, Now);
             _timer.Tick(6f);
 
             Assert.That(_service.Starts, Is.EqualTo(1),
-                "An opted-in joined call starts the microphone service.");
+                "A joined call starts the microphone service.");
             Assert.That(_service.IsRunning, Is.True,
                 "The service stays up while the call is joined and audio is not suspended.");
             Assert.That(_health.Resets, Is.EqualTo(1),
                 "Entering the paused keep-alive state starts the health-check clock.");
             Assert.That(_health.Enqueues, Is.EqualTo(1),
-                "A paused opted-in call enqueues health checks from the pause timer.");
+                "A paused call enqueues health checks from the pause timer.");
         }
 
         [Test]
-        public void When_opt_in_on_and_audio_suspended_expect_service_stops_and_timer_is_idle()
+        public void When_background_audio_enabled_and_audio_suspended_expect_service_stops_and_timer_is_idle()
         {
-            _session = new CallBackgroundAudioSession(optedIn: true, _keeper, _timer);
+            _session = new CallBackgroundAudioSession(backgroundAudioEnabled: true, _keeper, _timer);
             _session.OnCallingStateChanged(CallingState.Joined, Now);
 
             Pause(true, suspendAudio: true, CallingState.Joined, Now + 1f);
             _timer.Tick(12f);
 
             Assert.That(_service.Stops, Is.EqualTo(1),
-                "SuspendAudioOnBackground releases the microphone service even when the opt-in is on.");
+                "SuspendAudioOnBackground releases the microphone service even in a default build.");
             Assert.That(_service.IsRunning, Is.False,
                 "The service is not held while background audio is suspended.");
             Assert.That(_health.Enqueues, Is.EqualTo(0),
@@ -110,9 +110,9 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
-        public void When_opt_in_on_and_call_left_expect_service_stops()
+        public void When_background_audio_enabled_and_call_left_expect_service_stops()
         {
-            _session = new CallBackgroundAudioSession(optedIn: true, _keeper, _timer);
+            _session = new CallBackgroundAudioSession(backgroundAudioEnabled: true, _keeper, _timer);
             _session.OnCallingStateChanged(CallingState.Joined, Now);
             Pause(true, suspendAudio: false, CallingState.Joined, Now);
 
@@ -128,7 +128,7 @@ namespace StreamVideo.Tests.Editor
         [Test]
         public void When_resuming_after_suspension_expect_service_starts_only_after_capture_update()
         {
-            _session = new CallBackgroundAudioSession(optedIn: true, _keeper, _timer);
+            _session = new CallBackgroundAudioSession(backgroundAudioEnabled: true, _keeper, _timer);
             _session.OnCallingStateChanged(CallingState.Joined, Now);
             Pause(true, suspendAudio: true, CallingState.Joined, Now);
 

@@ -4,25 +4,28 @@ using StreamVideo.Core.LowLevelClient;
 namespace StreamVideo.Core.Platform
 {
     /// <summary>
-    /// Gates the microphone foreground service and the pause health timer on
-    /// <see cref="BackgroundAudioOptIn"/>. The keeper's state switch is unchanged.
-    /// Video suspension stays with the client and is not gated.
+    /// Coordinates the microphone foreground service and the pause health timer.
     /// </summary>
     internal sealed class CallBackgroundAudioSession : IDisposable
     {
         public CallBackgroundAudioSession(
-            bool optedIn,
+            bool backgroundAudioEnabled,
             CallMicrophoneBackgroundKeeper keeper,
             CallBackgroundHealthTimer healthTimer)
         {
-            _optedIn = optedIn;
+            Enabled = backgroundAudioEnabled;
             _keeper = keeper ?? throw new ArgumentNullException(nameof(keeper));
             _healthTimer = healthTimer;
         }
 
+        internal bool Enabled { get; }
+
+        internal bool KeepsAudioAlive => Enabled && !_audioSuspended
+            && CallMicrophoneBackgroundPolicy.KeepsMicrophoneAlive(_state);
+
         public void Tick(float unscaledNow)
         {
-            if (!_optedIn)
+            if (!Enabled)
             {
                 return;
             }
@@ -32,7 +35,7 @@ namespace StreamVideo.Core.Platform
 
         public void OnCallingStateChanged(CallingState state, float unscaledNow)
         {
-            if (!_optedIn)
+            if (!Enabled)
             {
                 return;
             }
@@ -50,7 +53,7 @@ namespace StreamVideo.Core.Platform
         /// </summary>
         public void OnApplicationPauseBeforeCapture(bool pauseStatus, bool suspendAudio, CallingState state, float unscaledNow)
         {
-            if (!_optedIn)
+            if (!Enabled)
             {
                 return;
             }
@@ -77,7 +80,7 @@ namespace StreamVideo.Core.Platform
         /// </summary>
         public void OnApplicationPauseAfterCapture(bool suspendAudio, float unscaledNow)
         {
-            if (!_optedIn)
+            if (!Enabled)
             {
                 return;
             }
@@ -107,11 +110,9 @@ namespace StreamVideo.Core.Platform
                 return;
             }
 
-            var keepAlive = !_audioSuspended && CallMicrophoneBackgroundPolicy.KeepsMicrophoneAlive(_state);
-            _healthTimer.SetRun(_paused, keepAlive);
+            _healthTimer.SetRun(_paused, KeepsAudioAlive);
         }
 
-        private readonly bool _optedIn;
         private readonly CallMicrophoneBackgroundKeeper _keeper;
         private readonly CallBackgroundHealthTimer _healthTimer;
         private CallingState _state;

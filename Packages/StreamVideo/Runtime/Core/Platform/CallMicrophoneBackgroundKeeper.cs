@@ -7,9 +7,7 @@ namespace StreamVideo.Core.Platform
     /// <summary>
     /// Starts the platform hook that lets microphone capture continue in the background, and stops it
     /// when the call is gone or background audio is suspended. Android uses a microphone foreground
-    /// service. Other platforms are a no-op because iOS keeps the process through the audio background
-    /// mode, which the iOS build adds only when <c>STREAM_VIDEO_BACKGROUND_AUDIO</c> is set.
-    /// The client calls this only when that define is set.
+    /// service. iOS uses its audio background mode instead.
     /// </summary>
     internal sealed class CallMicrophoneBackgroundKeeper : IDisposable
     {
@@ -228,7 +226,7 @@ namespace StreamVideo.Core.Platform
                 throw new ArgumentNullException(nameof(logs));
             }
 
-#if UNITY_ANDROID && !UNITY_EDITOR
+#if UNITY_ANDROID && !UNITY_EDITOR && !STREAM_VIDEO_DISABLE_BACKGROUND_AUDIO
             return new AndroidCallMicrophoneForegroundService(logs);
 #else
             return new NoopCallMicrophoneForegroundService();

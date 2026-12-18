@@ -12,34 +12,38 @@ namespace StreamVideo.Tests.Editor
     internal sealed class BackgroundAudioDefineTests
     {
         [Test]
-        public void When_define_absent_expect_opt_in_disabled()
+        public void When_no_opt_out_expect_background_audio_enabled_for_new_and_upgraded_apps()
         {
-            Assert.That(BackgroundAudioDefineEdit.IsEnabled(null), Is.False,
-                "A missing define list is the default, which is off.");
-            Assert.That(BackgroundAudioDefineEdit.IsEnabled(new[] { "UNITY_ANDROID", "" }), Is.False,
-                "Other scripting defines do not enable background audio.");
+            Assert.That(BackgroundAudioDefineEdit.IsEnabled(null), Is.True,
+                "An app with no defines gets background audio by default.");
+            Assert.That(BackgroundAudioDefineEdit.IsEnabled(new[] { "UNITY_ANDROID", "" }), Is.True,
+                "Unrelated defines must not disable background audio.");
+            Assert.That(BackgroundAudioDefineEdit.IsEnabled(new[] { "STREAM_VIDEO_BACKGROUND_AUDIO" }), Is.True,
+                "Existing apps do not have to remove the legacy opt-in.");
         }
 
         [Test]
-        public void When_apply_enabled_expect_define_added_once()
+        public void When_apply_disabled_expect_opt_out_added_once_and_legacy_opt_in_ignored()
         {
             var updated = BackgroundAudioDefineEdit.Apply(
-                new[] { "", "UNITY_ANDROID", BackgroundAudioOptIn.Define, "  " },
-                enabled: true);
-
-            Assert.That(string.Join(";", updated), Is.EqualTo("UNITY_ANDROID;" + BackgroundAudioOptIn.Define),
-                "Enabling adds the define once and drops blank entries.");
-        }
-
-        [Test]
-        public void When_apply_disabled_expect_define_removed()
-        {
-            var updated = BackgroundAudioDefineEdit.Apply(
-                new[] { "UNITY_IOS", " " + BackgroundAudioOptIn.Define + " " },
+                new[] { "", "STREAM_VIDEO_BACKGROUND_AUDIO", MobileBackgroundAudio.DisableDefine, "  " },
                 enabled: false);
 
+            Assert.That(string.Join(";", updated), Is.EqualTo("STREAM_VIDEO_BACKGROUND_AUDIO;" + MobileBackgroundAudio.DisableDefine),
+                "Disabling adds the opt-out once without removing existing defines.");
+            Assert.That(BackgroundAudioDefineEdit.IsEnabled(updated), Is.False,
+                "The opt-out takes precedence over the legacy opt-in.");
+        }
+
+        [Test]
+        public void When_apply_enabled_expect_opt_out_removed()
+        {
+            var updated = BackgroundAudioDefineEdit.Apply(
+                new[] { "UNITY_IOS", " " + MobileBackgroundAudio.DisableDefine + " " },
+                enabled: true);
+
             Assert.That(string.Join(";", updated), Is.EqualTo("UNITY_IOS"),
-                "Disabling removes the define and leaves the other symbols.");
+                "Enabling removes the opt-out and leaves the other symbols.");
         }
 
         [Test]

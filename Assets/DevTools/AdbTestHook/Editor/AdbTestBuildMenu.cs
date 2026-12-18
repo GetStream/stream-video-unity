@@ -48,7 +48,7 @@ namespace StreamVideo.DevTools.Editor
                 EditorUserBuildSettings.buildAppBundle = false;
                 EditorUserBuildSettings.exportAsGoogleAndroidProject = false;
                 return Build(BuildTarget.Android, BuildTargetGroup.Android, AndroidApkPath, BuildOptions.None,
-                    "STREAM_VIDEO_ADB_TEST_HOOK", "STREAM_DEBUG_ENABLED", "STREAM_VIDEO_BACKGROUND_AUDIO");
+                    "STREAM_VIDEO_ADB_TEST_HOOK", "STREAM_DEBUG_ENABLED");
             }
             finally
             {

@@ -85,48 +85,16 @@ namespace StreamVideo.Core.Platform
                         return false;
                     }
 
-                    // The task swipe sets this. A later tick must not post the notification again
-                    // while the process is still exiting. Resume clears it.
-                    if (service.CallStatic<bool>("isTaskRemoved"))
+                    // Android accepts the request before onStartCommand reports isRunning.
+                    // The keeper must be able to cancel the pending start if the call ends.
+                    if (!service.CallStatic<bool>("requestStart", activity))
                     {
-                        return false;
-                    }
-
-                    // Accepted as soon as the process asks Android to start it. onStartCommand sets
-                    // isRunning later, and a leave in that gap still has to stop the service.
-                    service.CallStatic("requestStart");
-                    try
-                    {
-                        using (var intent = new AndroidJavaObject("android.content.Intent", activity, service))
-                        {
-                            if (SdkInt() >= 26)
-                            {
-                                activity.Call("startForegroundService", intent);
-                            }
-                            else
-                            {
-                                activity.Call("startService", intent);
-                            }
-                        }
-                    }
-                    catch (Exception exception)
-                    {
-                        try
-                        {
-                            service.CallStatic("requestStop");
-                        }
-                        catch (Exception stopException)
-                        {
-                            _logs.Exception(stopException);
-                        }
-
-                        LogFailureOnce(exception);
                         return false;
                     }
 
                     _loggedPermission = false;
                     _loggedFailure = false;
-                    _logs.Info("Started the Android microphone foreground service.");
+                    _logs.Info("Requested the Android microphone foreground service.");
                     return true;
                 }
             }
@@ -179,14 +147,6 @@ namespace StreamVideo.Core.Platform
 
             _loggedFailure = true;
             _logs.Exception(exception);
-        }
-
-        private static int SdkInt()
-        {
-            using (var version = new AndroidJavaClass("android.os.Build$VERSION"))
-            {
-                return version.GetStatic<int>("SDK_INT");
-            }
         }
 
         private readonly ILogs _logs;

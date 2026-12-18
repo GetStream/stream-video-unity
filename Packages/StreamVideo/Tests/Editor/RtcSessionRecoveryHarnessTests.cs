@@ -347,6 +347,11 @@ namespace StreamVideo.Tests.Editor
             => When_go_away_during_fast_expect_migrate_from_draining_edge_Async().RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
+        public IEnumerator When_offline_interrupts_go_away_during_fast_expect_rejoin_away_from_draining_edge()
+            => When_offline_interrupts_go_away_during_fast_expect_rejoin_away_from_draining_edge_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
         public IEnumerator When_negotiated_subscriber_gets_offer_within_five_seconds_expect_fast()
             => When_negotiated_subscriber_gets_offer_within_five_seconds_expect_fast_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
@@ -379,6 +384,16 @@ namespace StreamVideo.Tests.Editor
         [UnityTest]
         public IEnumerator When_fast_send_answer_exhausts_rpc_retries_expect_rejoin()
             => When_fast_send_answer_exhausts_rpc_retries_expect_rejoin_Async().RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_in_call_send_answer_fails_expect_next_disconnect_to_restart_subscriber_ice()
+            => When_in_call_send_answer_fails_expect_next_disconnect_to_restart_subscriber_ice_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_offline_cancels_send_answer_retry_expect_subscriber_ice_restart_released()
+            => When_offline_cancels_send_answer_retry_expect_subscriber_ice_restart_released_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
         public IEnumerator When_leaving_during_fast_offer_wait_expect_immediate_cancellation()
@@ -1741,6 +1756,26 @@ namespace StreamVideo.Tests.Editor
             AssertFreshPeers(before);
         }
 
+        private async Task When_offline_interrupts_go_away_during_fast_expect_rejoin_away_from_draining_edge_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var before = new Media(_harness);
+            var negotiation = await BlockFastPublisherAsync(before);
+            _harness.Sfu.SendGoAway();
+            _harness.Tick();
+            _harness.Network.SetOnline(false);
+            negotiation.SetResult(true);
+            await _harness.SettleAsync();
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Offline), "Recovery must wait for the network.");
+
+            _harness.Network.SetOnline(true);
+            await _harness.SettleAsync();
+            AssertRejoined(before, afterFast: true);
+            Assert.That(_harness.Coordinator.JoinRequests.Last().MigratingFrom, Is.EqualTo("sfu-a"),
+                "REJOIN must still exclude the edge that sent GoAway before the outage.");
+            Assert.That(_harness.Session.SfuHost, Does.Contain("sfu-b"), "Recovery must leave the draining edge.");
+        }
+
         private async Task When_negotiated_subscriber_gets_offer_within_five_seconds_expect_fast_Async()
         {
             var before = await JoinNegotiatedAsync();
@@ -1871,6 +1906,41 @@ namespace StreamVideo.Tests.Editor
             Assert.That(retries.All(r => r.SessionId == before.SessionId), Is.True, "All retries target the FAST session.");
             Assert.That(before.Subscriber.SetLocalDescriptionCount, Is.EqualTo(2), "Retry the RPC, not the SDP negotiation.");
             AssertRejoined(before, afterFast: true);
+        }
+
+        private async Task When_in_call_send_answer_fails_expect_next_disconnect_to_restart_subscriber_ice_Async()
+        {
+            var before = await JoinNegotiatedAsync();
+            await before.Subscriber.RestartIce();
+            _harness.Sfu.RetryableAnswerErrorsLeft = RtcSession.SfuRpcMaxAttempts;
+            _harness.Sfu.SendSubscriberOffer();
+            await _harness.SettleAsync();
+            Assert.That(_harness.Sfu.SendAnswerRequests.Count, Is.EqualTo(1 + RtcSession.SfuRpcMaxAttempts),
+                "The in-call answer must exhaust its retries.");
+            Assert.That(_harness.Session.Subscriber, Is.SameAs(before.Subscriber), "Normal renegotiation keeps the peer.");
+            AssertRecovered();
+
+            before.Subscriber.SimulateIceState(RTCIceConnectionState.Disconnected);
+            await _harness.AdvanceSecondsAsync(IceRestartGraceElapsedSeconds);
+            Assert.That(_harness.Sfu.IceRestartRequests.Count, Is.EqualTo(2),
+                "A failed answer must not suppress the next automatic ICE restart.");
+        }
+
+        private async Task When_offline_cancels_send_answer_retry_expect_subscriber_ice_restart_released_Async()
+        {
+            var before = await JoinNegotiatedAsync();
+            await before.Subscriber.RestartIce();
+            _harness.Clock.AutoAdvanceShortDelays = false;
+            _harness.Sfu.RetryableAnswerErrorsLeft = 1;
+            _harness.Sfu.SendSubscriberOffer();
+            await _harness.SettleAsync();
+            Assert.That(before.Subscriber.IceRestartPending, Is.True, "Keep the restart pending during answer retries.");
+            Assert.That(_harness.Sfu.SendAnswerRequests.Count, Is.EqualTo(2), "The first retry must still be pending.");
+
+            _harness.Network.SetOnline(false);
+            await _harness.SettleAsync();
+            Assert.That(before.Subscriber.IceRestartPending, Is.False, "Cancellation must release the reusable peer.");
+            Assert.That(_harness.Sfu.SendAnswerRequests.Count, Is.EqualTo(2), "Never retry on the cancelled socket.");
         }
 
         private async Task When_leaving_during_fast_offer_wait_expect_immediate_cancellation_Async()

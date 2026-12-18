@@ -1216,6 +1216,7 @@ namespace StreamVideo.Tests.Editor
 
         public Tracer PeerTracer => Tracer;
         public int RestartIceCount { get; private set; }
+        public bool IceRestartPending => IsIceRestarting;
         public int SetRemoteDescriptionCount { get; private set; }
         public int SetLocalDescriptionCount { get; private set; }
         public int PendingIceCandidatesAddedCount { get; private set; }

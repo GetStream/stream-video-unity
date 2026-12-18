@@ -890,7 +890,8 @@ namespace StreamVideo.Core.LowLevelClient
                         ValidateFastReconnect(checkDeadline: true);
                         if (Subscriber.HasReceivedRemoteDescription)
                         {
-                            // ConnectAsync may drain JoinResponse and SubscriberOffer together.
+                            // The five-second offer budget includes connect. JoinResponse and
+                            // SubscriberOffer can also arrive in the same socket drain.
                             _fastSubscriber.ExpectOffer(this);
                         }
                     }
@@ -1714,8 +1715,19 @@ namespace StreamVideo.Core.LowLevelClient
 
         private void RequireRecovery(WebsocketReconnectStrategy strategy)
         {
-            if (_stopRequestedDuringJoin || _requiredRecovery == WebsocketReconnectStrategy.Rejoin ||
+            if (_stopRequestedDuringJoin ||
                 (strategy != WebsocketReconnectStrategy.Rejoin && strategy != WebsocketReconnectStrategy.Migrate))
+            {
+                return;
+            }
+
+            // An outage or a mandatory REJOIN can supersede MIGRATE before it starts.
+            // The coordinator must still exclude the draining edge.
+            if (strategy == WebsocketReconnectStrategy.Migrate)
+            {
+                StoreJoinCallData(WithMigrationSource(_joinCallData, CurrentSfuEdgeName));
+            }
+            if (_requiredRecovery == WebsocketReconnectStrategy.Rejoin)
             {
                 return;
             }
@@ -2593,6 +2605,7 @@ namespace StreamVideo.Core.LowLevelClient
 
             var recovery = _fastSubscriber;
             var negotiationLock = _subscriberNegotiationLock;
+            var subscriber = Subscriber;
             recovery?.BeginNegotiation();
             try
             {
@@ -2604,6 +2617,9 @@ namespace StreamVideo.Core.LowLevelClient
                 }
                 finally
                 {
+                    // A failed or cancelled answer must not block future ICE restarts.
+                    // Only release the peer that owned this offer, never its replacement.
+                    subscriber?.ResetIceRestart();
                     negotiationLock.Release();
                 }
             }
@@ -2690,8 +2706,6 @@ namespace StreamVideo.Core.LowLevelClient
                 throw new NegotiationException(result.Error.Code);
             }
             Subscriber.ThrowDisposedDuringOperationIfNull();
-
-            Subscriber.ResetIceRestart();
         }
 
         private void OnSfuTrackUnpublished(TrackUnpublished trackUnpublished)

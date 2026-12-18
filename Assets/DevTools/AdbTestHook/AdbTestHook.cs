@@ -181,7 +181,11 @@ namespace StreamVideo.DevTools
             try
             {
                 if (new FileInfo(_actionPath).Length > MaxCommandLineLength)
+                {
+                    File.Delete(_actionPath);
+                    CommandFailed("file", "bad-format");
                     return;
+                }
                 line = File.ReadAllText(_actionPath);
                 if (!line.EndsWith("\n", StringComparison.Ordinal))
                     return;

@@ -1714,12 +1714,108 @@ namespace Unity.WebRTC
     /// </summary>
     public class RTCStatsReport : IDisposable
     {
-        private IntPtr self;
-        private readonly Dictionary<string, RTCStats> m_dictStats;
+        private readonly SharedStatsReport m_shared;
 
         private bool disposed;
 
-        internal RTCStatsReport(IntPtr ptr)
+        internal RTCStatsReport(SharedStatsReport shared)
+        {
+            m_shared = shared;
+        }
+
+        /// <summary>
+        /// Finalizer to ensure resources are released.
+        /// </summary>
+        ~RTCStatsReport()
+        {
+            this.Dispose();
+        }
+
+        /// <summary>
+        /// Releases resources held by this report.
+        /// </summary>
+        public void Dispose()
+        {
+            if (this.disposed)
+            {
+                return;
+            }
+
+            m_shared.Release();
+
+            this.disposed = true;
+            GC.SuppressFinalize(this);
+        }
+
+        /// <summary>
+        /// Retrieves a stats object by its identifier.
+        /// </summary>
+        /// <param name="id">Stats identifier.</param>
+        /// <returns>The corresponding RTCStats object.</returns>
+        public RTCStats Get(string id)
+        {
+            return m_shared.Stats[id];
+        }
+
+        /// <summary>
+        /// Attempts to get a stats object by its identifier.
+        /// </summary>
+        /// <param name="id">Stats identifier.</param>
+        /// <param name="stats">Output parameter for the stats object.</param>
+        /// <returns>True if found, otherwise false.</returns>
+        public bool TryGetValue(string id, out RTCStats stats)
+        {
+            return m_shared.Stats.TryGetValue(id, out stats);
+        }
+
+        /// <summary>
+        /// Returns all stats objects in this report.
+        /// </summary>
+        public IDictionary<string, RTCStats> Stats
+        {
+            get { return m_shared.Stats; }
+        }
+    }
+
+    /// <summary>
+    /// Owns one native stats report for every <see cref="RTCStatsReport"/> delivered for it.
+    /// </summary>
+    /// <remarks>
+    /// libwebrtc delivers the same cached report to GetStats calls on one peer connection that overlap or arrive
+    /// within its cache lifetime. The plugin stores one entry per delivery, and deleting any of them frees the
+    /// members of every stats object in the report. The entries are therefore deleted together, once the last
+    /// delivered <see cref="RTCStatsReport"/> is released.
+    /// </remarks>
+    internal sealed class SharedStatsReport : IDisposable
+    {
+        private static readonly Dictionary<IntPtr, SharedStatsReport> s_live =
+            new Dictionary<IntPtr, SharedStatsReport>();
+
+        private readonly IntPtr self;
+        private readonly Dictionary<string, RTCStats> m_dictStats;
+        private int m_nativeEntries;
+        private int m_readers;
+        private bool disposed;
+
+        internal IDictionary<string, RTCStats> Stats => m_dictStats;
+
+        internal static RTCStatsReport Acquire(IntPtr ptr)
+        {
+            lock (s_live)
+            {
+                if (!s_live.TryGetValue(ptr, out var shared))
+                {
+                    shared = new SharedStatsReport(ptr);
+                    s_live.Add(ptr, shared);
+                }
+
+                shared.m_nativeEntries++;
+                shared.m_readers++;
+                return new RTCStatsReport(shared);
+            }
+        }
+
+        private SharedStatsReport(IntPtr ptr)
         {
             self = ptr;
             IntPtr ptrStatsTypeArray = IntPtr.Zero;
@@ -1745,62 +1841,42 @@ namespace Unity.WebRTC
             WebRTC.Table.Add(self, this);
         }
 
-        /// <summary>
-        /// Finalizer to ensure resources are released.
-        /// </summary>
-        ~RTCStatsReport()
+        internal void Release()
         {
-            this.Dispose();
+            lock (s_live)
+            {
+                if (disposed || --m_readers > 0)
+                {
+                    return;
+                }
+
+                Dispose();
+            }
         }
 
-        /// <summary>
-        /// Releases resources held by this report.
-        /// </summary>
         public void Dispose()
         {
-            if (this.disposed)
+            lock (s_live)
             {
-                return;
+                if (disposed)
+                {
+                    return;
+                }
+
+                disposed = true;
+                s_live.Remove(self);
+
+                var context = WebRTC.Context;
+                if (context != null && !context.IsNull)
+                {
+                    for (; m_nativeEntries > 0; m_nativeEntries--)
+                    {
+                        context.DeleteStatsReport(self);
+                    }
+
+                    WebRTC.Table.Remove(self);
+                }
             }
-
-            if (self != IntPtr.Zero && !WebRTC.Context.IsNull)
-            {
-                WebRTC.Context.DeleteStatsReport(self);
-                WebRTC.Table.Remove(self);
-                self = IntPtr.Zero;
-            }
-
-            this.disposed = true;
-            GC.SuppressFinalize(this);
-        }
-
-        /// <summary>
-        /// Retrieves a stats object by its identifier.
-        /// </summary>
-        /// <param name="id">Stats identifier.</param>
-        /// <returns>The corresponding RTCStats object.</returns>
-        public RTCStats Get(string id)
-        {
-            return m_dictStats[id];
-        }
-
-        /// <summary>
-        /// Attempts to get a stats object by its identifier.
-        /// </summary>
-        /// <param name="id">Stats identifier.</param>
-        /// <param name="stats">Output parameter for the stats object.</param>
-        /// <returns>True if found, otherwise false.</returns>
-        public bool TryGetValue(string id, out RTCStats stats)
-        {
-            return m_dictStats.TryGetValue(id, out stats);
-        }
-
-        /// <summary>
-        /// Returns all stats objects in this report.
-        /// </summary>
-        public IDictionary<string, RTCStats> Stats
-        {
-            get { return m_dictStats; }
         }
     }
 }

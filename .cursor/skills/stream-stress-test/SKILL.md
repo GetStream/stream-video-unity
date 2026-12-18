@@ -1,9 +1,10 @@
 ---
 name: stream-stress-test
 description: >-
-  Run one Android/iOS call-recovery stress mode (short, mid, or full)
-  from the ADB stress spec. Use when the user asks to run the stress
-  test, stream-stress-test, or a short, mid, full, or long device pass.
+  Run one Android/iOS call-recovery stress mode. Short is
+  `python3 -B Tools/DeviceStress/run.py --mode short`. Mid and full follow
+  the ADB stress spec. Use when the user asks to run the stress test,
+  stream-stress-test, or a short, mid, full, or long device pass.
 disable-model-invocation: true
 ---
 
@@ -11,12 +12,12 @@ disable-model-invocation: true
 
 Drive Android over `adb`. Watch iOS. Run exactly one mode, then stop.
 
-The authoritative procedure is
-`docs/specs/2026-12-16-android-adb-call-recovery-stress.md`.
-Read sections 6 and 9 completely before the first `adb` command.
-Section 9 is the run. Section 6 is how commands and `command-failed`
-work. Follow the spec for the steps and timing. The two-device media gate
-below supersedes track-only success criteria.
+Short mode is one committed command. Do not write a runner, do not copy it
+under `Builds/AdbTest/logs/`, and do not re-read the spec to reconstruct the
+steps. Mid and full still follow
+`docs/specs/2026-12-16-android-adb-call-recovery-stress.md` sections 6 and 9.
+Section 9 is that run. Section 6 is how commands and `command-failed` work.
+The two-device media gate below supersedes track-only success criteria.
 
 ## Mode
 
@@ -35,7 +36,38 @@ then L4 and L5. Do not invent a fourth sequence.
 One mode per session. Do not continue a passing short run into mid or
 full. Do not start mid to confirm a failure short already showed.
 
-## Before P1
+## Short
+
+Confirm the devices and the hook, then start the command. Do not append to
+`adbtest-cmd` yourself during the run.
+
+- One Android device in `adb devices -l`. If several are attached, ask which serial.
+- `adb logcat -d -s Unity:V` already contains `ADBTEST event name=hook-ready`,
+  and the iOS app's `Documents/unity_session_logs_43534.txt` does too. If
+  either is missing, stop. The define or the development build is wrong.
+- Both phones are unlocked, in the same call, with mic and camera on. iOS
+  stays in the foreground. Airplane mode starts off.
+- Python 3.9+, `adb`, and `xcrun devicectl`. See `Tools/DeviceStress/README.md`.
+- Do not edit product code, the hook, or the spec during the run. Do not
+  start a Unity build.
+
+```sh
+python3 -B Tools/DeviceStress/run.py --mode short \
+  --android <serial> --package <package> \
+  --ios <devicectl-id> --bundle <bundle> \
+  --stimulus <speech-clip>
+```
+
+`--ios-udid` is optional. Unity `Debug.Log` is not in `idevicesyslog` on the
+test iPhone; the command reads the Unity session log. The command runs
+P1–P9 and S1–S8, chooses airplane or svc, reuses the media check, and writes
+filtered logs under `Builds/AdbTest/logs/`. When it exits, report from that
+host log and stop.
+
+Exit 0 passed, including a cap that finished the open settle. Exit 1 failed.
+Exit 2 is inconclusive.
+
+## Before P1 (mid and full)
 
 - Do not edit product code, the hook, or the spec during the run.
 - Do not start a Unity build. The user installs both development players
@@ -54,7 +86,7 @@ full. Do not start mid to confirm a failure short already showed.
 - `SuspendAudioOnBackground` stays false. The Android player is the one
   built with `STREAM_VIDEO_BACKGROUND_AUDIO`.
 
-## Logs
+## Logs (mid and full)
 
 Write under `Builds/AdbTest/logs/`. That directory is git-ignored.
 Do not commit the logs.
@@ -69,9 +101,9 @@ Do not commit the logs.
 
 ## Two-device media gate
 
-For every foreground in-call settle, start this check at the beginning
-of the window, using the remaining deadline. Do not run the separate
-full sequence in the Python tool. Append `--muted audio` and/or `--muted video`
+Short mode calls this check itself. For mid and full, start it at the
+beginning of every foreground in-call settle, using the remaining deadline.
+Do not run the separate full sequence in the Python tool. Append `--muted audio` and/or `--muted video`
 for intentional Android mutes, and `--stimulus <speech.wav>` if needed for DTX.
 
 ```sh
@@ -87,8 +119,8 @@ session without waiting for media; gate after the final recovery.
 
 ## Execution rules
 
-These are the rules that are easy to break. The step tables in section 9
-still apply in full.
+Short mode follows these inside the command. For mid and full, the step
+tables in section 9 still apply in full.
 
 - Run P1–P9, including P8b, before S1 / M1. The clock starts at P4.
 - Append command lines. Never truncate `adbtest-cmd` with `>` during a run.

@@ -41,10 +41,12 @@ namespace StreamVideo.DevTools
 
         private VideoChatApp _app;
         private IStreamCall _call;
+        private MediaProbe _probe;
+        private string _actionPath;
+        private bool _commandFailed;
         private string _commandFilePath;
         private long _commandFileOffset;
         private string _lastCallId = "";
-        private volatile string _callState = "Unknown";
         private float _nextHeartbeat;
         private float _nextCommandPoll;
         private float _nextFindApp;
@@ -58,11 +60,17 @@ namespace StreamVideo.DevTools
         private void Awake()
         {
             _commandFilePath = Path.Combine(Application.persistentDataPath, CommandFileName);
+            _actionPath = Path.Combine(Application.persistentDataPath, "adbtest-action");
+            try
+            {
+                File.Delete(_actionPath);
+            }
+            catch (IOException) { _actionPath = null; }
+            catch (UnauthorizedAccessException) { _actionPath = null; }
 
             // Commands left over from an earlier run must not replay on start.
             _commandFileOffset = ReadCommandFileLength();
             _lastCallId = ReadStoredCallId();
-            Application.logMessageReceivedThreaded += OnUnityLog;
         }
 
         private void Update()
@@ -77,20 +85,23 @@ namespace StreamVideo.DevTools
             {
                 _nextCommandPoll = Time.unscaledTime + CommandPollIntervalSeconds;
                 PollCommandFile();
+                PollAction();
             }
 
             Heartbeat();
+            _probe.Tick(_call);
         }
 
         private void OnApplicationPause(bool paused)
         {
             _paused = paused;
+            _probe?.Pause(paused);
             Debug.Log("ADBTEST event name=pause value=" + Bit(paused));
         }
 
         private void OnDestroy()
         {
-            Application.logMessageReceivedThreaded -= OnUnityLog;
+            _probe?.Dispose();
             UnbindCall();
 
             var client = _app != null ? _app.Client : null;
@@ -120,6 +131,7 @@ namespace StreamVideo.DevTools
             }
 
             _app = app;
+            _probe = new MediaProbe(app.Client);
             _app.Client.CallStarted += OnCallStarted;
             _app.Client.CallEnded += OnCallEnded;
             if (_app.Client.ActiveCall != null)
@@ -127,7 +139,7 @@ namespace StreamVideo.DevTools
                 OnCallStarted(_app.Client.ActiveCall);
             }
 
-            Debug.Log("ADBTEST event name=hook-ready commandFile=" + _commandFilePath);
+            Debug.Log("ADBTEST event name=hook-ready");
         }
 
         private void OnCallStarted(IStreamCall call)
@@ -157,6 +169,36 @@ namespace StreamVideo.DevTools
         }
 
         private void OnCallEnded(IStreamCall call) => UnbindCall();
+
+        // Unlike adb shell, devicectl can only copy whole files. Consume a single complete command
+        // and echo its sequence in the snapshot so neither platform can pass on pre-action data.
+        private void PollAction()
+        {
+            if (!File.Exists(_actionPath))
+                return;
+
+            string line;
+            try
+            {
+                if (new FileInfo(_actionPath).Length > MaxCommandLineLength)
+                    return;
+                line = File.ReadAllText(_actionPath);
+                if (!line.EndsWith("\n", StringComparison.Ordinal))
+                    return;
+                File.Delete(_actionPath);
+            }
+            catch (IOException) { return; }
+            catch (UnauthorizedAccessException) { return; }
+
+            if (!TryParseCommand(line, out var cmd, out var hasEnabled, out var enabled) ||
+                !int.TryParse(line.Split(' ')[0], out var action) || action <= 0 ||
+                !(cmd is "status" or "flip-camera" or "audio" or "video"))
+                return;
+
+            _commandFailed = false;
+            Apply(cmd, hasEnabled, enabled);
+            _probe.Acknowledge(action, _commandFailed);
+        }
 
         private void PollCommandFile()
         {
@@ -257,7 +299,7 @@ namespace StreamVideo.DevTools
                 if (!_loggedReadFailure)
                 {
                     _loggedReadFailure = true;
-                    CommandFailed("file", exception.Message);
+                    CommandFailed("file", exception.GetType().Name);
                 }
 
                 return null;
@@ -273,7 +315,7 @@ namespace StreamVideo.DevTools
             }
             catch (Exception exception)
             {
-                CommandFailed("file", exception.Message);
+                CommandFailed("file", exception.GetType().Name);
                 return 0;
             }
         }
@@ -303,7 +345,7 @@ namespace StreamVideo.DevTools
                     FlipCamera();
                     break;
                 default:
-                    CommandFailed(cmd, "unknown-cmd");
+                    CommandFailed("file", "unknown-cmd");
                     break;
             }
         }
@@ -337,7 +379,7 @@ namespace StreamVideo.DevTools
             }
             catch (Exception exception)
             {
-                CommandFailed(cmd, exception.Message);
+                CommandFailed(cmd, exception.GetType().Name);
             }
         }
 
@@ -362,7 +404,7 @@ namespace StreamVideo.DevTools
                 }
                 catch (Exception exception)
                 {
-                    CommandFailed("leave", exception.Message);
+                    CommandFailed("leave", exception.GetType().Name);
                 }
 
                 return;
@@ -382,7 +424,7 @@ namespace StreamVideo.DevTools
             }
             catch (Exception exception)
             {
-                CommandFailed("leave", exception.Message);
+                CommandFailed("leave", exception.GetType().Name);
             }
             finally
             {
@@ -447,7 +489,7 @@ namespace StreamVideo.DevTools
             }
             catch (Exception exception)
             {
-                CommandFailed("join", exception.Message);
+                CommandFailed("join", exception.GetType().Name);
             }
             finally
             {
@@ -466,11 +508,14 @@ namespace StreamVideo.DevTools
             Debug.Log("ADBTEST event name=command cmd=flip-camera enabled=na");
             try
             {
+                var before = _app.Client.VideoDeviceManager.SelectedDevice;
                 _app.SwitchCamera();
+                if (_app.Client.VideoDeviceManager.SelectedDevice == before)
+                    CommandFailed("flip-camera", "no-camera-change");
             }
             catch (Exception exception)
             {
-                CommandFailed("flip-camera", exception.Message);
+                CommandFailed("flip-camera", exception.GetType().Name);
             }
         }
 
@@ -495,7 +540,7 @@ namespace StreamVideo.DevTools
                 }
 
                 _loggedHeartbeatFailure = true;
-                CommandFailed("heartbeat", exception.Message);
+                CommandFailed("heartbeat", exception.GetType().Name);
             }
         }
 
@@ -509,9 +554,9 @@ namespace StreamVideo.DevTools
             var audioWanted = client != null && client.AudioDeviceManager.IsEnabled;
             var videoWanted = client != null && client.VideoDeviceManager.IsEnabled;
             Debug.Log(
-                "ADBTEST local call=" + callId
-                + " state=" + _callState
-                + " session=" + session
+                "ADBTEST local call=" + MediaProbe.Alias(callId)
+                + " state=" + _probe.State
+                + " session=" + MediaProbe.Alias(session)
                 + " audioWanted=" + Bit(audioWanted)
                 + " videoWanted=" + Bit(videoWanted)
                 + " audio=" + Bit(local != null && local.IsAudioEnabled)
@@ -538,8 +583,8 @@ namespace StreamVideo.DevTools
                 var audioTrack = participant.AudioTrack;
                 var videoTrack = participant.VideoTrack;
                 Debug.Log(
-                    "ADBTEST remote user=" + participant.UserId
-                    + " session=" + participant.SessionId
+                    "ADBTEST remote user=" + MediaProbe.Alias(participant.UserId)
+                    + " session=" + MediaProbe.Alias(participant.SessionId)
                     + " audio=" + Bit(participant.IsAudioEnabled)
                     + " video=" + Bit(participant.IsVideoEnabled)
                     + " audioTrack=" + Bit(audioTrack != null)
@@ -558,8 +603,8 @@ namespace StreamVideo.DevTools
             }
 
             Debug.Log(
-                "ADBTEST event name=participant-joined user=" + participant.UserId
-                + " session=" + participant.SessionId);
+                "ADBTEST event name=participant-joined user=" + MediaProbe.Alias(participant.UserId)
+                + " session=" + MediaProbe.Alias(participant.SessionId));
             Watch(participant);
         }
 
@@ -571,7 +616,8 @@ namespace StreamVideo.DevTools
                 return;
             }
 
-            Debug.Log("ADBTEST event name=participant-left user=" + userId + " session=" + sessionId);
+            Debug.Log("ADBTEST event name=participant-left user=" + MediaProbe.Alias(userId)
+                + " session=" + MediaProbe.Alias(sessionId));
         }
 
         private void OnTrackAdded(IStreamVideoCallParticipant participant, IStreamTrack track)
@@ -640,8 +686,8 @@ namespace StreamVideo.DevTools
             }
 
             var line = "ADBTEST event name=" + eventName
-                + " user=" + participant.UserId
-                + " session=" + participant.SessionId
+                + " user=" + MediaProbe.Alias(participant.UserId)
+                + " session=" + MediaProbe.Alias(participant.SessionId)
                 + " kind=" + kind;
             if (includeEnabled)
             {
@@ -649,15 +695,6 @@ namespace StreamVideo.DevTools
             }
 
             Debug.Log(line);
-        }
-
-        private void OnUnityLog(string message, string stackTrace, LogType type)
-        {
-            string state;
-            if (TryReadCallState(message, out state))
-            {
-                _callState = state;
-            }
         }
 
         private static bool TryParseCommand(string content, out string cmd, out bool hasEnabled, out bool enabled)
@@ -712,9 +749,9 @@ namespace StreamVideo.DevTools
             {
                 return PlayerPrefs.GetString(LastCallIdPrefKey, "");
             }
-            catch (Exception exception)
+            catch (Exception)
             {
-                Debug.LogException(exception);
+                Debug.LogWarning("ADBTEST event name=preferences-read-failed");
                 return "";
             }
         }
@@ -731,10 +768,10 @@ namespace StreamVideo.DevTools
                 PlayerPrefs.SetString(LastCallIdPrefKey, callId);
                 PlayerPrefs.Save();
             }
-            catch (Exception exception)
+            catch (Exception)
             {
                 // This process still has the id in memory. command-failed would stop the run.
-                Debug.LogException(exception);
+                Debug.LogWarning("ADBTEST event name=preferences-write-failed");
             }
         }
 
@@ -778,54 +815,9 @@ namespace StreamVideo.DevTools
             return null;
         }
 
-        // RtcSession.CallState is internal. The SDK already logs each change at info.
-        // The UI Toolkit sample creates its client with StreamLogLevel.All, so this line is present.
-        private static bool TryReadCallState(string message, out string state)
+        private void CommandFailed(string cmd, string error)
         {
-            state = null;
-            if (string.IsNullOrEmpty(message))
-            {
-                return false;
-            }
-
-            const string fromMarker = "Call state changed from: `";
-            var from = message.IndexOf(fromMarker, StringComparison.Ordinal);
-            if (from < 0)
-            {
-                return false;
-            }
-
-            const string toMarker = " to: `";
-            var to = message.IndexOf(toMarker, from + fromMarker.Length, StringComparison.Ordinal);
-            if (to < 0)
-            {
-                return false;
-            }
-
-            var start = to + toMarker.Length;
-            var end = message.IndexOf('`', start);
-            if (end <= start)
-            {
-                return false;
-            }
-
-            state = message.Substring(start, end - start);
-            return state.Length > 0 && state.IndexOf(' ') < 0;
-        }
-
-        private static void CommandFailed(string cmd, string error)
-        {
-            if (string.IsNullOrEmpty(error))
-            {
-                error = "error";
-            }
-
-            error = error.Replace("\r", " ").Replace("\n", " ");
-            if (error.Length > 180)
-            {
-                error = error.Substring(0, 180);
-            }
-
+            _commandFailed = true;
             Debug.Log("ADBTEST event name=command-failed cmd=" + cmd + " error=" + error);
         }
 

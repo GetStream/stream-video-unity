@@ -1,0 +1,175 @@
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from media import Window
+from run import Device, Stop, Stress, main
+
+
+def snapshots(n):
+    return [dict(sequence=n, session=local, remote=remote, epoch=1, state="Joined", paused=False,
+                 publisher="Connected", subscriber="Connected", wantAudio=True, wantVideo=True,
+                 audio=True, video=True, remoteAudio=True, remoteVideo=True, audioPaused=False,
+                 videoPaused=False, subscribeAudio=1, subscribeVideo=1, streams=[
+                     dict(key="low", kind="video", outbound=True, encoded=n, sent=n),
+                     dict(key="high", kind="video", outbound=True, encoded=100, sent=100),
+                     dict(key="receive", kind="video", outbound=False, decoded=n),
+                     dict(key="mic", kind="audio", outbound=True, packets=n),
+                     dict(key="speaker", kind="audio", outbound=False, bytes=n)])
+            for local, remote in (("a", "b"), ("b", "a"))]
+
+
+class ProgressTests(unittest.TestCase):
+    def setUp(self):
+        self.window = Window([[True, True], [True, True]])
+
+    def test_one_moving_layer_and_both_audio_counter_types(self):
+        self.assertFalse(self.window.observe(snapshots(1)))
+        self.assertFalse(self.window.observe(snapshots(2)))
+        self.assertFalse(self.window.observe(snapshots(2)))
+        self.assertTrue(self.window.observe(snapshots(3)))
+
+    def test_flags_do_not_mask_a_frozen_direction(self):
+        for side in (0, 1):
+            for index, name in ((0, "encoded"), (0, "sent"), (2, "decoded"), (3, "packets"), (4, "bytes")):
+                window = Window(self.window.wanted, stimulated=True)
+                for n in range(1, 7):
+                    pair = snapshots(n)
+                    pair[side]["streams"][index][name] = 5
+                    self.assertFalse(window.observe(pair))
+                self.assertEqual(window.verdict, "fail")
+
+    def test_cannot_combine_encoded_and_sent_from_different_layers(self):
+        for n in range(1, 5):
+            pair = snapshots(n)
+            pair[0]["streams"][0]["sent"] = 0
+            pair[0]["streams"][1]["sent"] = n
+            self.assertFalse(self.window.observe(pair))
+
+    def test_missing_stats_are_not_zero_or_success(self):
+        for n in range(1, 5):
+            pair = snapshots(n)
+            del pair[1]["streams"][2]["decoded"]
+            self.assertFalse(self.window.observe(pair))
+        self.assertEqual(self.window.verdict, "inconclusive")
+
+    def test_audio_counter_reset_invalidates_previous_progress(self):
+        for n, packets in enumerate((90, 91, 0, 1, 2), 1):
+            pair = snapshots(n)
+            pair[1]["streams"][3]["packets"] = packets
+            self.assertEqual(self.window.observe(pair), n == 5)
+
+    def test_pause_and_disconnected_peers_cannot_pass(self):
+        for field, value in (("paused", True), ("videoPaused", True), ("subscriber", "Failed"),
+                             ("publisher", "Connecting"), ("remote", "wrong"), ("subscribeVideo", -1)):
+            for n in range(1, 5):
+                pair = snapshots(n)
+                pair[1][field] = value
+                self.assertFalse(self.window.observe(pair))
+
+    def test_mute_and_disabled_subscription_exempt_only_that_path(self):
+        self.window.wanted[0][0] = False
+        for n in range(1, 4):
+            pair = snapshots(n)
+            pair[0].update(wantAudio=False, audio=False, subscribeVideo=0)
+            pair[1].update(remoteAudio=False)
+            del pair[0]["streams"][2:4]
+            pair[1]["streams"].pop()
+            self.assertEqual(self.window.observe(pair), n == 3)
+
+    def test_unsubscribed_receiver_does_not_exempt_active_publisher(self):
+        for n in range(1, 5):
+            pair = snapshots(n)
+            pair[0]["subscribeVideo"] = 0
+            pair[1]["streams"][0]["encoded"] = 0
+            self.assertFalse(self.window.observe(pair))
+        self.assertEqual(self.window.verdict, "fail")
+
+    def test_dtx_allows_gaps_but_requires_two_increases(self):
+        for n, packets in enumerate((0, 0, 0, 1, 1, 2), 1):
+            pair = snapshots(n)
+            pair[0]["streams"][3]["packets"] = packets
+            self.assertEqual(self.window.observe(pair), n == 6)
+            if n == 3:
+                self.assertEqual(self.window.verdict, "inconclusive")
+
+    def test_no_delta_across_peer_session_or_stream_changes(self):
+        for change in ("epoch", "session", "stream"):
+            window = Window(self.window.wanted)
+            for n in range(1, 6):
+                pair = snapshots(n)
+                if n >= 3:
+                    if change == "epoch":
+                        pair[1]["epoch"] += 1
+                    elif change == "session":
+                        pair[0]["remote"] = pair[1]["session"] = "new"
+                    else:
+                        pair[0]["streams"][0]["key"] = "new"
+                self.assertEqual(window.observe(pair), n == 5)
+
+
+class SequenceTests(unittest.TestCase):
+    def test_check_only_uses_expected_mute_without_driving_devices(self):
+        args = ["run.py", "--android", "phone", "--package", "example", "--ios", "observer",
+                "--bundle", "example", "--check-only", "--muted", "audio", "--settle-seconds", "9"]
+        with patch("sys.argv", args), patch.object(Stress, "execute") as execute, \
+                patch.object(Stress, "settle", autospec=True) as settle:
+            self.assertEqual(main(), 0)
+        execute.assert_not_called()
+        stress, step, seconds = settle.call_args.args
+        self.assertEqual((step, seconds), ("media", 9))
+        self.assertEqual(stress.wanted, [[False, True], [True, True]])
+
+    def test_settle_discards_both_pre_action_snapshots(self):
+        stress = Stress(SimpleNamespace(stimulus=None), ".")
+        for i, device in enumerate(stress.devices):
+            device.read = Mock(side_effect=[snapshots(n)[i] for n in range(4)])
+        with patch("run.time.sleep"), patch("builtins.print"):
+            stress.settle("test")
+        self.assertEqual([s["sequence"] for s in stress.pair], [3, 3])
+
+    def test_plan_reverses_roles_and_repeats_overlap(self):
+        stress = Stress(SimpleNamespace(repeats=10, soak_minutes=15), ".")
+        stress.devices = [Mock(), Mock()]
+        stress.step = Mock()
+        stress.settle = Mock()
+        with patch("run.time.monotonic", side_effect=[0, 1, 901]), patch("builtins.print"):
+            stress.execute()
+        for i in (0, 1):
+            actions = [action for (index, action), _ in stress.step.call_args_list if index == i]
+            self.assertEqual(actions, ["flip-camera", "flip-camera", "audio 0", "audio 1", "video 0",
+                                       "video 1", "outage-3", "outage-45", "background"] + ["overlap"] * 10)
+        stress.settle.assert_called_with("soak")
+
+    def test_overlap_requires_new_joined_session_before_immediate_second_cut(self):
+        device = Device(True, None, ".")
+        device.cut = Mock()
+        before = dict(state="Joined", session="one")
+        joined = dict(state="Joined", session="two")
+        device.read = Mock(side_effect=[before, dict(state="Joining", session="two"), joined])
+        with patch("run.time.sleep"):
+            device.overlap(before)
+        self.assertEqual(device.read.call_count, 3)
+        device.cut.assert_any_call(before, 45)
+        device.cut.assert_called_with(joined, 3, immediate=True)
+
+    def test_late_second_outage_is_inconclusive(self):
+        device = Device(True, None, ".")
+        device.network = Mock()
+        device.wait = Mock(return_value={"joinedBeforeOutageMs": 5001})
+        with self.assertRaises(Stop) as raised:
+            device.cut({}, 3, immediate=True)
+        self.assertEqual(raised.exception.verdict, "inconclusive")
+        device.network.assert_called_with(False)
+
+    def test_unconfirmed_outage_restores_network_without_passing(self):
+        device = Device(True, None, ".")
+        device.network = Mock()
+        device.wait = Mock(side_effect=Stop("no outage"))
+        with self.assertRaises(Stop):
+            device.cut({}, 3)
+        device.network.assert_called_with(False)
+
+
+if __name__ == "__main__":
+    unittest.main()

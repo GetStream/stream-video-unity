@@ -13,6 +13,12 @@ using StreamVideo.Libs.Auth;
 using StreamVideo.Libs.Utils;
 using UnityEngine;
 using UnityEngine.UIElements;
+#if UNITY_EDITOR
+using UnityEditor;
+using UnityEditor.Build;
+using UnityEditor.Build.Reporting;
+using UnityEngine.SceneManagement;
+#endif
 
 namespace StreamVideo.ExampleProject.UIToolkit
 {
@@ -31,6 +37,18 @@ namespace StreamVideo.ExampleProject.UIToolkit
         /// True after startup <see cref="ConnectAsync"/> has thrown. Cleared when that connect succeeds.
         /// </summary>
         internal bool ConnectFailed { get; private set; }
+
+        internal string BuildNumber
+        {
+            get
+            {
+#if UNITY_EDITOR
+                return BuildStamp.ForEditor();
+#else
+                return _buildNumber;
+#endif
+            }
+        }
 
         public VideoResolution SenderVideoResolution => new VideoResolution(_senderVideoWidth, _senderVideoHeight);
 
@@ -327,6 +345,13 @@ namespace StreamVideo.ExampleProject.UIToolkit
         [SerializeField]
         private int _senderVideoFps = 30;
 
+        [SerializeField, HideInInspector]
+        private string _buildNumber = "";
+
+#if UNITY_EDITOR
+        internal void SetBuildNumber(string buildNumber) => _buildNumber = buildNumber ?? "";
+#endif
+
         private ScreenAdapter _screenAdapter;
         private StartCallScreen _startCallScreen;
         private LobbyScreen _lobbyScreen;
@@ -463,4 +488,36 @@ namespace StreamVideo.ExampleProject.UIToolkit
             return new string(Enumerable.Repeat(symbols, length).Select(s => s[random.Next(s.Length)]).ToArray());
         }
     }
+
+#if UNITY_EDITOR
+    // Unity has no runtime API for a build id that matches across platforms, so stamp one onto the
+    // temporary build scene during build processing without touching the scene asset on disk.
+    internal sealed class BuildNumberSceneProcessor : IProcessSceneWithReport
+    {
+        public int callbackOrder => 0;
+
+        public void OnProcessScene(Scene scene, BuildReport report)
+        {
+            if (report == null)
+            {
+                return;
+            }
+
+            string buildNumber = null;
+            foreach (var root in scene.GetRootGameObjects())
+            {
+                foreach (var app in root.GetComponentsInChildren<VideoChatApp>(true))
+                {
+                    if (buildNumber == null)
+                    {
+                        buildNumber = BuildStamp.ForPlayerBuild();
+                    }
+
+                    app.SetBuildNumber(buildNumber);
+                    EditorUtility.SetDirty(app);
+                }
+            }
+        }
+    }
+#endif
 }

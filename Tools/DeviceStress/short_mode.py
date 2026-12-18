@@ -207,9 +207,11 @@ class LogBuffer:
             }
             self.items.append(item)
             if source == "android":
-                self.android_file.write(stored + "\n")
+                if not self.android_file.closed:
+                    self.android_file.write(stored + "\n")
             elif "ADBTEST" in raw:
-                self.ios_file.write(stored + "\n")
+                if not self.ios_file.closed:
+                    self.ios_file.write(stored + "\n")
         return item
 
     def since(self, t0, source=None, kind=None):
@@ -349,6 +351,8 @@ class ShortRun:
         self.ios_poll_at = 0
         self.copy_failures = 0
         self.copy_lock = threading.Lock()
+        self.syslog_lock = threading.Lock()
+        self.reader_threads = []
         self.file_head = ""
 
     def log(self, msg):
@@ -464,10 +468,14 @@ class ShortRun:
                     return True
                 self.log("ios session log truncated; reading from the start")
                 self.ios_seen = 0
+                self.file_head = ""
+            end = data.rfind("\n") + 1
+            if end <= self.ios_seen:
+                return True
             if not self.file_head:
                 self.file_head = data[:80]
-            chunk = data[self.ios_seen:]
-            self.ios_seen = len(data)
+            chunk = data[self.ios_seen:end]
+            self.ios_seen = end
             host_t = self.now()
             for line in chunk.splitlines():
                 self.logs.add("ios", line, host_t)
@@ -1103,11 +1111,19 @@ class ShortRun:
             [self.adb_bin, "-s", self.android, "logcat", "-v", "time", "-T", "1", "Unity:V", "*:S"],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
         )
-        threading.Thread(target=self._read_android, daemon=True).start()
+        thread = threading.Thread(target=self._read_android, args=(self.logs.proc.stdout,), daemon=True)
+        self.reader_threads.append(thread)
+        thread.start()
 
-    def _read_android(self):
-        for line in self.logs.proc.stdout:
-            self.logs.add("android", line.rstrip("\n"), self.now())
+    def _read_android(self, stream):
+        try:
+            for line in stream:
+                self.logs.add("android", line.rstrip("\n"), self.now())
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
 
     def start_syslog(self):
         udid = getattr(self.args, "ios_udid", None)
@@ -1121,13 +1137,24 @@ class ShortRun:
             [binary, "-u", udid, "--no-colors", "-p", "StreamChatVideoSDK"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1,
         )
-        threading.Thread(target=self._read_syslog, daemon=True).start()
+        thread = threading.Thread(target=self._read_syslog, args=(self.logs.syslog.stdout,), daemon=True)
+        self.reader_threads.append(thread)
+        thread.start()
 
-    def _read_syslog(self):
-        for line in self.logs.syslog.stdout:
-            if "ADBTEST" not in line:
-                continue
-            self.syslog_f.write(line if line.endswith("\n") else line + "\n")
+    def _read_syslog(self, stream):
+        try:
+            for line in stream:
+                if "ADBTEST" not in line:
+                    continue
+                with self.syslog_lock:
+                    if self.syslog_f.closed:
+                        break
+                    self.syslog_f.write(line if line.endswith("\n") else line + "\n")
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
 
     def stop_captures(self):
         for proc in (self.logs.proc, self.logs.syslog):
@@ -1137,6 +1164,13 @@ class ShortRun:
                     proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        pass
+        for thread in self.reader_threads:
+            thread.join(timeout=2)
+        self.reader_threads.clear()
 
     def execute_steps(self):
         self.log("output=%s" % self.directory)
@@ -1266,7 +1300,18 @@ class ShortRun:
                 self.counts.get("process-died", 0),
             )
         )
-        for handle in (self.host_f, self.android_f, self.ios_f, self.syslog_f, self.media_f):
+        with self.logs.lock:
+            for handle in (self.android_f, self.ios_f):
+                try:
+                    handle.close()
+                except OSError:
+                    pass
+        with self.syslog_lock:
+            try:
+                self.syslog_f.close()
+            except OSError:
+                pass
+        for handle in (self.host_f, self.media_f):
             try:
                 handle.close()
             except OSError:

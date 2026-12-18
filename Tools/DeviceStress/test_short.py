@@ -2,6 +2,8 @@ import datetime
 import io
 import re
 import tempfile
+import threading
+import time
 import unittest
 from subprocess import CompletedProcess
 from types import SimpleNamespace
@@ -261,6 +263,124 @@ class SequenceTests(unittest.TestCase):
         self.assertEqual(check.call_args.args[1], ["audio", "video"])
         self.assertEqual(check.call_args.args[2], 12)
         runner.cleanup()
+
+    def test_poll_ios_waits_for_newline_before_consuming_partial_line(self):
+        clock = Clock()
+        phone = Phone(clock)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        snapshots = [
+            "[12/18/2026 4:00:01 PM] ADBTEST event name=hook",
+            "[12/18/2026 4:00:01 PM] ADBTEST event name=hook-ready\n"
+            "[12/18/2026 4:00:04 PM] ADBTEST remote user=android-user session=sessA audio=1",
+            "[12/18/2026 4:00:01 PM] ADBTEST event name=hook-ready\n"
+            "[12/18/2026 4:00:04 PM] ADBTEST remote user=android-user session=sessA audio=1 "
+            "video=1 audioTrack=1 videoTrack=1 audioEnabled=1 videoEnabled=1 videoPausedByServer=0\n",
+        ]
+        index = [0]
+
+        def copy_ios(dest):
+            dest.write_text(snapshots[index[0]], encoding="utf-8")
+            index[0] += 1
+            return CompletedProcess(["copy"], 0, "", "")
+
+        runner = ShortRun(
+            namespace(), directory.name, "6000.0.0f1",
+            now=clock.now, sleep=clock.sleep, adb=phone.adb, copy_ios=copy_ios,
+            follow_logcat=False, poll_interval=0, echo=False,
+        )
+        self.addCleanup(runner.cleanup)
+        self.assertTrue(runner.poll_ios())
+        self.assertEqual(runner.ios_seen, 0)
+        self.assertEqual(runner.logs.snapshot(), [])
+
+        self.assertTrue(runner.poll_ios())
+        items = runner.logs.snapshot()
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["fields"].get("name"), "hook-ready")
+        self.assertIsNone(runner.logs.latest("ios", "remote"))
+
+        self.assertTrue(runner.poll_ios())
+        items = runner.logs.snapshot()
+        self.assertEqual(len(items), 2)
+        remote = runner.logs.latest("ios", "remote")
+        self.assertTrue(flags_ok(remote, 1, 1))
+
+    def test_stop_captures_joins_readers_before_closing_log_files(self):
+        clock = Clock()
+        phone = Phone(clock)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        args = namespace()
+        args.ios_udid = "ios-udid"
+
+        class BufferedStream:
+            def __init__(self, final_line):
+                self.final_line = final_line
+                self.stopped = threading.Event()
+                self.closed = False
+
+            def __iter__(self):
+                self.stopped.wait(timeout=2)
+                # Simulate a line still buffered in the pipe when terminate() returns.
+                time.sleep(0.05)
+                yield self.final_line
+
+            def close(self):
+                self.closed = True
+
+        class FakeProc:
+            def __init__(self, final_line):
+                self.stdout = BufferedStream(final_line)
+                self._rc = None
+
+            def poll(self):
+                return self._rc
+
+            def terminate(self):
+                self._rc = -15
+                self.stdout.stopped.set()
+
+            def wait(self, timeout=None):
+                del timeout
+                return self._rc
+
+            def kill(self):
+                self._rc = -9
+                self.stdout.stopped.set()
+
+        android_proc = FakeProc("12-18 16:00:05.000 I/Unity: ADBTEST local call=c state=Joined session=s1\n")
+        syslog_proc = FakeProc("StreamChatVideoSDK: ADBTEST event name=syslog-tail\n")
+        procs = [android_proc, syslog_proc]
+        runner = ShortRun(
+            args, directory.name, "6000.0.0f1",
+            now=clock.now, sleep=clock.sleep, adb=phone.adb, follow_logcat=True,
+            poll_interval=0, echo=False,
+        )
+        runner.adb_bin = "adb"
+        exceptions = []
+        previous_hook = threading.excepthook
+        threading.excepthook = exceptions.append
+        try:
+            with patch("short_mode.subprocess.Popen", side_effect=procs), \
+                    patch("short_mode.shutil.which", return_value="/usr/bin/idevicesyslog"):
+                runner.start_android()
+                runner.start_syslog()
+            threads = list(runner.reader_threads)
+            self.assertEqual(len(threads), 2)
+            runner.cleanup()
+        finally:
+            threading.excepthook = previous_hook
+
+        self.assertEqual(exceptions, [])
+        for thread in threads:
+            self.assertFalse(thread.is_alive())
+        self.assertTrue(android_proc.stdout.closed)
+        self.assertTrue(syslog_proc.stdout.closed)
+        self.assertIn("ADBTEST local call=c state=Joined session=s1",
+                      runner.android_path.read_text(encoding="utf-8"))
+        self.assertIn("ADBTEST event name=syslog-tail",
+                      runner.syslog_path.read_text(encoding="utf-8"))
 
 
 class RuleTests(unittest.TestCase):

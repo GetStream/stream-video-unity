@@ -145,20 +145,16 @@ namespace StreamVideo.ExampleProject.UIToolkit
                 return;
             }
 
+            // Navigate away before the network leave finishes. A hung leave must not keep the user in the call.
+            var call = Client.ActiveCall;
+            ShowStartCall();
             try
             {
-                await Client.ActiveCall.LeaveAsync();
+                await call.LeaveAsync();
             }
             catch (Exception e)
             {
                 Debug.LogException(e);
-            }
-            finally
-            {
-                if (_callScreen.IsVisible)
-                {
-                    ShowStartCall();
-                }
             }
         }
 

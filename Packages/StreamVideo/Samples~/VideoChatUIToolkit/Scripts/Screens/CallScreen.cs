@@ -39,7 +39,16 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _effectNoneButton = root.Q<Button>("effect-none");
             _effectBlurButton = root.Q<Button>("effect-blur");
 
-            root.Q<Button>("leave-button").clicked += App.LeaveCall;
+            var stage = root.Q("stage");
+            if (stage != null)
+            {
+                // Video tiles are children and stay clickable. The stage itself must not take taps meant for the bars.
+                stage.pickingMode = PickingMode.Ignore;
+            }
+
+            _leaveButton = root.Q<Button>("leave-button");
+            PlaceLeaveButtonAboveCall(root, _leaveButton);
+            _leaveButton.clicked += App.LeaveCall;
             root.Q<Button>("meeting-live-toggle").clicked += ToggleMeetingLiveDetails;
             root.Q<Button>("copy-call-id-button").clicked += () => GUIUtility.systemCopyBuffer = _callIdLabel.text;
             _flipCameraButton.clicked += App.SwitchCamera;
@@ -65,6 +74,8 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
             _callDuration.Restart();
             SetVisible();
+            _leaveButton.style.display = DisplayStyle.Flex;
+            _leaveButton.BringToFront();
         }
 
         public void Bind(IStreamCall call)
@@ -88,6 +99,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         protected override void OnHide()
         {
+            _leaveButton.style.display = DisplayStyle.None;
             Unbind();
             _callDuration.Stop();
         }
@@ -146,6 +158,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private readonly VisualElement _effectsMenu;
         private readonly Button _effectNoneButton;
         private readonly Button _effectBlurButton;
+        private readonly Button _leaveButton;
 
         // Keyed by session ID because a single user can join from multiple devices
         private readonly Dictionary<string, CallParticipantTile> _tiles = new Dictionary<string, CallParticipantTile>();
@@ -156,6 +169,44 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private bool _isMeetingLiveExpanded;
         private bool _effectsOpen;
         private Vector2 _lastStageSize;
+
+        /// <summary>
+        /// Hosts the end-call control above the stage. The stage is later in the tree, so a layer that
+        /// does not paint over the button can still take the touch. The right inset also clears the
+        /// screen-edge strip that does not deliver taps on this device.
+        /// </summary>
+        private static void PlaceLeaveButtonAboveCall(VisualElement callRoot, Button leaveButton)
+        {
+            var host = callRoot;
+            while (host.parent != null && host.name != "safe-area")
+            {
+                host = host.parent;
+            }
+
+            if (host.name != "safe-area")
+            {
+                host = callRoot.parent ?? callRoot;
+            }
+
+            host.Add(leaveButton);
+            leaveButton.pickingMode = PickingMode.Position;
+            foreach (var child in leaveButton.Children())
+            {
+                child.pickingMode = PickingMode.Ignore;
+            }
+
+            leaveButton.style.position = Position.Absolute;
+            leaveButton.style.top = 16;
+            leaveButton.style.right = 28;
+            leaveButton.style.left = StyleKeyword.Auto;
+            leaveButton.style.bottom = StyleKeyword.Auto;
+            leaveButton.style.marginTop = 0;
+            leaveButton.style.marginRight = 0;
+            leaveButton.style.marginBottom = 0;
+            leaveButton.style.marginLeft = 0;
+            leaveButton.style.display = DisplayStyle.None;
+            leaveButton.BringToFront();
+        }
 
         private void Unbind()
         {

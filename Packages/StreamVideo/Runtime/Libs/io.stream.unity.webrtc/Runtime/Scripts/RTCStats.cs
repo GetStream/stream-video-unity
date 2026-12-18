@@ -1814,6 +1814,31 @@ namespace Unity.WebRTC
             }
         }
 
+        internal static void Discard(IntPtr ptr)
+        {
+            if (ptr == IntPtr.Zero)
+            {
+                return;
+            }
+
+            lock (s_live)
+            {
+                if (s_live.TryGetValue(ptr, out var shared))
+                {
+                    // Another RTCStatsReport is still reading this report. Deleting a native entry now would clear
+                    // the cached stats attributes for that reader, so release this entry with the last reader.
+                    shared.m_nativeEntries++;
+                    return;
+                }
+
+                var context = WebRTC.Context;
+                if (context != null && !context.IsNull)
+                {
+                    context.DeleteStatsReport(ptr);
+                }
+            }
+        }
+
         private SharedStatsReport(IntPtr ptr)
         {
             self = ptr;

@@ -1,4 +1,8 @@
-﻿using System;
+﻿#if UNITY_IOS && !UNITY_EDITOR && !STREAM_VIDEO_DISABLE_IOS_CAMERA_PAUSE_DEFERRAL
+#define STREAM_IOS_CAMERA_PAUSE_DEFERRAL
+#endif
+
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
@@ -127,6 +131,9 @@ namespace StreamVideo.Core.DeviceManagers
             RtcSession.PublisherVideoTrackIsEnabledChanged += OnPublisherVideoTrackIsEnabledChanged;
             RtcSession.PublisherVideoTrackChanged += OnPublisherVideoTrackChanged;
             RtcSession.PublisherVideoSuspendedChanged += OnPublisherVideoSuspendedChanged;
+#if STREAM_IOS_CAMERA_PAUSE_DEFERRAL
+            RtcSession.CallStateChanged += OnCallStateChanged;
+#endif
         }
 
         /// <summary>
@@ -217,6 +224,10 @@ namespace StreamVideo.Core.DeviceManagers
             RtcSession.PublisherVideoTrackIsEnabledChanged -= OnPublisherVideoTrackIsEnabledChanged;
             RtcSession.PublisherVideoTrackChanged -= OnPublisherVideoTrackChanged;
             RtcSession.PublisherVideoSuspendedChanged -= OnPublisherVideoSuspendedChanged;
+#if STREAM_IOS_CAMERA_PAUSE_DEFERRAL
+            RtcSession.CallStateChanged -= OnCallStateChanged;
+            SetCameraPublishing(false);
+#endif
 
             _resumeCameraRecoveryPending = false;
             if (_activeCamera != null)
@@ -267,8 +278,40 @@ namespace StreamVideo.Core.DeviceManagers
             return true;
         }
         
+#if STREAM_IOS_CAMERA_PAUSE_DEFERRAL
+        [System.Runtime.InteropServices.DllImport("__Internal")]
+        private static extern void StreamVideoChangeCameraPublisherCount(int delta);
+
+        private bool _cameraPublishing;
+
+        private void OnCallStateChanged(CallingState previous, CallingState current) => UpdateCameraPublishing();
+
+        private void UpdateCameraPublishing()
+        {
+            // A local preview can have an enabled camera without a published track.
+            var state = RtcSession.CallState;
+            SetCameraPublishing(_activeCamera != null && RtcSession.IsPublisherVideoPublished
+                && (state == CallingState.Joined || state == CallingState.Migrating || state == CallingState.Reconnecting)
+                && RtcSession.Publisher?.PublisherVideoTrack != null);
+        }
+
+        private void SetCameraPublishing(bool publishing)
+        {
+            if (_cameraPublishing == publishing)
+            {
+                return;
+            }
+
+            _cameraPublishing = publishing;
+            StreamVideoChangeCameraPublisherCount(publishing ? 1 : -1);
+        }
+#endif
+
         private void UpdateVideoHandling()
         {
+#if STREAM_IOS_CAMERA_PAUSE_DEFERRAL
+            UpdateCameraPublishing();
+#endif
             if (_activeCamera == null)
             {
                 return;

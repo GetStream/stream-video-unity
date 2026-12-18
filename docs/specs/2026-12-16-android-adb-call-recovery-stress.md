@@ -401,6 +401,8 @@ Align a step by the host UTC of the command, not by assuming the two phone clock
 
 Usually 5–10 minutes. Stop at 12. This is the default. It walks each mechanism once. The 45-second radio-off in S6 is most of the time. Do not shorten it. If S6 records `strategy=fast`, a later long run adds one 90-second cut. Do not add that cut here.
 
+Run it with `python3 -B Tools/DeviceStress/run.py --mode short`. That command performs this mode, including the media check for each foreground settle. Do not reimplement the steps in a new script.
+
 | Step | Action | iOS pass |
 | --- | --- | --- |
 | S0 | P1–P9 | As written in preflight. |

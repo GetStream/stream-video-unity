@@ -2,6 +2,8 @@
 """Verify media on two development players already joined to the same call."""
 
 import argparse
+import contextlib
+import io
 import json
 import math
 import re
@@ -197,6 +199,26 @@ class Stress:
             self.settle("soak")
 
 
+def run_media_check(args, muted, seconds):
+    """Read both probes until the media window passes. Returns (exit code, verdict text)."""
+    probe = argparse.Namespace(**vars(args))
+    probe.check_only = True
+    probe.muted = list(muted)
+    probe.settle_seconds = float(seconds)
+    buffer = io.StringIO()
+    try:
+        with tempfile.TemporaryDirectory() as directory, \
+                contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            stress = Stress(probe, directory)
+            stress.wanted[0] = [kind not in probe.muted for kind in ("audio", "video")]
+            stress.settle("media", probe.settle_seconds)
+        return 0, buffer.getvalue()
+    except Stop as stop:
+        return (1 if stop.verdict == "fail" else 2), buffer.getvalue() + f"\n{stop.verdict}: {stop}\n"
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return 2, buffer.getvalue() + "\ninconclusive: device transport, stimulus or sample format error\n"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--android", required=True, help="USB adb serial")
@@ -211,15 +233,37 @@ def main():
     parser.add_argument("--settle-seconds", type=float, default=60, help="remaining check-only deadline")
     parser.add_argument("--repeats", type=int, default=10)
     parser.add_argument("--soak-minutes", type=float, default=15)
+    parser.add_argument("--mode", choices=("short",),
+                        help="run spec short mode (P1–P9 and S1–S8) instead of the media sequence")
+    parser.add_argument("--unity", help="editor version recorded in the short-mode host log")
+    parser.add_argument("--ios-udid", help="optional idevicesyslog udid; ADBTEST is read from the Unity session log")
+    parser.add_argument("--log-dir", help="directory for short-mode logs; default Builds/AdbTest/logs")
+    parser.add_argument("--ios-log", default="unity_session_logs_43534.txt",
+                        help="Unity session log inside the iOS app Documents directory")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9_.]+", args.package):
         parser.error("invalid Android package")
+    if args.mode == "short":
+        if args.check_only or args.muted or args.ios_network or args.settle_seconds != 60 \
+                or args.repeats != 10 or args.soak_minutes != 15:
+            parser.error("--mode short only accepts the device ids, --stimulus, --unity, --ios-udid, --log-dir and --ios-log")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", args.ios_log):
+            parser.error("invalid iOS log name")
+        if args.unity and not re.fullmatch(r"[A-Za-z0-9._+-]+", args.unity):
+            parser.error("invalid Unity version")
     if args.repeats < 1 or not math.isfinite(args.soak_minutes) or args.soak_minutes <= 0:
         parser.error("positive repeats and soak duration required")
     if not math.isfinite(args.settle_seconds) or args.settle_seconds <= 0:
         parser.error("positive settle window required")
-    if not args.check_only and (args.muted or args.settle_seconds != 60):
+    if args.mode != "short" and not args.check_only and (args.muted or args.settle_seconds != 60):
         parser.error("--muted and --settle-seconds require --check-only")
+    if args.mode == "short":
+        from short_mode import execute
+        try:
+            return execute(args)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            print("inconclusive: device transport, stimulus or sample format error", file=sys.stderr)
+            return 2
     try:
         with tempfile.TemporaryDirectory() as directory:
             stress = Stress(args, directory)

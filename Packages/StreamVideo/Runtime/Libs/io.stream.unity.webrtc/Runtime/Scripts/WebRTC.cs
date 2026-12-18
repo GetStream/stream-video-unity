@@ -1413,15 +1413,22 @@ namespace Unity.WebRTC
         {
             Sync(ptr, () =>
             {
-                RTCStatsReport report = WebRTC.FindOrCreate(ptrReport, ptr_ => new RTCStatsReport(ptr_));
+                RTCStatsReport report = SharedStatsReport.Acquire(ptrReport);
                 if (Table[ptr] is RTCPeerConnection connection)
                 {
                     RTCStatsCollectorCallback callback = connection.FindCollectStatsCallback(ptrCallback);
                     if (callback == null)
+                    {
+                        report.Dispose();
                         return;
+                    }
                     connection.RemoveCollectStatsCallback(callback);
                     callback.Invoke(report);
                     callback.Dispose();
+                }
+                else
+                {
+                    report.Dispose();
                 }
             });
         }

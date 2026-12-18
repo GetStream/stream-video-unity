@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text.RegularExpressions;
+using StreamVideo.EditorTools.DefineSymbols;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
@@ -23,6 +24,13 @@ namespace StreamVideo.EditorTools.Ios
                 return;
             }
 
+            var defines = new UnityDefineSymbolsFactory().CreateDefault()
+                .GetScriptingDefineSymbols(report.summary.platform);
+            if (!ShouldApply(defines))
+            {
+                return;
+            }
+
             var path = Path.Combine(report.summary.outputPath, "Classes", "UnityAppController.mm");
             var source = File.Exists(path) ? File.ReadAllText(path) : string.Empty;
             if (!TryPatch(source, out var patched))
@@ -37,6 +45,9 @@ namespace StreamVideo.EditorTools.Ios
                 File.WriteAllText(path, patched);
             }
         }
+
+        internal static bool ShouldApply(string[] scriptingDefines)
+            => Array.IndexOf(scriptingDefines, "STREAM_VIDEO_DISABLE_IOS_CAMERA_PAUSE_DEFERRAL") < 0;
 
         internal static bool TryPatch(string source, out string patched)
         {
@@ -61,14 +72,16 @@ namespace StreamVideo.EditorTools.Ios
             }
 
             var body = source.Substring(resign, end - resign);
-            // Only split a known, single readiness block. A nested focus handler or a custom
-            // statement between focus and pause could otherwise end up in the wrong method.
+            // Only allow Unity's log before the readiness block. Neither locals declared there
+            // nor the application parameter would be in scope in the extracted pause method.
             const string trivia = @"\s*(?://[^\n]*\n\s*)*";
+            const string resignLog = @"::printf(""-> applicationWillResignActive()\n"");";
             var match = Regex.Match(body,
+                @"\A" + trivia + "(?:" + Regex.Escape(resignLog) + trivia + ")?" +
                 @"if \((?<ready>_unityAppReady|self\.engineLoadState >= kUnityEngineLoadStateAppReady)\)\s*\{" +
                 trivia + @"(?:if \(UnityIsFocused\(\)\)\s*)?(?<focus>UnitySetPlayerFocus\((?:0|false)\);)" +
                 trivia + @"UnityDisplayLinkCallback\(0\);\s*(?<external>_wasPausedExternal|_unityExplicitlyPaused) = UnityIsPaused\(\);");
-            if (!match.Success || body.Substring(0, match.Index).Contains("{") ||
+            if (!match.Success || Regex.IsMatch(body.Substring(match.Length), @"\bapplication\b") ||
                 !body.Contains("if (!UnityGetUseCustomAppBackgroundBehavior())") ||
                 !body.TrimEnd().EndsWith("_didResignActive = true;", StringComparison.Ordinal) ||
                 (!body.Contains("UnityPause(1);") && !body.Contains("UnitySetPlayerPause(kUnityPauseModePause, pauseFlags);")))

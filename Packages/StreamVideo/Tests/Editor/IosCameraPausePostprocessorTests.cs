@@ -10,6 +10,16 @@ namespace StreamVideo.Tests.Editor
     /// </summary>
     internal sealed class IosCameraPausePostprocessorTests
     {
+        [Test]
+        public void When_ios_camera_pause_deferral_is_disabled_expect_no_controller_patch()
+        {
+            const string optOut = "STREAM_VIDEO_DISABLE_IOS_CAMERA_PAUSE_DEFERRAL";
+            Assert.That(IosCameraPausePostprocessor.ShouldApply(new[] { "OTHER", optOut }), Is.False,
+                "The iOS opt-out must skip controller processing entirely.");
+            Assert.That(IosCameraPausePostprocessor.ShouldApply(new[] { optOut + "_OTHER" }), Is.True,
+                "Only the exact opt-out symbol should disable the default patch.");
+        }
+
         [TestCase(false, false)]
         [TestCase(true, false)]
         [TestCase(true, true)]
@@ -46,18 +56,30 @@ namespace StreamVideo.Tests.Editor
             Assert.That(repeated, Is.EqualTo(result), "An append build must not duplicate the patch.");
         }
 
+        [Test]
+        public void When_pause_flags_are_declared_before_readiness_expect_no_patch()
+        {
+            const string ready = "if (self.engineLoadState >= kUnityEngineLoadStateAppReady)";
+            var source = Controller(true, true).Replace(ready, "uint32_t pauseFlags = 0;\n    " + ready);
+
+            Assert.That(IosCameraPausePostprocessor.TryPatch(source, out var result), Is.False,
+                "The extracted pause method cannot access a local declared before the readiness block.");
+            Assert.That(result, Is.EqualTo(source), "Preserve the original scope of pauseFlags.");
+        }
+
         [TestCase("applicationDidBecomeActive")]
         [TestCase("applicationDidEnterBackground")]
         [TestCase("UnitySetPlayerFocus(0);", "if (anotherCondition) { UnitySetPlayerFocus(0); }")]
         [TestCase("UnityDisplayLinkCallback(0);", "CustomPause(); UnityDisplayLinkCallback(0);")]
         [TestCase("UnityDisplayLinkCallback")]
         [TestCase("UnityPause(1);")]
+        [TestCase("UnityPause(1);", "Notify(application); UnityPause(1);")]
         [TestCase("_didResignActive = true;")]
         public void When_controller_is_unrecognized_expect_no_partial_patch(string missing, string replacement = "unknown")
         {
             var source = Controller(false, false).Replace(missing, replacement);
             Assert.That(IosCameraPausePostprocessor.TryPatch(source, out var result), Is.False,
-                "The build should warn if any required lifecycle anchor is missing.");
+                "The build should warn if the lifecycle code cannot be safely split.");
             Assert.That(result, Is.EqualTo(source), "Leave the original Unity behavior intact on failure.");
         }
 
@@ -76,6 +98,8 @@ namespace StreamVideo.Tests.Editor
 }}
 - (void)applicationWillResignActive:(UIApplication*)application
 {{
+    ::printf(""-> applicationWillResignActive()\n"");
+    // Check readiness before notifying the player.
     if ({ready})
     {{
         {(compositor ? "if (UnityIsFocused()) " : "")}UnitySetPlayerFocus({(pauseFlags ? "false" : "0")});

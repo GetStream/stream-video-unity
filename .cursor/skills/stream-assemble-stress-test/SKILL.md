@@ -1,24 +1,43 @@
 ---
 name: stream-assemble-stress-test
 description: >-
-  Assemble a local throwaway stress-test build by merging every open native
-  WebRTC PR, rebuilding the Android and iOS plugin binaries, then merging
-  latest main plus every open stream-video-unity PR except #248 and #249
-  and copying those binaries in. Use when the user asks to assemble the
-  stress test, combine open PRs into a test build, or run
-  stream-assemble-stress-test.
+  Assemble a local throwaway stress-test build: merge every open native
+  WebRTC PR, rebuild the Android and iOS plugin binaries, merge every open
+  stream-video-unity PR, then copy the whole native plugin into the video
+  package. Use when the user asks to assemble the stress test, combine
+  open PRs into a test build, or run stream-assemble-stress-test.
 disable-model-invocation: true
 ---
 
 # Assemble the stress-test branch
 
-Build one local, disposable pair of branches that contains the newest
-unmerged fixes, then leave this workspace on the video branch so the
-user can make the Android and iOS development players.
+Build one local, disposable pair of branches that matches the two repos
+after every hanging PR is merged. Leave this workspace on the video
+branch so the user can make the Android and iOS development players.
 
 This command does not run the device sequence. When it finishes, tell
 the user to make both players and then run `stream-stress-test` with
 `short`, `mid`, or `full`.
+
+GitHub PRs stay open. Merge their branches into the throwaway branches
+only. Do not close, approve, or merge any pull request.
+
+## Order
+
+1. Native plugin: throwaway branch from latest `main`.
+2. Merge every open native PR. Resolve conflicts as you go.
+3. Rebuild the Android and iOS plugin binaries so the merged native
+   changes are in those binaries.
+4. Video SDK: throwaway branch from latest `main`.
+5. Merge every open video PR. Resolve conflicts as you go.
+6. Copy the whole native plugin from the native throwaway into the
+   video package.
+7. The video throwaway is then ready for player builds and the stress
+   test.
+
+Do not copy the plugin before the video merges. A video PR may vendor
+an older plugin snapshot. The final copy is what makes the video
+throwaway contain the rebuilt native plugin.
 
 ## Repos
 
@@ -32,13 +51,22 @@ branching. If either remote is not that repo, stop.
 
 ## Do not
 
-- Push either throwaway branch, open a PR, or merge into `main`.
-- Stash, reset, clean, or otherwise discard uncommitted work in either checkout.
-- Build inside the existing native checkout. It is often on another branch and holds local build trees.
-- Rebuild macOS, Windows, Linux, or libwebrtc from a new checkout. Android and iOS plugin binaries only.
-- Copy managed C# from the native repo into the video package.
-- Replace Unity `.meta` files or their GUIDs.
-- Resolve a merge conflict by picking a side. Stop and report it.
+- Push either throwaway branch, open a PR, close a PR, or merge into
+  `main`.
+- Stash, reset, clean, or otherwise discard uncommitted work in either
+  checkout.
+- Build inside the existing native checkout. It is often on another
+  branch and holds local build trees.
+- Rebuild macOS, Windows, Linux, or libwebrtc. Rebuild Android and iOS
+  plugin binaries only.
+- Copy from native `main` or from the existing native checkout. Copy
+  from the native throwaway after the rebuild.
+- Replace the video package's `package.json`, README, changelog,
+  license, or third-party notices. Those belong to the SDK.
+- Copy Unity `.meta` files or replace their GUIDs.
+- Stop a merge just because a conflict happened. Resolve it and
+  continue, unless the combined result is unclear.
+- Drop one PR's source changes to make a conflict disappear.
 
 ## Procedure
 
@@ -47,10 +75,10 @@ Copy this checklist and keep it current:
 ```text
 - [ ] Video workspace is clean enough to switch
 - [ ] Open PRs listed for both repos
-- [ ] Native throwaway worktree merged
+- [ ] Native throwaway worktree merged, conflicts resolved
 - [ ] Android and iOS release binaries rebuilt
-- [ ] Video throwaway branch checked out and merged
-- [ ] Binaries copied, checked, and committed locally
+- [ ] Video throwaway branch checked out and merged, conflicts resolved
+- [ ] Whole native plugin copied, checked, and committed locally
 - [ ] Summary reported; workspace left on the video throwaway branch
 ```
 
@@ -61,7 +89,7 @@ stop before fetching, merging, or building. Name the dirty paths and
 say the switch cannot happen until they are committed or moved by the
 user. Do not stash them.
 
-Check again immediately before the video checkout in step 4. The native
+Check again immediately before the video checkout in step 5. The native
 build is long, and the tree may have changed.
 
 ### 2. List the PRs
@@ -72,18 +100,14 @@ the branch name `throwaway/stress-test-<stamp>` in both repos.
 List open PRs with `gh pr list --state open --limit 200` and JSON fields
 `number,title,isDraft,headRefName,baseRefName`. Sort by number ascending.
 
-- Native: merge every open PR, drafts included.
-- Video: merge every open PR except **#248** (Dependabot github-actions
-  bump) and **#249** (draft GameCI actions, UNI-278). Skip those two
-  even if their titles change. Include every other open PR, including
-  drafts. Skip them only when the user explicitly includes them in this
-  invocation.
+- Native: merge every open PR whose base is `main`, drafts included.
+- Video: merge every open PR whose base is `main`, drafts included.
+- Skip a PR whose base is not `main`, and report it.
 
-Print the merge list and the two excluded PRs, then continue. An empty
-list means the throwaway is `origin/main` plus, on the video branch,
-the new binaries.
+Print the merge list, then continue. An empty list means the throwaway
+is `origin/main` plus, on the video branch, the copied native plugin.
 
-### 3. Native throwaway and binaries
+### 3. Native throwaway
 
 Add a worktree beside the native checkout, from `origin/main`:
 
@@ -95,7 +119,8 @@ git -C /Users/daniel/Repos/Workspace/stream_com.unity.webrtc worktree add \
   origin/main
 ```
 
-In that worktree, fetch each PR and merge it:
+In that worktree, fetch each native PR and merge it, ascending by
+number:
 
 ```bash
 git fetch origin pull/<n>/head:refs/pull/<n>/head
@@ -103,10 +128,18 @@ git merge --no-ff --no-edit refs/pull/<n>/head \
   -m "throwaway: merge #<n> <title>"
 ```
 
-On conflict, stop. Leave the worktree as it is. Do not start the video
-merge and do not copy binaries.
+If the merge is already up to date, record that and continue.
 
-Then rebuild from the worktree root, Android first, then iOS. The
+On conflict, resolve it with the rules in **Conflicts**, finish that
+merge commit, then continue with the remaining PRs. Do not start the
+rebuild until every native PR is merged.
+
+The native worktree may be dirty after the later rebuild. That is
+expected. Do not commit the rebuild in the native repo.
+
+### 4. Rebuild Android and iOS
+
+Rebuild from the native worktree root, Android first, then iOS. The
 scripts share `Plugin~/build` and the platform unzip tracker, so they
 must not run at the same time. Release is the default. Do not pass
 `debug` or `profile`.
@@ -142,7 +175,10 @@ Expected outputs, only after that platform's script exits 0:
 If either script fails, copy nothing. Report the log tail and leave the
 video workspace on its current branch.
 
-### 4. Video throwaway
+The rebuild updates those files in the native worktree. Later copies
+must take the rebuilt files from disk, not from `HEAD`.
+
+### 5. Video throwaway
 
 Re-check `git status --porcelain`. If it is dirty, stop. The native
 worktree stays.
@@ -152,55 +188,117 @@ git fetch origin main
 git checkout -b throwaway/stress-test-<stamp> origin/main
 ```
 
-Merge every remaining open video PR with the same fetch and
-`git merge --no-ff --no-edit` form, ascending by number. On conflict,
-stop, do not copy binaries, and say the branch is not ready to build.
+Merge every open video PR with the same fetch and
+`git merge --no-ff --no-edit` form, ascending by number. If the merge
+is already up to date, record that and continue.
 
-### 5. Copy the binaries
+On conflict, resolve it with the rules in **Conflicts**, finish that
+merge commit, then continue with the remaining PRs. Do not copy the
+native plugin until every video PR is merged.
 
-Destination package:
+### 6. Copy the whole native plugin
 
-`Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc/Runtime/Plugins`
+Copy from the native throwaway worktree after the Android and iOS
+rebuild. Destination package:
+
+`Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc`
+
+Copy these trees:
+
+- native `Runtime/` → video `Runtime/`
+- native `Editor/` → video `Editor/`
+
+That includes managed C#, asmdefs, `AssemblyInfo.cs`,
+`Editor/BuildProcessor.cs`, the other Editor scripts, and every
+platform plugin under `Runtime/Plugins`, including the rebuilt Android
+AAR and iOS framework. Desktop plugin binaries come from the merged
+native throwaway as they are. Do not rebuild them.
 
 ```bash
-cp <worktree>/Runtime/Plugins/Android/libwebrtc.aar \
-  Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc/Runtime/Plugins/Android/libwebrtc.aar
+NATIVE=<worktree>
+DEST=Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc
 
-rsync -a --delete \
-  <worktree>/Runtime/Plugins/iOS/webrtc.framework/ \
-  Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc/Runtime/Plugins/iOS/webrtc.framework/
+rsync -a --delete --exclude='*.meta' --exclude='.DS_Store' \
+  "$NATIVE/Runtime/" "$DEST/Runtime/"
+
+rsync -a --delete --exclude='*.meta' --exclude='.DS_Store' \
+  "$NATIVE/Editor/" "$DEST/Editor/"
 ```
 
-The sibling `libwebrtc.aar.meta` and `webrtc.framework.meta` stay as
-they are. Do not copy a dSYM. Do not copy the other platform binaries.
+`--exclude='*.meta'` keeps the video package's existing `.meta` files
+and GUIDs. Do not copy native `.meta` files. Do not copy a dSYM. Do
+not copy native `package.json`, README, changelog, license, notices,
+`Tests/`, `Samples~/`, `Plugin~/`, or `BuildScripts~/`.
 
-Confirm both of these before committing:
+If a copied source file has no sibling `.meta` in the video package,
+leave Unity to create it. If the native plugin no longer contains a
+source file, the `--delete` copy removes the vendored source file;
+then delete that file's leftover `.meta` as well.
 
+Confirm all of these before committing:
+
+- `diff -rq -x '*.meta' -x '.DS_Store'` reports no differences between
+  native `Runtime/` and video `Runtime/`, or between native `Editor/`
+  and video `Editor/`
 - `unzip -l` of the AAR lists `jni/arm64-v8a/libwebrtc.so`
 - `file` or `lipo -info` on `webrtc.framework/webrtc` includes `arm64`
+- `git diff --name-only` shows only files under the vendored package
 
-Commit only those binary paths on the throwaway branch:
+Commit the copied plugin paths on the throwaway branch:
 
 ```text
-throwaway: Android and iOS WebRTC binaries for the stress test
+throwaway: copy rebuilt native WebRTC plugin for the stress test
 
-Built from <native throwaway branch> in the native worktree.
-Local only. Do not push.
+Copied from <native throwaway branch> after merging open native PRs
+and rebuilding Android and iOS. Local only. Do not push.
 ```
 
 Do not commit anything else. Do not push. Do not skip hooks. If the
-commit fails, leave the binaries in the worktree and report the hook
-output. Do not amend.
+commit fails, leave the copied files in the worktree and report the
+hook output. Do not amend.
 
 Leave this workspace checked out on `throwaway/stress-test-<stamp>`.
 Do not delete the native worktree.
 
-### 6. Report
+### 7. Report
 
 - Native branch, worktree path, and video branch.
-- PRs merged in each repo: number and title. Say when a merge was already up to date.
-- Excluded video PRs #248 and #249.
-- `ANDROID_NDK` used, and whether the scripts or an upgrade doc drove the build.
+- PRs merged in each repo: number and title. Say when a merge was
+  already up to date. Name any PR skipped because its base was not
+  `main`.
+- Each conflict: files, and how it was resolved.
+- `ANDROID_NDK` used, and whether the scripts or an upgrade doc drove
+  the build.
+- Confirmation that video `Runtime/` and `Editor/` match the native
+  throwaway, ignoring `.meta` files.
 - AAR and framework sizes, and the arm64 check.
-- Commit hash of the binary commit, or that it was not committed.
-- Next step: build both development players from this branch with the ADB test menu, install them, then run `stream-stress-test` with `short`, `mid`, or `full`. A merged PR may have moved that menu; use the menu on this branch. The run itself is `docs/specs/2026-12-16-android-adb-call-recovery-stress.md`.
+- Commit hash of the plugin copy, or that it was not committed.
+- Next step: build both development players from this branch with the
+  ADB test menu, install them, then run `stream-stress-test` with
+  `short`, `mid`, or `full`. A merged PR may have moved that menu; use
+  the menu on this branch. The run itself is
+  `docs/specs/2026-12-16-android-adb-call-recovery-stress.md`.
+
+## Conflicts
+
+Conflicts are expected. Several PRs can edit the same file, and native
+PRs often commit rebuilt plugin binaries. Resolve each conflict, finish
+the merge, and keep going. The throwaway must contain every listed PR.
+
+1. List the conflicted files.
+2. Plugin binaries — `*.aar`, `*.dll`, `*.dylib`, `*.so`, and files
+   under `webrtc.framework`: keep either side and `git add` the file.
+   Native Android and iOS binaries are rebuilt after the native merges,
+   so the conflicted bytes do not matter.
+3. Other files: edit the file so both PRs' intended changes remain.
+   Do not take ours or theirs for the whole file unless one side is
+   only a rebuilt binary.
+4. `git commit` the merge with the same
+   `throwaway: merge #<n> <title>` message.
+5. Continue with the next PR.
+
+Do not use `git merge -X ours` or `git merge -X theirs`.
+
+Stop and report only when both sides changed the same source in a way
+you cannot combine without guessing product intent. Leave that merge
+in progress, name the files, and do not copy the plugin.

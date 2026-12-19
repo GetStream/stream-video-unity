@@ -10,7 +10,8 @@ disable-model-invocation: true
 
 # Run one stress-test mode
 
-Drive Android over `adb`. Watch iOS. Run exactly one mode, then stop.
+Drive the actor Android over `adb`. Watch iOS or a second Android. Run exactly
+one mode, then stop.
 
 Short mode is one committed command. Do not write a runner, do not copy it
 under `Builds/AdbTest/logs/`, and do not re-read the spec to reconstruct the
@@ -41,13 +42,18 @@ full. Do not start mid to confirm a failure short already showed.
 Confirm the devices and the hook, then start the command. Do not append to
 `adbtest-cmd` yourself during the run.
 
-- One Android device in `adb devices -l`. If several are attached, ask which serial.
-- `adb logcat -d -s Unity:V` already contains `ADBTEST event name=hook-ready`,
-  and the iOS app's `Documents/unity_session_logs_43534.txt` does too. If
-  either is missing, stop. The define or the development build is wrong.
-- Both phones are unlocked, in the same call, with mic and camera on. iOS
-  stays in the foreground. Airplane mode starts off.
-- Python 3.9+, `adb`, and `xcrun devicectl`. See `Tools/DeviceStress/README.md`.
+- Actor Android in `adb devices -l`. If several Androids are attached, pass
+  `--android` and, for an Android observer, `--observer-android`.
+- Both players are development builds with the hook. If `hook-ready` is
+  missing, the command launches the apps once. If it is still missing, stop.
+- Both phones are unlocked. Mic and camera permission dialogs are already
+  accepted. The observer stays in the foreground. Airplane mode starts off.
+- If the phones are not already in a call, the command joins a fresh call.
+  `--call-id` forces leave and join of that id. `--leave-after` leaves both
+  players at the end. `--join-only` and `--leave-only` are available without
+  `--mode short`.
+- Python 3.9+ and `adb`. iOS also needs `xcrun devicectl`. See
+  `Tools/DeviceStress/README.md`.
 - Do not edit product code, the hook, or the spec during the run. Do not
   start a Unity build.
 
@@ -55,6 +61,13 @@ Confirm the devices and the hook, then start the command. Do not append to
 python3 -B Tools/DeviceStress/run.py --mode short \
   --android <serial> --package <package> \
   --ios <devicectl-id> --bundle <bundle> \
+  --stimulus <speech-clip>
+```
+
+```sh
+python3 -B Tools/DeviceStress/run.py --mode short \
+  --android <actor-serial> --package <package> \
+  --observer-android <observer-serial> \
   --stimulus <speech-clip>
 ```
 
@@ -74,15 +87,15 @@ Exit 2 is inconclusive.
   first (`Tools/Stream/ADB Test` on the assembled branch, unless a merged
   PR moved that menu). If `hook-ready` is missing, stop. The define or
   the development build is wrong.
-- Android is the only driven phone. iOS stays unlocked, in the
-  foreground, for the whole run. Do not toggle iOS radios or send it
-  to the background.
-- Require one Android device in `adb devices -l`. If several are
-  attached, ask which serial to use.
+- The actor Android is the driven phone for radio cuts. The observer
+  stays unlocked and in the foreground. Do not toggle iOS radios or
+  send iOS to the background during mid or full.
+- Pass `--android` and either `--ios`/`--bundle` or `--observer-android`.
 - Resolve the app identifiers from the connected devices. The Android
   command file is `/sdcard/Android/data/<package>/files/adbtest-cmd`.
-- Require `xcrun devicectl` access to the iOS development app container
-  and Python 3.9+. See `Tools/DeviceStress/README.md`.
+  iOS join and leave use `Documents/adbtest-action`.
+- Require Python 3.9+. An iOS observer also needs `xcrun devicectl`
+  access to the development app container. See `Tools/DeviceStress/README.md`.
 - `SuspendAudioOnBackground` stays false. The Android player is the one
   built with `STREAM_VIDEO_BACKGROUND_AUDIO`.
 
@@ -109,6 +122,13 @@ for intentional Android mutes, and `--stimulus <speech.wav>` if needed for DTX.
 ```sh
 python3 -B Tools/DeviceStress/run.py --check-only --android <serial> --package <package> \
   --ios <device> --bundle <bundle> --settle-seconds <remaining>
+```
+
+For an Android observer, replace `--ios` and `--bundle` with `--observer-android <serial>`.
+
+```sh
+python3 -B Tools/DeviceStress/run.py --check-only --android <serial> --package <package> \
+  --observer-android <observer-serial> --settle-seconds <remaining>
 ```
 
 Require exit 0 **and** the expected track flags. Exit 1 is failure; exit 2

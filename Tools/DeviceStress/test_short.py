@@ -39,9 +39,11 @@ class Clock:
 def namespace():
     return SimpleNamespace(
         android="phone", ios="tablet", package="example.app", bundle="example.app",
+        observer_android=None, observer_package=None,
         stimulus=None, ios_udid=None, ios_log="unity_session_logs_43534.txt", unity=None,
         check_only=False, muted=[], settle_seconds=60, repeats=10, soak_minutes=15,
-        ios_network=None, log_dir=None,
+        ios_network=None, log_dir=None, call_id=None, leave_after=False,
+        join_only=False, leave_only=False,
     )
 
 
@@ -441,6 +443,16 @@ class CliTests(unittest.TestCase):
         rejected = good + ["--check-only"]
         with patch("sys.argv", rejected), patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
             main()
+
+    def test_short_mode_accepts_a_second_android_observer(self):
+        args = ["run.py", "--mode", "short", "--android", "actor", "--package", "example",
+                "--observer-android", "peer", "--call-id", "fresh1"]
+        with patch("sys.argv", args), patch("short_mode.execute", return_value=0) as short:
+            self.assertEqual(main(), 0)
+        parsed = short.call_args.args[0]
+        self.assertEqual(parsed.observer_android, "peer")
+        self.assertEqual(parsed.call_id, "fresh1")
+        self.assertIsNone(parsed.ios)
 
 
 if __name__ == "__main__":

@@ -227,16 +227,20 @@ NATIVE=<worktree>
 DEST=Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc
 
 rsync -a --delete --exclude='*.meta' --exclude='.DS_Store' \
+  --exclude='*.dSYM' --exclude='*.dSYM/' \
   "$NATIVE/Runtime/" "$DEST/Runtime/"
 
 rsync -a --delete --exclude='*.meta' --exclude='.DS_Store' \
+  --exclude='*.dSYM' --exclude='*.dSYM/' \
   "$NATIVE/Editor/" "$DEST/Editor/"
 
 cp "$NATIVE/ValidationExceptions.json" "$DEST/ValidationExceptions.json"
 ```
 
 `--exclude='*.meta'` keeps the video package's existing `.meta` files
-and GUIDs. Do not copy native `.meta` files. Do not copy a dSYM. Do
+and GUIDs. Do not copy native `.meta` files. Do not copy a dSYM. The
+release iOS rebuild does not write one; a leftover
+`webrtc.framework.dSYM` from a profile build is still excluded. Do
 not copy native `package.json`, README, changelog, license, notices,
 `Tests/`, `Samples~/`, `Plugin~/`, or `BuildScripts~/`. Those files
 are either SDK package identity or native-repo tooling, and they are
@@ -244,8 +248,8 @@ not the plugin the video project loads.
 
 If a copied source file has no sibling `.meta` in the video package,
 leave Unity to create it. If the native plugin no longer contains a
-source file, the `--delete` copy removes the vendored source file;
-then delete that file's leftover `.meta` as well.
+source file or directory, the `--delete` copy removes it; then delete
+its leftover `.meta` as well.
 
 ### 7. Verify the video project has the latest native plugin
 
@@ -258,8 +262,8 @@ while a plugin file still differs.
 NATIVE=<worktree>
 DEST=Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc
 
-diff -rq -x '*.meta' -x '.DS_Store' "$NATIVE/Runtime" "$DEST/Runtime"
-diff -rq -x '*.meta' -x '.DS_Store' "$NATIVE/Editor" "$DEST/Editor"
+diff -rq -x '*.meta' -x '.DS_Store' -x '*.dSYM' "$NATIVE/Runtime" "$DEST/Runtime"
+diff -rq -x '*.meta' -x '.DS_Store' -x '*.dSYM' "$NATIVE/Editor" "$DEST/Editor"
 diff -q "$NATIVE/ValidationExceptions.json" "$DEST/ValidationExceptions.json"
 ```
 
@@ -269,7 +273,7 @@ Also confirm:
 
 - `unzip -l` of the AAR lists `jni/arm64-v8a/libwebrtc.so`
 - `file` or `lipo -info` on `webrtc.framework/webrtc` includes `arm64`
-- `git diff --name-only` shows only files under the vendored package
+- `git status --porcelain` shows only files under the vendored package
 
 Commit the copied plugin paths on the throwaway branch:
 
@@ -298,8 +302,8 @@ Do not delete the native worktree.
   the build.
 - Confirmation that video `Runtime/`, `Editor/`, and
   `ValidationExceptions.json` match the native throwaway, ignoring
-  `.meta` files. If any plugin file differed, the assemble is not
-  ready.
+  `.meta` files and any `*.dSYM`. If any plugin file differed, the
+  assemble is not ready.
 - AAR and framework sizes, and the arm64 check.
 - Commit hash of the plugin copy, or that it was not committed.
 - Next step: build both development players from this branch with the
@@ -315,16 +319,22 @@ PRs often commit rebuilt plugin binaries. Resolve each conflict, finish
 the merge, and keep going. The throwaway must contain every listed PR.
 
 1. List the conflicted files.
-2. Plugin binaries — `*.aar`, `*.dll`, `*.dylib`, `*.so`, and files
-   under `webrtc.framework`: keep either side and `git add` the file.
-   Native Android and iOS binaries are rebuilt after the native merges,
-   so the conflicted bytes do not matter.
-3. Other files: edit the file so both PRs' intended changes remain.
+2. Android and iOS plugin binaries — `*.aar` and files under
+   `webrtc.framework`: keep either side and `git add` the file.
+   Those binaries are rebuilt after the native merges, so the
+   conflicted bytes do not matter.
+3. Desktop plugin binaries — `*.dll`, `*.dylib`, and `*.so`: keep
+   either side and `git add` the file, and record which side was
+   kept. Two committed builds cannot be combined, and this assemble
+   does not rebuild macOS, Windows, or Linux. The phone stress test
+   does not load those files. Do not stop the assemble for this
+   conflict.
+4. Other files: edit the file so both PRs' intended changes remain.
    Do not take ours or theirs for the whole file unless one side is
    only a rebuilt binary.
-4. `git commit` the merge with the same
+5. `git commit` the merge with the same
    `throwaway: merge #<n> <title>` message.
-5. Continue with the next PR.
+6. Continue with the next PR.
 
 Do not use `git merge -X ours` or `git merge -X theirs`.
 

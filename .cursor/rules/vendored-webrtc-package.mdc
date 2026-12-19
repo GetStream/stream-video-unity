@@ -10,7 +10,7 @@ alwaysApply: true
 - Do not change its C#, native binaries, or iOS framework in this repository first.
 - Land the change in the WebRTC fork and merge it. Then copy that fork's `Runtime/` directory over `Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc/Runtime/`.
 - Do not replace this package's `package.json`, README, changelog, license, or third-party notices. They belong to the SDK.
-- Do not copy `Editor` `.meta` files. Copy `Editor/BuildProcessor.cs` when that file changed.
+- Do not copy `Editor` `.meta` files. Copy each changed `Editor` source file, including `Editor/BuildProcessor.cs` and the Editor asmdef.
 - Tests that need a Stream call stay in `Packages/StreamVideo/Tests`.
 
 A pull request that only edits the vendored package, with no matching fork change, is incomplete.

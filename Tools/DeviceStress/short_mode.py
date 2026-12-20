@@ -1,27 +1,33 @@
 #!/usr/bin/env python3
-"""Mode short from docs/specs/2026-12-16-android-adb-call-recovery-stress.md.
+"""Spec short, mid, and long from docs/specs/2026-12-16-android-adb-call-recovery-stress.md.
 
 Android is driven with adb. The observer is iOS or a second Android. Unity
 Debug.Log on the test iPhone is not in idevicesyslog, so iOS ADBTEST lines come
-from the app's Unity session log. A second Android observer is read from its
-own logcat. The syslog capture is optional and filtered the same way.
+from the hook events file `Documents/adbtest-events`. Older builds fall back to
+the Unity session log. Android ADBTEST lines come from the same hook file under
+the app's external files directory, so a wrapped or stalled `adb logcat` follow
+cannot hide `hook-ready` or an Offline heartbeat. Logcat is kept for
+`Going Offline` and `Call state changed`. A second Android observer is read from
+its events file when present, otherwise from its own logcat. The syslog capture
+is optional and filtered the same way.
 
 Foreground settles call the media check in run.py. This module does not start
 a second copy of the long media sequence.
 """
 
 import datetime
-import os
 import re
 import shutil
-import signal
 import subprocess
 import threading
 import time
 from pathlib import Path
 
 MODE_CAP_S = 12 * 60
+MODE_CAPS = {"short": 12 * 60, "mid": 30 * 60, "long": 60 * 60}
 CYCLE = "20261216"
+LONG_MIX_S = 15 * 60
+LONG_MIX_MIN_REMAINING_S = 2 * 60
 
 
 class StopRun(Exception):
@@ -310,10 +316,16 @@ class LogBuffer:
 
 class ShortRun:
     def __init__(self, args, directory, unity, now=None, sleep=None, adb=None, copy_ios=None,
-                 media=None, follow_logcat=True, seed_android=None, poll_interval=2.0, echo=True):
+                 media=None, follow_logcat=True, seed_android=None, poll_interval=2.0, echo=True,
+                 mode="short"):
         self.args = args
         self.directory = Path(directory)
         self.unity = unity
+        self.mode = "long" if mode in ("full", "long") else mode
+        if self.mode not in MODE_CAPS:
+            raise ValueError("unknown spec mode")
+        self.mode_cap_s = MODE_CAPS[self.mode]
+        self.long_cut_strategies = []
         self.now = now or time.time
         self.sleep = sleep or time.sleep
         self.adb_fn = adb
@@ -335,7 +347,7 @@ class ShortRun:
         self.adb_bin = None if adb else find_adb()
         self.directory.mkdir(parents=True, exist_ok=True)
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        self.host_path = self.directory / ("short-" + stamp + ".log")
+        self.host_path = self.directory / (self.mode + "-" + stamp + ".log")
         self.android_path = self.directory / "android-adbtest.log"
         self.ios_path = self.directory / "ios-adbtest.log"
         self.syslog_path = self.directory / "ios-syslog.log"
@@ -357,10 +369,21 @@ class ShortRun:
         self.ios_seen = 0
         self.ios_poll_at = 0
         self.copy_failures = 0
+        self._cleaned = False
+        self.android_seen = 0
+        self.android_text = ""
+        self.android_events_ok = False
+        self.android_events_path = (
+            "/storage/emulated/0/Android/data/%s/files/adbtest-events" % args.package
+        )
+        self.ios_log_name = getattr(args, "ios_log", None) or "adbtest-events"
+        self.ios_log_fallback_done = self.ios_log_name != "adbtest-events"
+        self.ios_events_copied = False
         self.copy_lock = threading.Lock()
         self.syslog_lock = threading.Lock()
         self.reader_threads = []
         self.file_head = ""
+        self.ios_text = ""
 
     def log(self, msg):
         line = utc_now() + " " + msg
@@ -376,8 +399,8 @@ class ShortRun:
             return
         self.header_written = True
         self.host_f.write(
-            "mode=short radio=%s cycle=%s unity=%s package=%s startedUtc=%s\n"
-            % (self.radio, CYCLE, self.unity, self.package, self.started)
+            "mode=%s radio=%s cycle=%s unity=%s package=%s startedUtc=%s\n"
+            % (self.mode, self.radio, CYCLE, self.unity, self.package, self.started)
         )
         for line in self.preamble:
             self.host_f.write(line + "\n")
@@ -446,9 +469,78 @@ class ShortRun:
             return local["fields"].get("session", "")
         return ""
 
-    def poll_ios(self):
+    def copy_detail(self, text):
+        detail = ((text or "").strip().replace("\n", " "))
+        return "file=%s dest=ios-poll.txt %s" % (self.ios_log_name, detail[:140])
+
+    def android_hook_line(self):
+        events = self.read_android_events()
+        if events:
+            self.ingest_android_events(events)
+            for line in events.splitlines():
+                if "ADBTEST event name=hook-ready" in line or "ADBTEST local " in line:
+                    return line
+        prior = self.adb("logcat", "-d", "-v", "time", "-s", "Unity:V", timeout=20)
+        for line in (prior.stdout or "").splitlines():
+            if "ADBTEST event name=hook-ready" in line or "ADBTEST local " in line:
+                return line
+        return ""
+
+    def read_android_events(self):
+        try:
+            result = self.adb("shell", "cat %s" % self.android_events_path, timeout=10)
+        except StopRun:
+            raise
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+        if result.returncode != 0:
+            return None
+        return result.stdout or ""
+
+    def ingest_android_events(self, data):
+        end = data.rfind("\n") + 1
+        complete = data[:end]
+        if self.android_text:
+            if complete == self.android_text or (self.android_text.startswith(complete) and complete):
+                self.android_events_ok = True
+                return True
+            if not complete.startswith(self.android_text):
+                self.log("android events file truncated; reading from the start")
+                self.android_seen = 0
+                self.android_text = ""
+                self.android_events_ok = False
+        if end <= self.android_seen:
+            return True
+        chunk = data[self.android_seen:end]
+        self.android_seen = end
+        self.android_text = complete
+        self.android_events_ok = True
+        host_t = self.now()
+        for line in chunk.splitlines():
+            self.logs.add("android", line, host_t)
+        return True
+
+    def poll_android(self):
+        if not self.follow_logcat:
+            self.seed_android()
+            return True
+        data = self.read_android_events()
+        if data is None:
+            self.android_events_ok = False
+            return False
+        return self.ingest_android_events(data)
+
+    def poll_ios(self, force=False, budget=None):
         now = self.now()
-        if now - self.ios_poll_at < self.poll_interval:
+        interval = self.poll_interval
+        if self.copy_failures:
+            interval = max(interval, min(8.0, 2.0 * self.copy_failures))
+        if not force and now - self.ios_poll_at < interval:
+            return True
+        # Skip only when almost no budget remains; shorter waits (such as the 5s
+        # post-gate grace loop) still pass `--timeout 5` to devicectl while
+        # capping wall-clock time to `budget`.
+        if budget is not None and budget < 0.5:
             return True
         if not self.copy_lock.acquire(blocking=False):
             return False
@@ -456,15 +548,24 @@ class ShortRun:
         dest = self.directory / "ios-poll.txt"
         try:
             try:
-                result = self.copy_session_log(dest)
+                result = self.copy_session_log(dest, budget=budget)
             except subprocess.TimeoutExpired:
+                from run import DEVICECTL_TIMEOUT_MIN
+                if budget is not None and budget < DEVICECTL_TIMEOUT_MIN:
+                    return False
                 self.copy_failures += 1
-                self.log("ios-copy-timeout")
+                self.log("ios-copy-timeout " + self.copy_detail(""))
+                self.sleep(1)
+                return False
+            except subprocess.CalledProcessError as exc:
+                self.copy_failures += 1
+                self.log("ios-copy-failed " + self.copy_detail(exc.stderr or exc.stdout or ""))
+                self.sleep(1)
                 return False
             if result.returncode != 0:
                 self.copy_failures += 1
-                detail = ((result.stderr or result.stdout or "").strip().replace("\n", " "))[:180]
-                self.log("ios-copy-failed " + detail)
+                self.log("ios-copy-failed " + self.copy_detail(result.stderr or result.stdout or ""))
+                self.sleep(1)
                 return False
             try:
                 data = dest.read_text(encoding="utf-8", errors="replace")
@@ -472,20 +573,25 @@ class ShortRun:
                 self.log("ios-read-failed")
                 return False
             self.copy_failures = 0
-            if len(data) < self.ios_seen:
-                head = data[:80]
-                if head == self.file_head:
-                    return True
-                self.log("ios session log truncated; reading from the start")
-                self.ios_seen = 0
-                self.file_head = ""
             end = data.rfind("\n") + 1
+            complete = data[:end]
+            if self.ios_text:
+                if complete == self.ios_text or (self.ios_text.startswith(complete) and complete):
+                    # Same snapshot, or a shorter prefix of what was already
+                    # ingested. A truncated copy must not replay old lines as fresh.
+                    return True
+                if not complete.startswith(self.ios_text):
+                    self.log("ios events file truncated; reading from the start")
+                    self.ios_seen = 0
+                    self.file_head = ""
+                    self.ios_text = ""
             if end <= self.ios_seen:
                 return True
             if not self.file_head:
                 self.file_head = data[:80]
             chunk = data[self.ios_seen:end]
             self.ios_seen = end
+            self.ios_text = complete
             host_t = self.now()
             for line in chunk.splitlines():
                 self.logs.add("ios", line, host_t)
@@ -497,8 +603,29 @@ class ShortRun:
                 pass
             self.copy_lock.release()
 
-    def copy_session_log(self, dest):
+    def copy_ios_file(self, name, dest, budget=None):
+        from run import IOS_COPY_BUDGET, copy_ios_container
+        if budget is None:
+            budget = IOS_COPY_BUDGET
+        else:
+            budget = min(float(budget), IOS_COPY_BUDGET)
+        return copy_ios_container(
+            self.args.ios, self.args.bundle, "Documents/" + name, dest,
+            budget=budget,
+        )
+
+    def copy_session_log(self, dest, budget=None):
         if self.observer_android:
+            events_path = (
+                "/storage/emulated/0/Android/data/%s/files/adbtest-events" % self.observer_package
+            )
+            result = self.adb_on(
+                self.observer_android, "shell", "cat %s" % events_path, timeout=10
+            )
+            data = result.stdout or ""
+            if result.returncode == 0 and "ADBTEST" in data:
+                dest.write_text(data, encoding="utf-8")
+                return result
             result = self.adb_on(
                 self.observer_android, "logcat", "-d", "-v", "time", "-s", "Unity:V", timeout=20
             )
@@ -506,56 +633,110 @@ class ShortRun:
             return result
         if self.copy_ios_fn:
             return self.copy_ios_fn(dest)
-        proc = subprocess.Popen(
-            [
-                "xcrun", "devicectl", "device", "copy", "from",
-                "--device", self.args.ios,
-                "--domain-type", "appDataContainer",
-                "--domain-identifier", self.args.bundle,
-                "--source", "Documents/" + self.args.ios_log,
-                "--destination", str(dest),
-                "--quiet",
-            ],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
-        )
+        from run import IOS_SESSION_LOG
         try:
-            out, err = proc.communicate(timeout=20)
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=3)
-            raise
-        return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+            result = self.copy_ios_file(self.ios_log_name, dest, budget=budget)
+        except subprocess.CalledProcessError:
+            # Fall back only before the events file has been copied once. An
+            # empty successful read still counts, so a later copy error must
+            # not replay the Unity session log as fresh ADBTEST lines.
+            if (
+                self.ios_events_copied
+                or self.ios_log_fallback_done
+                or self.ios_log_name == IOS_SESSION_LOG
+            ):
+                raise
+            self.ios_log_fallback_done = True
+            result = self.copy_ios_file(IOS_SESSION_LOG, dest, budget=budget)
+            self.ios_log_name = IOS_SESSION_LOG
+            self.ios_seen = 0
+            self.file_head = ""
+            self.ios_text = ""
+            self.log("ios-log-fallback session log")
+            return result
+        if self.ios_log_name != IOS_SESSION_LOG:
+            self.ios_events_copied = True
+        return result
 
     def wait_until(self, pred, timeout, poll=0.4):
         end = self.now() + timeout
         while self.now() < end:
-            self.poll_ios()
+            self.poll_android()
+            if pred():
+                return True
+            self.poll_ios(budget=end - self.now())
             if pred():
                 return True
             self.sleep(poll)
-        self.poll_ios()
+        self.poll_android()
+        self.poll_ios(budget=5)
         return bool(pred())
 
     def hold(self, seconds):
         end = self.now() + seconds
         while self.now() < end:
-            self.poll_ios()
+            self.poll_android()
+            self.poll_ios(budget=end - self.now())
             self.sleep(0.4)
 
     def mark_remote(self):
-        self.poll_ios()
+        from run import IOS_COPY_BUDGET
+        self.poll_ios(force=True, budget=IOS_COPY_BUDGET)
         return self.logs.remote()
+
+    def wait_fresh_remote(self, marker, timeout=8):
+        end = self.now() + timeout
+        while self.now() < end:
+            self.poll_ios(force=True, budget=end - self.now())
+            remote = self.logs.remote()
+            if fresher(remote, marker):
+                return remote
+            self.sleep(0.4)
+        if not self.copy_failures:
+            self.poll_ios(force=True, budget=5)
+        remote = self.logs.remote()
+        return remote if fresher(remote, marker) else None
+
+    def fail_or_copy_down(self, step, session_before, detail):
+        if self.copy_failures:
+            self.inconclusive(step, session_before, "ios copy stayed down")
+        self.fail(step, session_before, detail)
+
+    def fail_if_command_failed(self, step, session_before, t0):
+        self.poll_android()
+        failed = self.logs.command_failed(t0)
+        if failed:
+            self.fail(step, session_before, failed["raw"])
+        return failed
+
+    def finish_gate(self, step, session_before, rc, want_audio, want_video):
+        from run import IOS_COPY_BUDGET
+        self.poll_android()
+        self.poll_ios(force=True, budget=IOS_COPY_BUDGET)
+        if rc == 0:
+            return
+        if rc == 1:
+            reason = hard_fail_reason(self.logs.remote(), want_audio, want_video)
+            self.fail(step, session_before, reason or "media gate failed")
+        if self.copy_failures:
+            self.inconclusive(step, session_before, "ios copy stayed down")
+        reason = hard_fail_reason(self.logs.remote(), want_audio, want_video)
+        if reason:
+            self.fail(step, session_before, reason)
+        self.inconclusive(step, session_before, "media gate inconclusive rc=%s" % rc)
 
     def verdict_row(self, step, verdict, session_before, strategy, detail=""):
         self.counts[verdict] = self.counts.get(verdict, 0) + 1
         local = self.logs.local()
         remote = self.logs.remote()
-        if remote:
-            session_after = remote["fields"].get("session", "")
-        elif local:
-            session_after = local["fields"].get("session", "")
+        local_session = local["fields"].get("session", "") if local else ""
+        remote_session = remote["fields"].get("session", "") if remote else ""
+        if local_session and (self.copy_failures or (remote_session and remote_session != local_session)):
+            session_after = local_session
+        elif remote_session:
+            session_after = remote_session
         else:
-            session_after = ""
+            session_after = local_session
         android = local["raw"] if local else ""
         ios = remote["raw"] if remote else ""
         self.log(
@@ -575,7 +756,7 @@ class ShortRun:
         raise StopRun("inconclusive", "%s %s" % (step, detail))
 
     def cap_hit(self):
-        return self.clock is not None and (self.now() - self.clock) >= MODE_CAP_S
+        return self.clock is not None and (self.now() - self.clock) >= self.mode_cap_s
 
     def ensure_time(self, step):
         if self.cap_hit():
@@ -610,36 +791,67 @@ class ShortRun:
         end_safety = self.now() + 120
         joined_same_at = None
         media_rc = None
-        while self.now() < end_safety:
-            self.poll_ios()
-            failed = self.logs.command_failed(t0)
-            if failed and not (failed["fields"].get("error") == "not-joined" and "cold" in step):
-                self.fail(step, session_before, "command-failed " + failed["raw"])
+        pending_deadline = None
+
+        def settle_window():
+            nonlocal joined_same_at
             local = self.logs.local()
-            remote = self.logs.remote()
             left = self.logs.event_since(t0, "participant-left", self.logs.user)
             joined = self.logs.event_since(t0, "participant-joined", self.logs.user)
             session_now = local["fields"].get("session", "") if local else ""
             changed = bool(session_now and session_before and session_now != session_before) or bool(left)
-            now = self.now()
-            deadline = None
             if kind == "track":
-                deadline = t0 + 10
-            elif changed:
+                return t0 + 10, local, changed
+            if changed:
                 if joined:
-                    deadline = joined[0]["t"] + 45
-            else:
+                    return joined[0]["t"] + 45, local, changed
                 if (
                     local
                     and local["fields"].get("state") == "Joined"
-                    and local["fields"].get("paused", "0") == "0"
-                    and local["t"] >= t0
+                    and session_now
+                    and session_now != session_before
                 ):
-                    if joined_same_at is None:
-                        joined_same_at = local["t"]
-                if joined_same_at is not None:
-                    extra = 20 if kind == "background" else 15
-                    deadline = joined_same_at + extra
+                    # Android already rejoined. Start the window even if the
+                    # iOS events copy is down so the media gate still runs.
+                    return local["t"] + 45, local, changed
+                return None, local, changed
+            if (
+                local
+                and local["fields"].get("state") == "Joined"
+                and local["fields"].get("paused", "0") == "0"
+                and local["t"] >= t0
+            ):
+                if joined_same_at is None:
+                    joined_same_at = local["t"]
+            if joined_same_at is None:
+                return None, local, changed
+            extra = 20 if kind == "background" else 15
+            return joined_same_at + extra, local, changed
+
+        while self.now() < end_safety:
+            # Compute the settle window from Android state before another iOS
+            # events copy. A hung copy must not eat the remaining gate time.
+            self.poll_android()
+            failed = self.logs.command_failed(t0)
+            if failed and not (failed["fields"].get("error") == "not-joined" and "cold" in step):
+                self.fail(step, session_before, "command-failed " + failed["raw"])
+            deadline = pending_deadline
+            local = self.logs.local()
+            remote = self.logs.remote()
+            changed = False
+            if deadline is None:
+                deadline, local, changed = settle_window()
+                pending_deadline = deadline
+            else:
+                _, local, changed = settle_window()
+            now = self.now()
+            if deadline is None or media_rc is not None:
+                self.poll_ios(budget=end_safety - self.now())
+                settled, local, changed = settle_window()
+                if pending_deadline is None:
+                    deadline = pending_deadline = settled
+                remote = self.logs.remote()
+                now = self.now()
             if deadline is not None and media_rc is None:
                 remaining = deadline - self.now()
                 if remaining < 1:
@@ -647,12 +859,7 @@ class ShortRun:
                     self.log("media-verdict step=%s rc=2 window already closed" % step)
                 else:
                     media_rc = self.gate(step, want_audio, want_video, remaining)
-                    self.poll_ios()
-                if media_rc != 0:
-                    reason = hard_fail_reason(self.logs.remote(), want_audio, want_video)
-                    if media_rc == 1 or reason:
-                        self.fail(step, session_before, reason or "media gate failed")
-                    self.inconclusive(step, session_before, "media gate inconclusive rc=%s" % media_rc)
+                self.finish_gate(step, session_before, media_rc, want_audio, want_video)
                 now = self.now()
                 local = self.logs.local()
                 remote = self.logs.remote()
@@ -660,7 +867,8 @@ class ShortRun:
             if deadline and now > deadline and media_rc == 0 and not match:
                 grace = self.now() + 5
                 while self.now() < grace:
-                    self.poll_ios()
+                    self.poll_android()
+                    self.poll_ios(budget=grace - self.now())
                     remote = self.logs.remote()
                     local = self.logs.local()
                     match = flags_ok(remote, want_audio, want_video) and fresher(remote, marker)
@@ -690,11 +898,23 @@ class ShortRun:
                     why += " localState=" + local["fields"].get("state", "")
                 self.fail(step, session_before, why)
             if deadline and now > deadline + 40:
-                self.fail(step, session_before, "deadline and ios copy stayed down")
+                if self.copy_failures:
+                    self.inconclusive(step, session_before, "ios copy stayed down")
+                why = "deadline"
+                if remote:
+                    why += " last=" + remote["raw"]
+                else:
+                    why += " no-ios-remote"
+                if local:
+                    why += " localState=" + local["fields"].get("state", "")
+                self.fail(step, session_before, why)
             self.sleep(0.3)
+        if self.copy_failures:
+            self.inconclusive(step, session_before, "ios copy stayed down")
         self.fail(step, session_before, "safety-timeout")
 
     def radio_cut(self, seconds, paused=False):
+        t0 = self.now()
         if not self.radio_set(True):
             self.radio_set(False)
             return "inconclusive"
@@ -702,7 +922,6 @@ class ShortRun:
             self.hold(seconds)
             self.radio_set(False)
             return "ok"
-        t0 = self.now()
         if not self.wait_until(lambda: self.logs.offline_since(t0), 15):
             self.radio_set(False)
             return "inconclusive"
@@ -781,7 +1000,8 @@ class ShortRun:
 
         failed = None
         while self.now() < end:
-            self.poll_ios()
+            self.poll_android()
+            self.poll_ios(budget=end - self.now())
             failed = self.logs.command_failed(t_join)
             if joined():
                 failed = None
@@ -823,6 +1043,7 @@ class ShortRun:
             self.fail("P5", session_before, "no pause value=1")
         marker = self.mark_remote()
         self.sleep(5)
+        self.poll_android()
         self.poll_ios()
 
         def paused_sample():
@@ -849,7 +1070,7 @@ class ShortRun:
             self.wait_until(lambda: False, 1)
             saw = paused_sample()
         if not saw:
-            self.fail("P5", session_before, "no ios audio=1 video=0 during pause")
+            self.fail_or_copy_down("P5", session_before, "no ios audio=1 video=0 during pause")
         self.settle("P5", 1, 1, "background", t_fg, session_before, marker)
 
     def run_track_pair(self, step, which):
@@ -873,11 +1094,9 @@ class ShortRun:
         t0 = self.now()
         self.adbtest("leave")
         if not self.wait_until(lambda: len(self.logs.event_since(t0, "participant-left", self.logs.user)) > 0, 30):
-            failed = self.logs.command_failed(t0)
-            self.fail("P8", session_before, "no participant-left " + (failed["raw"] if failed else ""))
-        failed = self.logs.command_failed(t0)
-        if failed:
-            self.fail("P8", session_before, failed["raw"])
+            self.fail_if_command_failed("P8", session_before, t0)
+            self.fail_or_copy_down("P8", session_before, "no participant-left")
+        self.fail_if_command_failed("P8", session_before, t0)
         marker = self.mark_remote()
         t1 = self.now()
         self.adbtest("join")
@@ -894,6 +1113,7 @@ class ShortRun:
     def run_p9(self):
         self.ensure_time("P9")
         session_before = self.current_session()
+        marker = self.mark_remote()
         t0 = self.now()
         self.adbtest("flip-camera")
 
@@ -905,22 +1125,16 @@ class ShortRun:
 
         if not self.wait_until(accepted, 8):
             self.fail("P9", session_before, "flip command not accepted")
-        failed = self.logs.command_failed(t0)
-        if failed:
-            self.fail("P9", session_before, failed["raw"])
+        self.fail_if_command_failed("P9", session_before, t0)
         rc = self.gate("P9", 1, 1, 10)
-        if rc != 0:
-            reason = hard_fail_reason(self.logs.remote(), 1, 1)
-            if rc == 1 or reason:
-                self.fail("P9", session_before, reason or "media gate failed")
-            self.inconclusive("P9", session_before, "media gate inconclusive rc=%s" % rc)
+        self.finish_gate("P9", session_before, rc, 1, 1)
         self.hold(10)
-        failed = self.logs.command_failed(t0)
-        if failed:
-            self.fail("P9", session_before, failed["raw"])
-        remote = self.logs.remote()
+        self.fail_if_command_failed("P9", session_before, t0)
+        remote = self.wait_fresh_remote(marker)
         if not flags_ok(remote, 1, 1):
-            self.fail("P9", session_before, "tracks not 1 after 10s " + (remote["raw"] if remote else "no-remote"))
+            self.fail_or_copy_down(
+                "P9", session_before, "tracks not 1 after 10s " + (remote["raw"] if remote else "no-remote")
+            )
         self.verdict_row("P9", "pass", session_before, "na")
 
     def run_s1(self):
@@ -936,16 +1150,17 @@ class ShortRun:
     def run_s2(self):
         self.ensure_time("S2")
         session_before = self.current_session()
+        t_off = self.now()
         if not self.radio_set(True):
             self.inconclusive("S2", session_before, "radio command failed")
-        t_off = self.now()
         if not self.wait_until(lambda: self.logs.offline_since(t_off), 15):
             self.inconclusive("S2", session_before, "radio never dropped")
         offline_at = self.now()
         self.adbtest("audio", "0")
         self.adbtest("video", "0")
         while self.now() < offline_at + 3:
-            self.poll_ios()
+            self.poll_android()
+            self.poll_ios(budget=offline_at + 3 - self.now())
             self.sleep(0.4)
         self.radio_set(False)
         t_on = self.now()
@@ -965,16 +1180,17 @@ class ShortRun:
         self.adbtest("audio", "0")
         self.adbtest("video", "0")
         self.settle("S3pre", 0, 0, "track", t0, session_before, marker)
+        t_off = self.now()
         if not self.radio_set(True):
             self.inconclusive("S3", session_before, "radio command failed")
-        t_off = self.now()
         if not self.wait_until(lambda: self.logs.offline_since(t_off), 15):
             self.inconclusive("S3", session_before, "radio never dropped")
         offline_at = self.now()
         self.adbtest("audio", "1")
         self.adbtest("video", "1")
         while self.now() < offline_at + 3:
-            self.poll_ios()
+            self.poll_android()
+            self.poll_ios(budget=offline_at + 3 - self.now())
             self.sleep(0.4)
         self.radio_set(False)
         t_on = self.now()
@@ -998,6 +1214,7 @@ class ShortRun:
             self.fail("S4", session_before, "no pause value=1")
         marker = self.mark_remote()
         self.sleep(10)
+        self.poll_android()
         self.poll_ios()
         self.foreground()
         t_fg = self.now()
@@ -1007,7 +1224,9 @@ class ShortRun:
         if samples == "audio-dropped":
             self.fail("S4", session_before, "audio=0 while paused with audio wanted")
         if samples != "ok":
-            self.fail("S4", session_before, "did not get two ios audio=1 video=0 samples 2s apart during pause")
+            self.fail_or_copy_down(
+                "S4", session_before, "did not get two ios audio=1 video=0 samples 2s apart during pause"
+            )
         self.settle("S4", 1, 1, "background", t_fg, session_before, marker)
 
     def run_s5(self):
@@ -1046,6 +1265,7 @@ class ShortRun:
             self.inconclusive("S7", session_before, "radio never dropped")
         self.hold(3)
         self.radio_set(False)
+        self.poll_android()
         self.poll_ios()
         local = self.logs.local()
         state = local["fields"].get("state") if local else ""
@@ -1077,6 +1297,517 @@ class ShortRun:
             self.adbtest("audio", "1")
             self.adbtest("video", "1")
         self.settle("S8", 1, 1, "track", t0, session_before, marker)
+
+    def wait_paused(self, step, session_before, t_home):
+        def paused():
+            for item in self.logs.since(t_home, "android", "event"):
+                if item["fields"].get("name") == "pause" and item["fields"].get("value") == "1":
+                    return True
+            return False
+
+        if not self.wait_until(paused, 10):
+            self.foreground()
+            self.fail(step, session_before, "no pause value=1")
+
+    def set_tracks(self, step, want_audio, want_video):
+        session_before = self.current_session()
+        marker = self.mark_remote()
+        t0 = self.now()
+        self.adbtest("audio", str(want_audio))
+        self.adbtest("video", str(want_video))
+        self.settle(step, want_audio, want_video, "track", t0, session_before, marker)
+
+    def radio_cut_offline(self, step, seconds, offline_cmds):
+        session_before = self.current_session()
+        t_off = self.now()
+        if not self.radio_set(True):
+            self.inconclusive(step, session_before, "radio command failed")
+        if not self.wait_until(lambda: self.logs.offline_since(t_off), 15):
+            self.inconclusive(step, session_before, "radio never dropped")
+        offline_at = self.now()
+        for kind, value in offline_cmds:
+            self.adbtest(kind, str(value))
+        while self.now() < offline_at + seconds:
+            self.poll_android()
+            self.poll_ios(budget=offline_at + seconds - self.now())
+            self.sleep(0.4)
+        self.radio_set(False)
+        return self.now()
+
+    def healthy_hold(self, after_step, want_audio, want_video):
+        step = after_step + "-healthy"
+        self.ensure_time(step)
+        session_before = self.current_session()
+        self.log("healthy Joined 30s after %s want=%d,%d" % (after_step, want_audio, want_video))
+        self.hold(30)
+        self.poll_ios()
+        local = self.logs.local()
+        if not local or local["fields"].get("state") != "Joined" or local["fields"].get("paused", "0") != "0":
+            self.fail(step, session_before, "not healthy Joined")
+        marker = self.mark_remote()
+        rc = self.gate(step, want_audio, want_video, 30)
+        self.finish_gate(step, session_before, rc, want_audio, want_video)
+        remote = self.wait_fresh_remote(marker)
+        if not flags_ok(remote, want_audio, want_video):
+            self.fail_or_copy_down(
+                step, session_before, "flags not healthy " + (remote["raw"] if remote else "no-remote")
+            )
+        self.verdict_row(step, "pass", session_before, "na")
+
+    def record_long_cut(self, seconds, strategy):
+        if seconds >= 20 and strategy in ("fast", "rejoin"):
+            self.long_cut_strategies.append(strategy)
+
+    def run_radio_tracks_on(self, step, seconds):
+        self.ensure_time(step)
+        session_before = self.current_session()
+        self.log("%s radio %ss" % (step, seconds))
+        result = self.radio_cut(seconds)
+        t_on = self.now()
+        if result != "ok":
+            self.inconclusive(step, session_before, "radio never dropped")
+        marker = self.mark_remote()
+        strategy = self.settle(step, 1, 1, "radio", t_on, session_before, marker)
+        self.record_long_cut(seconds, strategy)
+        if seconds >= 20:
+            self.healthy_hold(step, 1, 1)
+        return strategy
+
+    def run_m1(self):
+        for step, seconds in (
+            ("M1-3s-1", 3), ("M1-3s-2", 3), ("M1-3s-3", 3),
+            ("M1-8s-1", 8), ("M1-8s-2", 8),
+            ("M1-20s", 20), ("M1-45s", 45),
+        ):
+            self.run_radio_tracks_on(step, seconds)
+
+    def run_m2_row(self, step, before_audio, before_video, offline_cmds, expect_audio, expect_video):
+        self.ensure_time(step)
+        self.set_tracks(step + "-pre", before_audio, before_video)
+        session_before = self.current_session()
+        t_on = self.radio_cut_offline(step, 3, offline_cmds)
+        marker = self.mark_remote()
+        self.settle(step, expect_audio, expect_video, "radio", t_on, session_before, marker)
+        if expect_audio == 0 and expect_video == 0:
+            remote = self.logs.remote()
+            if not remote:
+                self.fail_or_copy_down(step, session_before, "participant missing after both tracks off")
+
+    def run_m2(self):
+        rows = (
+            ("M2-r1", 1, 1, (), 1, 1),
+            ("M2-r2", 0, 1, (), 0, 1),
+            ("M2-r3", 1, 0, (), 1, 0),
+            ("M2-r4", 0, 0, (), 0, 0),
+            ("M2-r5", 1, 1, (("audio", 0), ("video", 0)), 0, 0),
+            ("M2-r6", 0, 0, (("audio", 1), ("video", 1)), 1, 1),
+            ("M2-r7", 1, 0, (("video", 1),), 1, 1),
+            ("M2-r8", 0, 1, (("audio", 1),), 1, 1),
+        )
+        for row in rows:
+            self.run_m2_row(*row)
+
+    def run_m3_row(self, step, before_audio, before_video, offline_cmds, expect_audio, expect_video):
+        self.ensure_time(step)
+        self.set_tracks(step + "-pre", before_audio, before_video)
+        session_before = self.current_session()
+        t_on = self.radio_cut_offline(step, 45, offline_cmds)
+        marker = self.mark_remote()
+        strategy = self.settle(step, expect_audio, expect_video, "radio", t_on, session_before, marker)
+        self.record_long_cut(45, strategy)
+        self.healthy_hold(step, expect_audio, expect_video)
+
+    def run_m3(self):
+        self.run_m3_row("M3-mute", 1, 1, (("audio", 0), ("video", 0)), 0, 0)
+        self.run_m3_row("M3-unmute", 0, 0, (("audio", 1), ("video", 1)), 1, 1)
+
+    def run_optional_90s(self):
+        self.ensure_time("M3-90s")
+        if any(strategy == "rejoin" for strategy in self.long_cut_strategies):
+            self.log("skip M3-90s because a long cut already rejoined")
+            return
+        self.run_radio_tracks_on("M3-90s", 90)
+
+    def run_background_row(self, step, seconds, want_audio, want_video):
+        self.ensure_time(step)
+        local = self.logs.local()
+        if (
+            not local
+            or local["fields"].get("audioWanted") != str(want_audio)
+            or local["fields"].get("videoWanted") != str(want_video)
+        ):
+            self.set_tracks(step + "-want", want_audio, want_video)
+        session_before = self.current_session()
+        self.home()
+        t_home = self.now()
+        self.wait_paused(step, session_before, t_home)
+        marker = self.mark_remote()
+        self.hold(seconds)
+        self.poll_android()
+        self.poll_ios()
+        remote = self.logs.remote()
+        bad_audio = bool(
+            want_audio == 1 and remote and fresher(remote, marker) and remote["fields"].get("audio") == "0"
+        )
+        self.foreground()
+        t_fg = self.now()
+        if self.recover_if_dead(step, session_before):
+            return
+        if bad_audio:
+            self.fail(step, session_before, "audio=0 while paused with audio wanted")
+        if want_audio == 1 and want_video == 1:
+            samples = pause_samples(self.logs.snapshot(), self.logs.user, marker)
+            if samples == "audio-dropped":
+                self.fail(step, session_before, "audio=0 while paused with audio wanted")
+            if samples != "ok":
+                self.fail_or_copy_down(
+                    step, session_before, "did not get two ios audio=1 video=0 samples 2s apart during pause"
+                )
+        elif remote and fresher(remote, marker) and remote["fields"].get("video") != "0":
+            self.fail(step, session_before, "video not suspended during pause")
+        self.settle(step, want_audio, want_video, "background", t_fg, session_before, marker)
+
+    def run_m4(self):
+        self.run_background_row("M4-10s-1", 10, 1, 1)
+        self.run_background_row("M4-10s-2", 10, 1, 1)
+        self.run_background_row("M4-30s", 30, 1, 1)
+        self.run_background_row("M4-30s-mute", 30, 0, 1)
+        self.set_tracks("M4-restore", 1, 1)
+
+    def run_m5a(self):
+        self.ensure_time("M5a")
+        session_before = self.current_session()
+        self.home()
+        t_home = self.now()
+        self.wait_paused("M5a", session_before, t_home)
+        self.hold(5)
+        result = self.radio_cut(8, paused=True)
+        self.foreground()
+        t_fg = self.now()
+        if self.recover_if_dead("M5a", session_before):
+            return
+        if result != "ok":
+            self.inconclusive("M5a", session_before, "radio command failed")
+        self.settle("M5a", 1, 1, "background", t_fg, session_before, self.mark_remote())
+
+    def run_m5b(self):
+        self.ensure_time("M5b")
+        session_before = self.current_session()
+        if not self.radio_set(True):
+            self.inconclusive("M5b", session_before, "radio command failed")
+        self.home()
+        t_home = self.now()
+        self.wait_paused("M5b", session_before, t_home)
+        self.hold(8)
+        self.radio_set(False)
+        self.foreground()
+        t_fg = self.now()
+        if self.recover_if_dead("M5b", session_before):
+            return
+        self.settle("M5b", 1, 1, "background", t_fg, session_before, self.mark_remote())
+
+    def run_m5c(self):
+        self.ensure_time("M5c")
+        session_before = self.current_session()
+        self.home()
+        t_home = self.now()
+        self.wait_paused("M5c", session_before, t_home)
+        self.adbtest("audio", "0")
+        self.adbtest("video", "0")
+        self.hold(5)
+        self.foreground()
+        t_fg = self.now()
+        if self.recover_if_dead("M5c", session_before):
+            return
+        marker = self.mark_remote()
+        self.settle("M5c-mute", 0, 0, "background", t_fg, session_before, marker)
+        self.set_tracks("M5c", 1, 1)
+
+    def run_m5d(self):
+        self.ensure_time("M5d")
+        session_before = self.current_session()
+        t_off = self.now()
+        if not self.radio_set(True):
+            self.inconclusive("M5d", session_before, "radio command failed")
+        if not self.wait_until(lambda: self.logs.offline_since(t_off), 15):
+            self.radio_set(False)
+            self.inconclusive("M5d", session_before, "radio never dropped")
+        cut_started = self.now()
+        self.home()
+        t_home = self.now()
+        self.wait_paused("M5d", session_before, t_home)
+        remaining = 8 - (self.now() - cut_started)
+        if remaining > 0:
+            self.hold(remaining)
+        self.radio_set(False)
+        self.foreground()
+        t_fg = self.now()
+        if self.recover_if_dead("M5d", session_before):
+            return
+        self.settle("M5d", 1, 1, "background", t_fg, session_before, self.mark_remote())
+
+    def run_flip(self, step):
+        session_before = self.current_session()
+        t0 = self.now()
+        self.adbtest("flip-camera")
+
+        def accepted():
+            for item in self.logs.since(t0, "android", "event"):
+                if item["fields"].get("name") == "command" and item["fields"].get("cmd") == "flip-camera":
+                    return True
+            return False
+
+        if not self.wait_until(accepted, 8):
+            self.fail(step, session_before, "flip command not accepted")
+        self.fail_if_command_failed(step, session_before, t0)
+        return t0
+
+    def run_m5e(self):
+        self.ensure_time("M5e")
+        self.run_flip("M5e")
+        session_before = self.current_session()
+        result = self.radio_cut(3)
+        t_on = self.now()
+        if result != "ok":
+            self.inconclusive("M5e", session_before, "radio never dropped")
+        marker = self.mark_remote()
+        self.settle("M5e-cut", 1, 1, "radio", t_on, session_before, marker)
+        marker = self.mark_remote()
+        t_flip = self.run_flip("M5e")
+        rc = self.gate("M5e", 1, 1, 10)
+        self.finish_gate("M5e", session_before, rc, 1, 1)
+        self.fail_if_command_failed("M5e", session_before, t_flip)
+        remote = self.wait_fresh_remote(marker)
+        if not flags_ok(remote, 1, 1):
+            self.fail_or_copy_down(
+                "M5e", session_before, "tracks not 1 after flip " + (remote["raw"] if remote else "no-remote")
+            )
+        self.verdict_row("M5e", "pass", session_before, "na")
+
+    def run_m5(self):
+        self.run_m5a()
+        self.run_m5b()
+        self.run_m5c()
+        self.run_m5d()
+        self.run_m5e()
+
+    def run_m6a(self):
+        self.ensure_time("M6a")
+        session_before = self.current_session()
+        t_off = self.now()
+        if not self.radio_set(True):
+            self.inconclusive("M6a", session_before, "radio command failed")
+        if not self.wait_until(lambda: self.logs.offline_since(t_off), 15):
+            self.inconclusive("M6a", session_before, "radio never dropped")
+        t_leave = self.now()
+        self.adbtest("leave")
+        self.radio_set(False)
+        if not self.wait_until(lambda: len(self.logs.event_since(t_leave, "participant-left", self.logs.user)) > 0, 30):
+            self.fail_if_command_failed("M6a", session_before, t_leave)
+            self.fail_or_copy_down("M6a", session_before, "no participant-left")
+        marker = self.mark_remote()
+        t_join = self.now()
+        self.adbtest("join")
+        self.settle("M6a", 1, 1, "radio", t_join, session_before, marker)
+        if not self.logs.event_since(t_join, "participant-joined", self.logs.user):
+            self.fail_if_command_failed("M6a", session_before, t_join)
+            self.fail_or_copy_down("M6a", session_before, "no participant-joined")
+
+    def run_m6b(self):
+        self.ensure_time("M6b")
+        self.set_tracks("M6b-pre", 0, 0)
+        session_before = self.current_session()
+        t0 = self.now()
+        self.adbtest("leave")
+        if not self.wait_until(lambda: len(self.logs.event_since(t0, "participant-left", self.logs.user)) > 0, 30):
+            self.fail_if_command_failed("M6b", session_before, t0)
+            self.fail_or_copy_down("M6b", session_before, "no participant-left")
+        marker = self.mark_remote()
+        t1 = self.now()
+        self.adbtest("join")
+        self.settle("M6b-join", 0, 0, "radio", t1, session_before, marker)
+        self.set_tracks("M6b", 1, 1)
+
+    def run_m6c(self):
+        self.ensure_time("M6c")
+        self.set_tracks("M6c-pre", 1, 0)
+        session_before = self.current_session()
+        result = self.radio_cut(8)
+        t_on = self.now()
+        if result != "ok":
+            self.inconclusive("M6c", session_before, "radio never dropped")
+        marker = self.mark_remote()
+        self.settle("M6c-cut", 1, 0, "radio", t_on, session_before, marker)
+        self.set_tracks("M6c", 1, 1)
+        remote = self.logs.remote()
+        if not remote or remote["fields"].get("video") != "1" or remote["fields"].get("videoTrack") != "1":
+            self.fail_or_copy_down("M6c", session_before, "videoTrack not 1 " + (remote["raw"] if remote else "no-remote"))
+
+    def run_m6(self):
+        self.run_m6a()
+        self.run_m6b()
+        self.run_m6c()
+
+    def run_m7(self, cycles, flips):
+        self.ensure_time("M7")
+        session_before = self.current_session()
+        t0 = self.now()
+        self.log("M7 cycles=%d flips=%d" % (cycles, flips))
+        for _ in range(cycles):
+            for command in (("audio", "0"), ("audio", "1"), ("video", "0"), ("video", "1")):
+                self.adbtest(*command)
+                self.sleep(1)
+        for _ in range(flips):
+            self.adbtest("flip-camera")
+            self.sleep(1)
+        self.adbtest("audio", "1")
+        self.adbtest("video", "1")
+        self.fail_if_command_failed("M7", session_before, t0)
+        marker = self.mark_remote()
+        self.settle("M7", 1, 1, "track", self.now(), session_before, marker)
+
+    def run_overlap(self, step):
+        self.ensure_time(step)
+        session_before = self.current_session()
+        t0 = self.now()
+        if not self.radio_set(True):
+            self.inconclusive(step, session_before, "radio command failed")
+        if not self.wait_until(lambda: self.logs.offline_since(t0), 15):
+            self.inconclusive(step, session_before, "radio never dropped")
+        self.hold(3)
+        self.radio_set(False)
+        self.poll_android()
+        self.poll_ios()
+        local = self.logs.local()
+        state = local["fields"].get("state") if local else ""
+        overlap = state in ("Offline", "Reconnecting", "Unknown", "")
+        if overlap:
+            t2 = self.now()
+            self.radio_set(True)
+            if not self.logs.offline_since(t2):
+                self.wait_until(lambda: self.logs.offline_since(t2), 2)
+            self.hold(3)
+            self.radio_set(False)
+        t_on = self.now()
+        sessions = self.logs.sessions_since(t0)
+        self.log("%s overlap=%d sessions=%s" % (step, 1 if overlap else 0, ",".join(sessions)))
+        marker = self.mark_remote()
+        self.settle(step, 1, 1, "radio", t_on, session_before, marker)
+
+    def run_final_line(self, step):
+        self.ensure_time(step)
+        self.radio_on()
+        self.foreground()
+        t0 = self.now()
+        if self.recover_if_dead(step, self.current_session()):
+            return
+        session_before = self.current_session()
+        local = self.logs.local()
+        marker = self.mark_remote()
+        if not local or local["fields"].get("audioWanted") != "1" or local["fields"].get("videoWanted") != "1":
+            self.adbtest("audio", "1")
+            self.adbtest("video", "1")
+        self.settle(step, 1, 1, "track", t0, session_before, marker)
+
+    def run_m8(self):
+        self.run_overlap("M8")
+        self.run_final_line("M8-final")
+
+    def run_mid_body(self):
+        self.run_m1()
+        self.run_m2()
+        self.run_m3()
+        if self.mode == "long":
+            self.run_optional_90s()
+        self.run_m4()
+        if self.mode == "long":
+            self.run_background_row("M4-60s", 60, 1, 1)
+        self.run_m5()
+        self.run_m6()
+        if self.mode == "long":
+            self.run_m7(20, 10)
+        else:
+            self.run_m7(8, 4)
+        self.run_m8()
+
+    def run_l4(self):
+        self.ensure_time("L4")
+        session_before = self.current_session()
+        t0 = self.run_flip("L4")
+        self.adbtest("leave")
+        if not self.wait_until(lambda: len(self.logs.event_since(t0, "participant-left", self.logs.user)) > 0, 30):
+            self.fail_if_command_failed("L4", session_before, t0)
+            self.fail_or_copy_down("L4", session_before, "no participant-left")
+        marker = self.mark_remote()
+        self.adbtest("join")
+        if not self.wait_until(lambda: len(self.logs.event_since(t0, "participant-joined", self.logs.user)) > 0, 45):
+            self.fail_if_command_failed("L4", session_before, t0)
+            self.fail_or_copy_down("L4", session_before, "no participant-joined")
+        self.fail_if_command_failed("L4", session_before, t0)
+        rc = self.gate("L4", 1, 1, 45)
+        self.finish_gate("L4", session_before, rc, 1, 1)
+        remote = self.wait_fresh_remote(marker)
+        if not remote or remote["fields"].get("videoTrack") != "1":
+            self.fail_or_copy_down("L4", session_before, "videoTrack not 1 " + (remote["raw"] if remote else "no-remote"))
+        self.verdict_row("L4", "pass", session_before, "na")
+
+    def run_l5_loop(self, index):
+        prefix = "L5-%d" % index
+        local = self.logs.local()
+        if not local or local["fields"].get("audioWanted") != "1" or local["fields"].get("videoWanted") != "1":
+            self.set_tracks(prefix + "-1", 1, 1)
+        else:
+            session_before = self.current_session()
+            marker = self.mark_remote()
+            self.settle(prefix + "-1", 1, 1, "track", self.now(), session_before, marker)
+        self.run_radio_tracks_on(prefix + "-2", 1)
+        self.run_radio_tracks_on(prefix + "-3", 3)
+        self.run_radio_tracks_on(prefix + "-4", 8)
+        self.run_background_row(prefix + "-5", 5, 1, 1)
+        self.run_background_row(prefix + "-6", 10, 1, 1)
+        self.run_track_pair(prefix + "-7", "audio")
+        self.run_track_pair(prefix + "-8", "video")
+        session_before = self.current_session()
+        marker = self.mark_remote()
+        t_flip = self.run_flip(prefix + "-9")
+        remote = self.wait_fresh_remote(marker)
+        self.fail_if_command_failed(prefix + "-9", session_before, t_flip)
+        if not flags_ok(remote, 1, 1):
+            self.fail_or_copy_down(prefix + "-9", session_before, "tracks not 1 after flip")
+        self.verdict_row(prefix + "-9", "pass", session_before, "na")
+        session_before = self.current_session()
+        t_leave = self.now()
+        self.adbtest("leave")
+        if not self.wait_until(lambda: len(self.logs.event_since(t_leave, "participant-left", self.logs.user)) > 0, 30):
+            self.fail_if_command_failed(prefix + "-10", session_before, t_leave)
+            self.fail_or_copy_down(prefix + "-10", session_before, "no participant-left")
+        marker = self.mark_remote()
+        t_join = self.now()
+        self.adbtest("join")
+        self.settle(prefix + "-10", 1, 1, "radio", t_join, session_before, marker)
+        session_before = self.current_session()
+        t_on = self.radio_cut_offline(prefix + "-11", 3, (("audio", 0), ("video", 0)))
+        marker = self.mark_remote()
+        self.settle(prefix + "-11-mute", 0, 0, "radio", t_on, session_before, marker)
+        self.set_tracks(prefix + "-11", 1, 1)
+
+    def run_l5(self):
+        self.ensure_time("L5")
+        mix_started = self.now()
+        loop = 0
+        while True:
+            mix_left = LONG_MIX_S - (self.now() - mix_started)
+            mode_left = self.mode_cap_s - (self.now() - self.clock)
+            if mix_left < LONG_MIX_MIN_REMAINING_S or mode_left < LONG_MIX_MIN_REMAINING_S:
+                self.log("L5 stop loops mix_left=%.1f mode_left=%.1f" % (mix_left, mode_left))
+                break
+            if self.cap_hit():
+                self.log("mode-cap stop before L5-loop")
+                raise StopRun("cap", "mode cap reached before L5-loop")
+            loop += 1
+            self.log("L5 loop %d" % loop)
+            self.run_l5_loop(loop)
+        self.run_final_line("L5")
 
     def finish_cap(self):
         self.log("mode cap: finish open work, force tracks on, one matching ios line")
@@ -1134,7 +1865,11 @@ class ShortRun:
     def _read_android(self, stream):
         try:
             for line in stream:
-                self.logs.add("android", line.rstrip("\n"), self.now())
+                raw = line.rstrip("\n")
+                if self.android_events_ok and "ADBTEST" in raw:
+                    if "Going Offline" not in raw and "Call state changed" not in raw:
+                        continue
+                self.logs.add("android", raw, self.now())
         finally:
             try:
                 stream.close()
@@ -1175,11 +1910,18 @@ class ShortRun:
                 % self.observer_package,
             )
             return
-        subprocess.run(
-            ["xcrun", "devicectl", "device", "process", "launch",
-             "--device", self.args.ios, self.args.bundle],
-            capture_output=True, timeout=20,
-        )
+        try:
+            result = subprocess.run(
+                ["xcrun", "devicectl", "device", "process", "launch",
+                 "--device", self.args.ios, self.args.bundle],
+                capture_output=True, text=True, timeout=20,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.log("ios launch failed: %s" % type(exc).__name__)
+            return
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip().replace("\n", " ")
+            self.log("ios launch rc=%s %s" % (result.returncode, detail[:140]))
 
     def joined_pair(self, since=None, previous_session=None, fresh_remote=False):
         self.poll_ios()
@@ -1241,7 +1983,7 @@ class ShortRun:
             return
         binary = shutil.which("idevicesyslog")
         if not binary:
-            self.log("ios syslog skipped; session log is the ADBTEST source")
+            self.log("ios syslog skipped; events file is the ADBTEST source")
             return
         self.logs.syslog = subprocess.Popen(
             [binary, "-u", udid, "--no-colors", "-p", "StreamChatVideoSDK"],
@@ -1294,11 +2036,16 @@ class ShortRun:
             self.stay = None
             self.log("stay_on_while_plugged_in left unchanged")
         self.radio_on()
-        prior = self.adb("logcat", "-d", "-v", "time", "-s", "Unity:V", timeout=20)
-        ready = ""
-        for line in (prior.stdout or "").splitlines():
-            if "ADBTEST event name=hook-ready" in line:
-                ready = line
+        ready = self.android_hook_line()
+        if not ready:
+            self.launch_players()
+            self.sleep(3)
+            ready = self.android_hook_line()
+        if not ready:
+            self.force_stop_android()
+            self.launch_players()
+            self.sleep(3)
+            ready = self.android_hook_line()
         if not ready:
             self.launch_players()
             self.sleep(3)
@@ -1309,16 +2056,19 @@ class ShortRun:
         if not ready:
             raise StopRun("fail", "android hook-ready missing")
         self.logs.add("android", ready, self.now())
+        self.poll_android()
         self.log("android hook-ready confirmed")
         self.start_syslog()
         self.start_android()
         self.sleep(1)
         if not self.poll_ios():
-            raise StopRun("fail", "P1 observer log copy failed")
+            if self.observer_android:
+                raise StopRun("fail", "P1 observer log copy failed")
+            raise StopRun("inconclusive", "P1 ios events copy failed")
         ios_ready = False
         end_ready = self.now() + 15
         while self.now() < end_ready:
-            self.poll_ios()
+            self.poll_ios(budget=end_ready - self.now())
             for item in self.logs.snapshot():
                 if item["source"] == "ios" and item["fields"].get("name") == "hook-ready":
                     ios_ready = True
@@ -1326,12 +2076,15 @@ class ShortRun:
                 break
             self.sleep(0.5)
         if not ios_ready:
+            if self.copy_failures and not self.observer_android:
+                raise StopRun("inconclusive", "P1 ios events copy failed")
             raise StopRun("fail", "observer hook-ready missing")
         self.log("observer hook-ready confirmed")
         self.ensure_joined()
         end = self.now() + 15
         while self.now() < end:
-            self.poll_ios()
+            self.poll_android()
+            self.poll_ios(budget=end - self.now())
             self.logs.lock_user()
             if self.logs.local() and self.logs.remote():
                 break
@@ -1339,8 +2092,13 @@ class ShortRun:
         local = self.logs.local()
         remote = self.logs.remote()
         if not local or not remote:
+            if self.copy_failures and not self.observer_android:
+                raise StopRun("inconclusive", "P1 ios events copy failed")
             raise StopRun("fail", "P1 streams did not show a local line and an observer remote line")
-        if self.follow_logcat and (self.logs.proc is None or self.logs.proc.poll() is not None):
+        logcat_alive = (not self.follow_logcat) or (
+            self.logs.proc is not None and self.logs.proc.poll() is None
+        )
+        if not logcat_alive and not self.android_events_ok:
             raise StopRun("fail", "P1 android logcat exited")
         self.log("P1 android logcat and observer log are moving")
         self.verdict_row("P1", "pass", self.current_session(), "na", "streams live")
@@ -1360,16 +2118,16 @@ class ShortRun:
             raise StopRun("fail", "P2 no local line after status")
         self.verdict_row("P2", "pass", self.current_session(), "na")
 
+        self.poll_ios(force=True)
         remote = self.logs.remote()
         if not flags_ok(remote, 1, 1):
-            self.fail("P3", self.current_session(), "ios remote is not audio=1 video=1 with both tracks")
+            self.fail_or_copy_down("P3", self.current_session(), "ios remote is not audio=1 video=1 with both tracks")
         self.log("P3 ios remote has audio=1 video=1 and both tracks")
         rc = self.gate("P3", 1, 1, 20)
-        if rc != 0:
-            reason = hard_fail_reason(self.logs.remote(), 1, 1)
-            if rc == 1 or reason:
-                self.fail("P3", self.current_session(), reason or "media gate failed")
-            self.inconclusive("P3", self.current_session(), "media gate inconclusive rc=%s" % rc)
+        self.finish_gate("P3", self.current_session(), rc, 1, 1)
+        remote = self.logs.remote()
+        if not flags_ok(remote, 1, 1):
+            self.fail_or_copy_down("P3", self.current_session(), "ios remote is not audio=1 video=1 with both tracks")
         self.verdict_row("P3", "pass", self.current_session(), "na")
 
         self.choose_radio()
@@ -1380,27 +2138,46 @@ class ShortRun:
             self.run_p8,
             self.run_p8b,
             self.run_p9,
-            self.run_s1,
-            self.run_s2,
-            self.run_s3,
-            self.run_s4,
-            self.run_s5,
-            self.run_s6,
-            self.run_s7,
-            self.run_s8,
         ):
             fn()
-        if getattr(self.args, "leave_after", False):
-            self.adbtest("leave")
-            self.observer_command("leave")
-            self.log("left the call on both players")
-        self.log("short run finished")
+        if self.mode == "short":
+            for fn in (
+                self.run_s1,
+                self.run_s2,
+                self.run_s3,
+                self.run_s4,
+                self.run_s5,
+                self.run_s6,
+                self.run_s7,
+                self.run_s8,
+            ):
+                fn()
+            self.log("short run finished")
+        else:
+            self.run_mid_body()
+            if self.mode == "long":
+                self.run_l4()
+                self.run_l5()
+            self.log("%s run finished" % self.mode)
+        self.leave_after_run()
         self.log(
             "counts pass=%d fail=%d inconclusive=%d process-died=%d"
             % (self.counts["pass"], self.counts["fail"], self.counts["inconclusive"], self.counts["process-died"])
         )
 
+    def leave_after_run(self):
+        if getattr(self.args, "leave_after", False):
+            self.adbtest("leave")
+            self.observer_command("leave")
+            self.log("left the call on both players")
+
+    def force_stop_android(self):
+        self.adb_shell("am force-stop %s" % self.package)
+
     def cleanup(self):
+        if self._cleaned:
+            return
+        self._cleaned = True
         try:
             self.radio_on()
         except Exception:
@@ -1454,10 +2231,12 @@ class ShortRun:
                 if exc.verdict == "cap":
                     try:
                         self.finish_cap()
+                        self.leave_after_run()
                     except StopRun as later:
                         exc = later
                     else:
-                        self.log("short run stopped at the 12 minute cap")
+                        self.log("%s run stopped at the %d minute cap"
+                                 % (self.mode, MODE_CAPS[self.mode] // 60))
                         self.log("STOPPED verdict=cap %s" % exc.detail)
                         return 0
                 self.log("STOPPED verdict=%s %s" % (exc.verdict, exc.detail))
@@ -1480,5 +2259,37 @@ def execute(args):
     if getattr(args, "observer_android", None) and args.observer_android == args.android:
         print("inconclusive: observer Android serial must differ from --android", flush=True)
         return 2
+    if getattr(args, "ios", None):
+        from run import ensure_ios_copy_configured
+        ensure_ios_copy_configured(args.ios, getattr(args, "ios_udid", None))
     runner = ShortRun(args, directory, unity)
+    return runner.run()
+
+
+def spec_log_mode(cli_mode):
+    if cli_mode in ("full", "long"):
+        return "long"
+    return cli_mode
+
+
+def execute_spec(args):
+    mode = spec_log_mode(getattr(args, "mode", None))
+    if mode not in ("mid", "long"):
+        print("inconclusive: execute_spec requires --mode mid, full, or long", flush=True)
+        return 2
+    root = Path(__file__).resolve().parents[2]
+    log_root = Path(args.log_dir) if getattr(args, "log_dir", None) else root / "Builds" / "AdbTest" / "logs"
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    directory = log_root / (mode + "-" + stamp)
+    unity = args.unity or read_unity(root)
+    if not find_adb():
+        print("inconclusive: adb not found", flush=True)
+        return 2
+    if getattr(args, "observer_android", None) and args.observer_android == args.android:
+        print("inconclusive: observer Android serial must differ from --android", flush=True)
+        return 2
+    if getattr(args, "ios", None):
+        from run import ensure_ios_copy_configured
+        ensure_ios_copy_configured(args.ios, getattr(args, "ios_udid", None))
+    runner = ShortRun(args, directory, unity, mode=mode)
     return runner.run()

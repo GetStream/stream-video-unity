@@ -40,7 +40,7 @@ def namespace():
     return SimpleNamespace(
         android="phone", ios="tablet", package="example.app", bundle="example.app",
         observer_android=None, observer_package=None,
-        stimulus=None, ios_udid=None, ios_log="unity_session_logs_43534.txt", unity=None,
+        stimulus=None, ios_udid=None, ios_log="adbtest-events", unity=None,
         check_only=False, muted=[], settle_seconds=60, repeats=10, soak_minutes=15,
         ios_network=None, log_dir=None, call_id=None, leave_after=False,
         join_only=False, leave_only=False,
@@ -50,9 +50,14 @@ def namespace():
 class Phone:
     """Scripted Android and iOS probes. Joined is delayed until the radio has been back for 1s."""
 
-    def __init__(self, clock, fail_first_airplane=False):
+    def __init__(self, clock, fail_first_airplane=False, always_rejoin=False, pause_delay=0):
         self.clock = clock
         self.fail_first_airplane = fail_first_airplane
+        self.always_rejoin = always_rejoin
+        self.pause_delay = pause_delay
+        self.pause_at = None
+        self.session_n = 0
+        self.radio_events = []
         self.run = None
         self.shells = []
         self.commands = []
@@ -63,12 +68,14 @@ class Phone:
             "audio": "1", "video": "1", "audio_wanted": "1", "video_wanted": "1",
             "paused": False, "offline": False, "session": "sessA", "join_at": None,
         }
-        self.stamp_at = 0
+        self.last_pause_emit = None
+        self.fail_commands = set()
         self.base = datetime.datetime(2026, 12, 18, 16, 0, 0)
 
-    def stamp(self):
-        self.stamp_at += 3
-        moment = self.base + datetime.timedelta(seconds=self.stamp_at)
+    def stamp(self, when=None):
+        moment_t = self.clock.now() if when is None else when
+        elapsed = max(0, int(moment_t - 10000.0))
+        moment = self.base + datetime.timedelta(seconds=elapsed)
         hour = moment.hour
         ap = "AM" if hour < 12 else "PM"
         h12 = hour % 12 or 12
@@ -88,23 +95,38 @@ class Phone:
                self.state["audio"], self.state["video"], paused)
         )
 
-    def remote_line(self):
+    def remote_line(self, when=None):
         audio = "1" if self.state["paused"] else self.state["audio"]
         video = "0" if self.state["paused"] else self.state["video"]
         return (
             "%s ADBTEST remote user=android-user session=%s audio=%s video=%s "
             "audioTrack=1 videoTrack=1 audioEnabled=1 videoEnabled=1 videoPausedByServer=0"
-            % (self.stamp(), self.state["session"], audio, video)
+            % (self.stamp(when), self.state["session"], audio, video)
         )
 
     def push_local(self):
         self.run.logs.add("android", self.local_line(), self.clock.now())
 
+    def flush_pause(self):
+        if self.pause_at is not None and self.clock.now() >= self.pause_at:
+            self.pause_at = None
+            self.state["paused"] = True
+            self.run.logs.add("android", "ADBTEST event name=pause value=1", self.clock.now())
+
     def flush_joined(self):
+        self.flush_pause()
         join_at = self.state["join_at"]
         if join_at is not None and self.clock.now() >= join_at:
             self.state["offline"] = False
             self.state["join_at"] = None
+            if self.always_rejoin:
+                old = self.state["session"]
+                self.session_n += 1
+                self.state["session"] = "sessR%d" % self.session_n
+                self.add_ios("%s ADBTEST event name=participant-left user=android-user session=%s"
+                             % (self.stamp(), old))
+                self.add_ios("%s ADBTEST event name=participant-joined user=android-user session=%s"
+                             % (self.stamp(), self.state["session"]))
 
     def go_offline(self):
         self.state["offline"] = True
@@ -124,6 +146,7 @@ class Phone:
                 return CompletedProcess(args, 0, "0\n", "")
             if "airplane-mode enable" in cmd:
                 self.airplane_enables += 1
+                self.radio_events.append((self.clock.now(), "off"))
                 if not (self.fail_first_airplane and self.airplane_enables == 1):
                     self.go_offline()
                 return CompletedProcess(args, 0, "", "")
@@ -131,11 +154,16 @@ class Phone:
                 self.go_offline()
                 return CompletedProcess(args, 0, "", "")
             if "airplane-mode disable" in cmd or re.search(r"\bsvc (wifi|data) enable\b", cmd):
+                self.radio_events.append((self.clock.now(), "on"))
                 self.schedule_online()
                 return CompletedProcess(args, 0, "", "")
             if "KEYCODE_HOME" in cmd:
-                self.state["paused"] = True
-                self.run.logs.add("android", "ADBTEST event name=pause value=1", self.clock.now())
+                self.radio_events.append((self.clock.now(), "home"))
+                if self.pause_delay:
+                    self.pause_at = self.clock.now() + self.pause_delay
+                else:
+                    self.state["paused"] = True
+                    self.run.logs.add("android", "ADBTEST event name=pause value=1", self.clock.now())
                 return CompletedProcess(args, 0, "", "")
             if "am start" in cmd:
                 self.state["paused"] = False
@@ -150,6 +178,13 @@ class Phone:
                 if parts[0] in ("audio", "video"):
                     self.state[parts[0]] = parts[1]
                     self.state[parts[0] + "_wanted"] = parts[1]
+                if parts[0] in self.fail_commands:
+                    self.run.logs.add(
+                        "android",
+                        "ADBTEST event name=command-failed cmd=%s error=not-joined" % parts[0],
+                        self.clock.now(),
+                    )
+                    return CompletedProcess(args, 0, "", "")
                 if parts[0] == "leave":
                     self.add_ios("%s ADBTEST event name=participant-left user=android-user session=%s"
                                  % (self.stamp(), self.state["session"]))
@@ -166,6 +201,14 @@ class Phone:
                 return CompletedProcess(args, 0, "", "")
             if cmd.startswith("pidof"):
                 return CompletedProcess(args, 0, "123\n", "")
+            if "adbtest-events" in cmd:
+                return CompletedProcess(
+                    args, 0,
+                    self.stamp() + " ADBTEST event name=hook-ready\n" + self.local_line() + "\n",
+                    "",
+                )
+            if "force-stop" in cmd:
+                return CompletedProcess(args, 0, "", "")
             return CompletedProcess(args, 0, "", "")
         if args and args[0] == "logcat" and "-d" in args:
             return CompletedProcess(
@@ -176,11 +219,20 @@ class Phone:
         return CompletedProcess(args, 0, "", "")
 
     def copy_ios(self, dest):
+        self.flush_pause()
         self.flush_joined()
         self.push_local()
-        self.add_ios(self.remote_line())
+        now = self.clock.now()
         if self.state["paused"]:
-            self.add_ios(self.remote_line())
+            if self.last_pause_emit is None:
+                self.last_pause_emit = now
+                self.add_ios(self.remote_line(now))
+            while self.last_pause_emit + 2 <= now:
+                self.last_pause_emit += 2
+                self.add_ios(self.remote_line(self.last_pause_emit))
+        else:
+            self.last_pause_emit = None
+            self.add_ios(self.remote_line(now))
         dest.write_text("".join(self.blob), encoding="utf-8")
         return CompletedProcess(["copy"], 0, "", "")
 
@@ -475,6 +527,21 @@ class SequenceTests(unittest.TestCase):
 
 
 class RuleTests(unittest.TestCase):
+    def make_runner(self, args=None, adb=None, copy_ios=None):
+        clock = Clock()
+        phone = Phone(clock)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        runner = ShortRun(
+            args or namespace(), directory.name, "6000.0.0f1",
+            now=clock.now, sleep=clock.sleep, adb=adb or phone.adb,
+            copy_ios=copy_ios or phone.copy_ios, follow_logcat=False,
+            seed_android=phone.seed, poll_interval=0, echo=False,
+        )
+        phone.run = runner
+        self.addCleanup(runner.cleanup)
+        return clock, phone, runner
+
     def test_flags_and_pause_samples(self):
         remote = {"fields": {"audio": "1", "video": "1", "audioTrack": "1", "videoTrack": "1",
                              "audioEnabled": "1", "videoEnabled": "1", "videoPausedByServer": "0"}}
@@ -517,6 +584,198 @@ class RuleTests(unittest.TestCase):
         self.assertNotIn("secret-token", ios_text)
         self.assertIn("ADBTEST local", android_text)
         self.assertIn("ADBTEST remote", ios_text)
+
+    def test_android_hook_ready_survives_a_wrapped_logcat(self):
+        clock, phone, runner = self.make_runner()
+        runner.follow_logcat = True
+
+        def adb(*args, timeout=25):
+            del timeout
+            if args and args[0] == "shell" and "adbtest-events" in args[1]:
+                return CompletedProcess(
+                    args, 0, "[12/18/2026 4:00:01 PM] ADBTEST event name=hook-ready\n", "",
+                )
+            if args and args[0] == "logcat" and "-d" in args:
+                return CompletedProcess(args, 0, "12-18 16:10:00.000 I/Unity: ADBTEST local call=c\n", "")
+            return phone.adb(*args)
+
+        runner.adb_fn = adb
+        line = runner.android_hook_line()
+        self.assertIn("hook-ready", line)
+        self.assertTrue(any(item["fields"].get("name") == "hook-ready" for item in runner.logs.snapshot()))
+
+    def test_poll_android_reads_offline_from_the_events_file(self):
+        clock, phone, runner = self.make_runner()
+        runner.follow_logcat = True
+        blob = [
+            "[12/18/2026 4:00:01 PM] ADBTEST event name=hook-ready\n",
+            "[12/18/2026 4:00:23 PM] ADBTEST local call=c state=Offline session=sessA "
+            "audioWanted=0 videoWanted=1 audio=0 video=1 paused=0\n",
+        ]
+
+        def adb(*args, timeout=25):
+            del timeout
+            if args and args[0] == "shell" and "adbtest-events" in args[1]:
+                return CompletedProcess(args, 0, "".join(blob), "")
+            return phone.adb(*args)
+
+        runner.adb_fn = adb
+        t0 = clock.now()
+        self.assertTrue(runner.poll_android())
+        self.assertTrue(runner.logs.offline_since(t0))
+        self.assertEqual(runner.logs.local()["fields"].get("state"), "Offline")
+
+    def test_short_ios_poll_skips_under_half_second_and_polls_under_five(self):
+        _, _, runner = self.make_runner()
+        copied = []
+
+        def copy_ios(dest):
+            copied.append(dest)
+            dest.write_text("", encoding="utf-8")
+            return CompletedProcess(["copy"], 0, "", "")
+
+        runner.copy_ios_fn = copy_ios
+        self.assertTrue(runner.poll_ios(force=True, budget=0.4))
+        self.assertEqual(copied, [])
+        self.assertTrue(runner.poll_ios(force=True, budget=4))
+        self.assertEqual(len(copied), 1)
+        self.assertEqual(runner.copy_failures, 0)
+
+    def test_budget_truncated_ios_poll_timeout_does_not_increment_copy_failures(self):
+        from subprocess import TimeoutExpired
+        clock, _, runner = self.make_runner()
+
+        def timeout_copy(dest):
+            del dest
+            raise TimeoutExpired(["devicectl"], 5)
+
+        runner.copy_ios_fn = timeout_copy
+        t0 = clock.now()
+        self.assertFalse(runner.poll_ios(force=True, budget=3.0))
+        self.assertEqual(runner.copy_failures, 0)
+        self.assertEqual(clock.now(), t0)
+
+        self.assertFalse(runner.poll_ios(force=True, budget=5.0))
+        self.assertEqual(runner.copy_failures, 1)
+        self.assertEqual(clock.now(), t0 + 1.0)
+
+    def test_empty_android_events_does_not_mute_logcat_and_error_clears_flag(self):
+        _, phone, runner = self.make_runner()
+        runner.follow_logcat = True
+        responses = iter([
+            CompletedProcess(["adb"], 0, "", ""),
+            CompletedProcess(["adb"], 0, "ADBTEST event name=hook-ready\n", ""),
+            CompletedProcess(["adb"], 1, "", "No such file"),
+        ])
+
+        def adb(*args, timeout=25):
+            del timeout
+            if args and args[0] == "shell" and "adbtest-events" in args[1]:
+                return next(responses)
+            return phone.adb(*args)
+
+        runner.adb_fn = adb
+        self.assertTrue(runner.poll_android())
+        self.assertFalse(runner.android_events_ok)
+        runner._read_android(io.StringIO("12-18 16:00:01.000 I/Unity: ADBTEST local call=c state=Joined session=s1\n"))
+        self.assertIsNotNone(runner.logs.local())
+
+        self.assertTrue(runner.poll_android())
+        self.assertTrue(runner.android_events_ok)
+
+        self.assertFalse(runner.poll_android())
+        self.assertFalse(runner.android_events_ok)
+
+    def test_fail_if_command_failed_polls_android_before_checking(self):
+        from short_mode import StopRun
+        clock, phone, runner = self.make_runner()
+        runner.follow_logcat = True
+        runner.android_events_ok = True
+        t0 = clock.now()
+
+        def adb(*args, timeout=25):
+            del timeout
+            if args and args[0] == "shell" and "adbtest-events" in args[1]:
+                return CompletedProcess(
+                    args, 0,
+                    "ADBTEST event name=command-failed cmd=audio error=not-joined\n",
+                    "",
+                )
+            return phone.adb(*args)
+
+        runner.adb_fn = adb
+        with self.assertRaises(StopRun) as raised:
+            runner.fail_if_command_failed("M7", "sessA", t0)
+        self.assertEqual(raised.exception.verdict, "fail")
+        self.assertIn("command-failed", raised.exception.detail)
+
+    def test_launch_players_timeout_does_not_abort_hook_recovery(self):
+        from subprocess import TimeoutExpired
+        clock = Clock()
+        phone = Phone(clock)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+
+        def adb(*args, timeout=25):
+            del timeout
+            if args and args[0] == "shell" and "adbtest-events" in args[1]:
+                return CompletedProcess(args, 0, "", "")
+            if args and args[0] == "shell" and "force-stop" in args[1]:
+                phone.shells.append(args[1])
+                return CompletedProcess(args, 0, "", "")
+            if args and args[0] == "logcat":
+                return CompletedProcess(args, 0, "", "")
+            return phone.adb(*args)
+
+        runner = ShortRun(
+            namespace(), directory.name, "6000.0.0f1",
+            now=clock.now, sleep=clock.sleep, adb=adb, copy_ios=phone.copy_ios,
+            follow_logcat=False, seed_android=phone.seed, poll_interval=0, echo=False,
+        )
+        phone.run = runner
+        with patch("short_mode.subprocess.run", side_effect=TimeoutExpired(["xcrun"], 20)):
+            self.assertEqual(runner.run(), 1)
+        host = runner.host_path.read_text(encoding="utf-8")
+        self.assertIn("ios launch failed: TimeoutExpired", host)
+        self.assertIn("STOPPED verdict=fail android hook-ready missing", host)
+        self.assertTrue(any("force-stop" in cmd for cmd in phone.shells))
+
+    def test_finish_gate_polls_android_events(self):
+        _, _, runner = self.make_runner()
+        calls = []
+        runner.poll_android = lambda: calls.append("android") or True
+        runner.poll_ios = lambda force=False, budget=None: calls.append(("ios", force)) or True
+        runner.finish_gate("P6", "s1", 0, 1, 1)
+        self.assertEqual(calls, ["android", ("ios", True)])
+
+    def test_missing_android_hook_force_stops_then_fails(self):
+        clock = Clock()
+        phone = Phone(clock)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+
+        def adb(*args, timeout=25):
+            del timeout
+            if args and args[0] == "shell" and "adbtest-events" in args[1]:
+                return CompletedProcess(args, 0, "", "")
+            if args and args[0] == "shell" and "force-stop" in args[1]:
+                phone.shells.append(args[1])
+                return CompletedProcess(args, 0, "", "")
+            if args and args[0] == "logcat":
+                return CompletedProcess(args, 0, "", "")
+            return phone.adb(*args)
+
+        runner = ShortRun(
+            namespace(), directory.name, "6000.0.0f1",
+            now=clock.now, sleep=clock.sleep, adb=adb, copy_ios=phone.copy_ios,
+            follow_logcat=False, seed_android=phone.seed, poll_interval=0, echo=False,
+        )
+        phone.run = runner
+        with patch("short_mode.subprocess.run", return_value=CompletedProcess(["xcrun"], 0, "", "")):
+            self.assertEqual(runner.run(), 1)
+        host = runner.host_path.read_text(encoding="utf-8")
+        self.assertIn("android hook-ready missing", host)
+        self.assertTrue(any("force-stop" in cmd for cmd in phone.shells))
 
 
 class CliTests(unittest.TestCase):

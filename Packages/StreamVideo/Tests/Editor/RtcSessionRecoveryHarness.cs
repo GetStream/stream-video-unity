@@ -283,6 +283,9 @@ namespace StreamVideo.Tests.Editor
 
         public void StallNextJoinResponses(int count = 1) => _stalledJoinCount += count;
 
+        public TaskCompletionSource<bool> StallNextSendAnswer()
+            => _sendAnswerGate = new TaskCompletionSource<bool>();
+
         public void ReleaseStalledJoinResponse()
         {
             var send = _sendStalledResponse ?? throw new InvalidOperationException("No stalled SFU join.");
@@ -497,6 +500,7 @@ namespace StreamVideo.Tests.Editor
         private readonly Queue<(ErrorCode code, WebsocketReconnectStrategy strategy, string message)> _joinRejections
             = new Queue<(ErrorCode, WebsocketReconnectStrategy, string)>();
         private int _stalledJoinCount;
+        private TaskCompletionSource<bool> _sendAnswerGate;
         private Action _sendStalledResponse;
         private int _updateMuteStatesFailuresLeft;
         private int _stalledUpdateMuteStatesLeft;
@@ -680,6 +684,14 @@ namespace StreamVideo.Tests.Editor
                 else if (path.EndsWith("/SendAnswer", StringComparison.Ordinal))
                 {
                     _owner.SendAnswerRequests.Add(SendAnswerRequest.Parser.ParseFrom(payload));
+                    var gate = _owner._sendAnswerGate;
+                    if (gate != null)
+                    {
+                        _owner._sendAnswerGate = null;
+                        using var registration = cancellationToken.Register(() => gate.TrySetCanceled(cancellationToken));
+                        await gate.Task;
+                    }
+
                     var answer = new SendAnswerResponse();
                     if (_owner.RetryableAnswerErrorsLeft > 0)
                     {

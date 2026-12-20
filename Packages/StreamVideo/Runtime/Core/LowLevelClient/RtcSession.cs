@@ -1767,6 +1767,7 @@ namespace StreamVideo.Core.LowLevelClient
 
         private bool CanAttemptFast(DateTime? now = null)
             => _requiredRecovery == WebsocketReconnectStrategy.Unspecified &&
+               _firstSubscriberAnswer != FirstSubscriberAnswer.Failed &&
                !SessionId.IsEmpty && ArePeerConnectionsHealthy() &&
                (!now.HasValue || !_connectionLostAt.HasValue ||
                 (now.Value - _connectionLostAt.Value).TotalSeconds <= _fastReconnectDeadlineSeconds);
@@ -2212,6 +2213,8 @@ namespace StreamVideo.Core.LowLevelClient
         private CancellationTokenSource _activeCallCts;
         
         private readonly ReconnectGuard _reconnectGuard = new ReconnectGuard();
+        private enum FirstSubscriberAnswer { Pending, Failed, Succeeded }
+        private FirstSubscriberAnswer _firstSubscriberAnswer;
         private SemaphoreSlim _subscriberNegotiationLock = new SemaphoreSlim(1, 1);
         private CancellationTokenSource _subscriberSignaling;
         private FastSubscriberRecovery _fastSubscriber;
@@ -2733,6 +2736,10 @@ namespace StreamVideo.Core.LowLevelClient
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     await NegotiateSubscriberOfferAsync(subscriberOffer, cancellationToken);
+                    if (subscriber != null && subscriber == Subscriber && !cancellationToken.IsCancellationRequested)
+                    {
+                        _firstSubscriberAnswer = FirstSubscriberAnswer.Succeeded;
+                    }
                 }
                 finally
                 {
@@ -2755,6 +2762,13 @@ namespace StreamVideo.Core.LowLevelClient
                 if (recovery != null && recovery == _fastSubscriber)
                 {
                     RequireRecovery(WebsocketReconnectStrategy.Rejoin);
+                }
+                else if (recovery == null && subscriber != null && subscriber == Subscriber &&
+                         _firstSubscriberAnswer == FirstSubscriberAnswer.Pending)
+                {
+                    // A local description does not mean the SFU accepted the answer.
+                    // A later successful offer on this peer can still cancel the pending recovery.
+                    _firstSubscriberAnswer = FirstSubscriberAnswer.Failed;
                 }
                 _subscriberTracer?.Trace(PeerConnectionTraceKey.NegotiateErrorSubmit, e.Message ?? "unknown");
                 _logs.Exception(e);
@@ -3005,6 +3019,14 @@ namespace StreamVideo.Core.LowLevelClient
         {
             var pendingRequest = _pendingReconnectRequest;
             _pendingReconnectRequest = default;
+
+            // Offers can fail during join, including while a REJOIN still owns the guard.
+            // An existing request already replaces this peer (CanAttemptFast rejects it).
+            if (_firstSubscriberAnswer == FirstSubscriberAnswer.Failed && !pendingRequest.HasValue &&
+                CallState == CallingState.Joined && !IsJoinInProgress && !IsReconnectInProgress && !_stopRequestedDuringJoin)
+            {
+                pendingRequest = (WebsocketReconnectStrategy.Rejoin, "Subscriber negotiation failed");
+            }
 
             if (pendingRequest.HasValue)
             {
@@ -4338,6 +4360,7 @@ namespace StreamVideo.Core.LowLevelClient
             subscriber.ReconnectionNeeded -= OnReconnectionNeeded;
             subscriber.IceFailed -= OnIceFailed;
             Subscriber = null;
+            _firstSubscriberAnswer = FirstSubscriberAnswer.Pending;
             return subscriber;
         }
 

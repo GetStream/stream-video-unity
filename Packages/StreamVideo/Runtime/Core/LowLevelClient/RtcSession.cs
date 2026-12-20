@@ -225,6 +225,10 @@ namespace StreamVideo.Core.LowLevelClient
 
                 _logs.Info($"Call state changed from: `{prevState}` to: `{value}`");
                 CallStateChanged?.Invoke(prevState, value);
+                if (value == CallingState.Joined)
+                {
+                    ResumePendingMuteRetries();
+                }
             }
         }
 
@@ -244,6 +248,10 @@ namespace StreamVideo.Core.LowLevelClient
         internal const double DefaultSfuJoinTimeoutSeconds = 5.0;
 
         internal double SfuJoinTimeoutSeconds { get; set; } = DefaultSfuJoinTimeoutSeconds;
+
+        internal const double DefaultSfuRpcTimeoutSeconds = 10.0;
+
+        internal double SfuRpcTimeoutSeconds { get; set; } = DefaultSfuRpcTimeoutSeconds;
 
         internal bool EnableFastToRejoinEscalation { get; set; } = true;
 
@@ -611,6 +619,27 @@ namespace StreamVideo.Core.LowLevelClient
             return joinCallData.CloneWithMigratingFrom(sfuId, seenSfuIds);
         }
 
+        private static void SeedSeenSfuIds(IList<string> seenSfuIds, JoinCallData joinCallData)
+        {
+            if (joinCallData.MigratingFromSfuList != null)
+            {
+                for (var i = 0; i < joinCallData.MigratingFromSfuList.Count; i++)
+                {
+                    var sfuId = joinCallData.MigratingFromSfuList[i];
+                    if (!string.IsNullOrEmpty(sfuId) && !seenSfuIds.Contains(sfuId))
+                    {
+                        seenSfuIds.Add(sfuId);
+                    }
+                }
+            }
+
+            if (!string.IsNullOrEmpty(joinCallData.MigratingFromSfu) &&
+                !seenSfuIds.Contains(joinCallData.MigratingFromSfu))
+            {
+                seenSfuIds.Add(joinCallData.MigratingFromSfu);
+            }
+        }
+
         internal static bool IsImmediateSfuExclusion(Exception exception)
         {
             return exception is SfuJoinException joinError && SfuJoinException.IsJoinErrorCode(joinError.Code);
@@ -716,6 +745,13 @@ namespace StreamVideo.Core.LowLevelClient
 
             try
             {
+                // FAST can reuse healthy signaling and skip the mute resend. Keep any pending
+                // retry until we know that this attempt will replace the socket.
+                if (!isFast)
+                {
+                    CancelMuteStateRetry();
+                }
+
                 if (isRejoin || isMigration || isFast)
                 {
                     CaptureAnnouncedTracksForReconnect();
@@ -815,6 +851,11 @@ namespace StreamVideo.Core.LowLevelClient
 
                 if (startNewSfuWsSession)
                 {
+                    if (isFast)
+                    {
+                        CancelMuteStateRetry();
+                    }
+
                     _logs.WarningIfDebug($"{nameof(DoJoin)} - Create new SFU Session");
                     CreateNewSfuWebSocket(out previousSfuWebSocket);
 
@@ -932,30 +973,47 @@ namespace StreamVideo.Core.LowLevelClient
 
                     _fastReconnectDeadlineSeconds = joinResponse.FastReconnectDeadlineSeconds;
 
-                    if (startNewPeerConnections)
+                    using var postJoinCts = CancellationTokenSource.CreateLinkedTokenSource(joinCallToken);
+                    _postJoinSfuDisconnectCts = postJoinCts;
+                    try
                     {
-                        _logs.WarningIfDebug($"{nameof(DoJoin)} - startNewPeerConnections, _publisherAudioTrackIsEnabled: {_publisherAudioTrackIsEnabled}, _publisherVideoTrackIsEnabled: {_publisherVideoTrackIsEnabled}");
-                        // Only init publisher tracks for new Publisher
-                        
-                        await Publisher.InitPublisherTracksAsync();
-                        await NotifyCurrentMuteStatesAsync(joinCallToken);
-
-                        // Handle tracks subscriptions for already present participants
-                        foreach (var participant in ActiveCall.Participants)
+                        if (startNewPeerConnections)
                         {
-                            if (!participant.IsLocalParticipant)
-                            {
-                                NotifyParticipantJoined(participant.SessionId);
-                            }
-                        }
+                            _logs.WarningIfDebug($"{nameof(DoJoin)} - startNewPeerConnections, _publisherAudioTrackIsEnabled: {_publisherAudioTrackIsEnabled}, _publisherVideoTrackIsEnabled: {_publisherVideoTrackIsEnabled}");
+                            // Only init publisher tracks for new Publisher
 
-                        QueueTracksSubscriptionRequest();
+                            await Publisher.InitPublisherTracksAsync();
+                            await NotifyCurrentMuteStatesAsync(postJoinCts.Token);
+
+                            // Handle tracks subscriptions for already present participants
+                            foreach (var participant in ActiveCall.Participants)
+                            {
+                                if (!participant.IsLocalParticipant)
+                                {
+                                    NotifyParticipantJoined(participant.SessionId);
+                                }
+                            }
+
+                            QueueTracksSubscriptionRequest();
+                        }
+                        else
+                        {
+                            // FAST keeps the publisher. A mute that failed while the previous socket was
+                            // closing is not on this socket, and the SFU keeps the last mute it applied.
+                            await NotifyCurrentMuteStatesAsync(postJoinCts.Token);
+                        }
                     }
-                    else
+                    catch (OperationCanceledException) when (postJoinCts.IsCancellationRequested &&
+                                                             !joinCallToken.IsCancellationRequested)
                     {
-                        // FAST keeps the publisher. A mute that failed while the previous socket was
-                        // closing is not on this socket, and the SFU keeps the last mute it applied.
-                        await NotifyCurrentMuteStatesAsync(joinCallToken);
+                        throw new Exception("SFU WebSocket disconnected before the join completed");
+                    }
+                    finally
+                    {
+                        if (ReferenceEquals(_postJoinSfuDisconnectCts, postJoinCts))
+                        {
+                            _postJoinSfuDisconnectCts = null;
+                        }
                     }
                 }
                 else
@@ -1384,6 +1442,7 @@ namespace StreamVideo.Core.LowLevelClient
                     _activeCallCts.Cancel();
                 }
 
+                CancelMuteStateRetry();
                 _migrationCompleteTcs?.TrySetCanceled();
 
                 if (ActiveCall != null)
@@ -1722,6 +1781,7 @@ namespace StreamVideo.Core.LowLevelClient
 
         private bool CanAttemptFast(DateTime? now = null)
             => _requiredRecovery == WebsocketReconnectStrategy.Unspecified &&
+               _firstSubscriberAnswer != FirstSubscriberAnswer.Failed &&
                !SessionId.IsEmpty && ArePeerConnectionsHealthy() &&
                (!now.HasValue || !_connectionLostAt.HasValue ||
                 (now.Value - _connectionLostAt.Value).TotalSeconds <= _fastReconnectDeadlineSeconds);
@@ -1824,6 +1884,8 @@ namespace StreamVideo.Core.LowLevelClient
                 var attempt = 0;
                 var now = _timeService.UtcNow;
                 _connectionLostAt ??= now;
+                var joinFailsPerSfu = new Dictionary<string, int>();
+                var seenSfuIds = new List<string>();
 
                 do
                 {
@@ -1862,6 +1924,15 @@ namespace StreamVideo.Core.LowLevelClient
                     try
                     {
                         _logs.Info("Reconnect with strategy: " + _reconnectStrategy);
+
+                        if (_reconnectStrategy == WebsocketReconnectStrategy.Migrate)
+                        {
+                            StoreJoinCallData(WithMigrationSource(_joinCallData, CurrentSfuEdgeName));
+                        }
+                        if (isRejoinOrMigrate)
+                        {
+                            _lastJoinCallCredentials = null;
+                        }
 
                         switch (_reconnectStrategy)
                         {
@@ -1940,17 +2011,30 @@ namespace StreamVideo.Core.LowLevelClient
                             return;
                         }
 
+                        var wasMigrating = _reconnectStrategy == WebsocketReconnectStrategy.Migrate;
+                        var wasRejoinOrMigrate = _reconnectStrategy == WebsocketReconnectStrategy.Rejoin || wasMigrating;
+                        var immediateExclusion = IsImmediateSfuExclusion(e);
+                        if (wasMigrating)
+                        {
+                            StoreJoinCallData(WithMigrationSource(_joinCallData, CurrentSfuEdgeName));
+                        }
+                        if (wasRejoinOrMigrate ||
+                            (immediateExclusion && _requiredRecovery != WebsocketReconnectStrategy.Unspecified))
+                        {
+                            SeedSeenSfuIds(seenSfuIds, CurrentJoinCallData);
+                            StoreJoinCallData(ApplySfuJoinFailure(
+                                joinFailsPerSfu,
+                                seenSfuIds,
+                                CurrentJoinCallData,
+                                LastJoinedSfuEdgeName,
+                                immediateExclusion));
+                        }
+
                         await ReconnectRetryDelay(attempt);
 
                         if (CallState == CallingState.Leaving || CallState == CallingState.Left)
                         {
                             break;
-                        }
-
-                        var wasMigrating = _reconnectStrategy == WebsocketReconnectStrategy.Migrate;
-                        if (wasMigrating)
-                        {
-                            StoreJoinCallData(WithMigrationSource(_joinCallData, CurrentSfuEdgeName));
                         }
 
                         now = _timeService.UtcNow;
@@ -2121,6 +2205,13 @@ namespace StreamVideo.Core.LowLevelClient
 
         private int _audioMuteGeneration;
         private int _videoMuteGeneration;
+        private bool _audioMuteRetryPending;
+        private bool _videoMuteRetryPending;
+        private bool _audioMuteRetryRunning;
+        private bool _videoMuteRetryRunning;
+        private int _audioMuteRetryRunId;
+        private int _videoMuteRetryRunId;
+        private CancellationTokenSource _muteRetryCts;
         private bool _wasApplicationFocused;
 
         private AudioSource _audioInput;
@@ -2132,9 +2223,12 @@ namespace StreamVideo.Core.LowLevelClient
         private bool _nativeAudioPlaybackOpen;
 
         private CancellationTokenSource _joinCallCts;
+        private CancellationTokenSource _postJoinSfuDisconnectCts;
         private CancellationTokenSource _activeCallCts;
         
         private readonly ReconnectGuard _reconnectGuard = new ReconnectGuard();
+        private enum FirstSubscriberAnswer { Pending, Failed, Succeeded }
+        private FirstSubscriberAnswer _firstSubscriberAnswer;
         private SemaphoreSlim _subscriberNegotiationLock = new SemaphoreSlim(1, 1);
         private CancellationTokenSource _subscriberSignaling;
         private FastSubscriberRecovery _fastSubscriber;
@@ -2229,6 +2323,8 @@ namespace StreamVideo.Core.LowLevelClient
                 _activeCallCts.Dispose();
                 _activeCallCts = null;
             }
+
+            CancelMuteStateRetry();
 
             _trackSubscriptionRequested = false;
             _trackSubscriptionRequestInProgress = false;
@@ -2650,6 +2746,10 @@ namespace StreamVideo.Core.LowLevelClient
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     await NegotiateSubscriberOfferAsync(subscriberOffer, cancellationToken);
+                    if (subscriber != null && subscriber == Subscriber && !cancellationToken.IsCancellationRequested)
+                    {
+                        _firstSubscriberAnswer = FirstSubscriberAnswer.Succeeded;
+                    }
                 }
                 finally
                 {
@@ -2672,6 +2772,13 @@ namespace StreamVideo.Core.LowLevelClient
                 if (recovery != null && recovery == _fastSubscriber)
                 {
                     RequireRecovery(WebsocketReconnectStrategy.Rejoin);
+                }
+                else if (recovery == null && subscriber != null && subscriber == Subscriber &&
+                         _firstSubscriberAnswer == FirstSubscriberAnswer.Pending)
+                {
+                    // A local description does not mean the SFU accepted the answer.
+                    // A later successful offer on this peer can still cancel the pending recovery.
+                    _firstSubscriberAnswer = FirstSubscriberAnswer.Failed;
                 }
                 _subscriberTracer?.Trace(PeerConnectionTraceKey.NegotiateErrorSubmit, e.Message ?? "unknown");
                 _logs.Exception(e);
@@ -2797,7 +2904,10 @@ namespace StreamVideo.Core.LowLevelClient
             // Optionally available. Read TrackUnpublished.participant comment in events.proto
             var participantSfuDto = trackPublished.Participant;
 
-            UpdateParticipantTracksState(userId, sessionId, type, isEnabled: true, updateLocalParticipantState: true,
+            // A local TrackPublished is an echo of our own publish or unmute. Applying it to local
+            // publisher state lets a late echo (for example from a resume unsuspend) undo a newer
+            // local disable.
+            UpdateParticipantTracksState(userId, sessionId, type, isEnabled: true, updateLocalParticipantState: false,
                 out var participant);
 
             participant = EnsureParticipantFromSfuDto(participant, participantSfuDto);
@@ -2830,28 +2940,32 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
-            if (participant.IsLocalParticipant && updateLocalParticipantState)
+            if (participant.IsLocalParticipant)
             {
-                //StreamTODO: most probably expose RtcSession TrackStateChanged event so that AudioDeviceManager can subscribe
-
-                switch (trackType)
+                if (updateLocalParticipantState)
                 {
-                    case TrackType.Unspecified:
-                        break;
-                    case TrackType.Audio:
-                        TrySetPublisherAudioTrackEnabled(isEnabled);
-                        break;
-                    case TrackType.Video:
-                        TrySetPublisherVideoTrackEnabled(isEnabled);
-                        break;
-                    case TrackType.ScreenShare:
-                        break;
-                    case TrackType.ScreenShareAudio:
-                        break;
-                    default:
-                        throw new ArgumentOutOfRangeException(nameof(trackType), trackType, null);
+                    //StreamTODO: most probably expose RtcSession TrackStateChanged event so that AudioDeviceManager can subscribe
+
+                    switch (trackType)
+                    {
+                        case TrackType.Unspecified:
+                            break;
+                        case TrackType.Audio:
+                            TrySetPublisherAudioTrackEnabled(isEnabled);
+                            break;
+                        case TrackType.Video:
+                            TrySetPublisherVideoTrackEnabled(isEnabled);
+                            break;
+                        case TrackType.ScreenShare:
+                            break;
+                        case TrackType.ScreenShareAudio:
+                            break;
+                        default:
+                            throw new ArgumentOutOfRangeException(nameof(trackType), trackType, null);
+                    }
                 }
 
+                ActiveCall.NotifyTrackStateChanged(participant, trackType, isEnabled);
                 return;
             }
 
@@ -2915,6 +3029,14 @@ namespace StreamVideo.Core.LowLevelClient
         {
             var pendingRequest = _pendingReconnectRequest;
             _pendingReconnectRequest = default;
+
+            // Offers can fail during join, including while a REJOIN still owns the guard.
+            // An existing request already replaces this peer (CanAttemptFast rejects it).
+            if (_firstSubscriberAnswer == FirstSubscriberAnswer.Failed && !pendingRequest.HasValue &&
+                CallState == CallingState.Joined && !IsJoinInProgress && !IsReconnectInProgress && !_stopRequestedDuringJoin)
+            {
+                pendingRequest = (WebsocketReconnectStrategy.Rejoin, "Subscriber negotiation failed");
+            }
 
             if (pendingRequest.HasValue)
             {
@@ -3126,23 +3248,42 @@ namespace StreamVideo.Core.LowLevelClient
         private void SendLatestMuteState(TrackType trackType, bool isEnabled)
         {
             var generation = trackType == TrackType.Video ? ++_videoMuteGeneration : ++_audioMuteGeneration;
-            SendMuteStateIfLatestAsync(trackType, isEnabled, generation).LogIfFailed();
+            SendMuteStateIfLatestAsync(trackType, isEnabled, generation, GetCurrentCancellationTokenOrDefault())
+                .LogIfFailed();
         }
 
         /// <summary>
         /// A background mute can complete after the foreground unmute. Only the newest
         /// generation is sent, and a stale response re-sends the current state.
+        /// A transient failure is retried while the call is joining or joined, because the SFU
+        /// keeps the last mute it applied and SetPublisher does not clear it.
         /// </summary>
-        private async Task SendMuteStateIfLatestAsync(TrackType trackType, bool isEnabled, int generation)
+        private async Task SendMuteStateIfLatestAsync(TrackType trackType, bool isEnabled, int generation,
+            CancellationToken cancellationToken)
         {
-            if (!IsLatestMuteGeneration(trackType, generation))
+            if (ActiveCall == null || !IsLatestMuteGeneration(trackType, generation))
             {
                 return;
             }
 
+            // A pending timer must not duplicate a newer send while it is in flight.
+            SetMuteRetryPending(trackType, false);
             _logs.InfoIfDebug("[Mute] Sending " + trackType + " muted=" + !isEnabled + " generation="
                               + generation);
-            var applied = await UpdateMuteStateAsync(trackType, isEnabled);
+            UpdateMuteStatesResponse response;
+            try
+            {
+                response = await UpdateMuteStateAsync(trackType, isEnabled, cancellationToken);
+            }
+            catch (Exception e) when (!cancellationToken.IsCancellationRequested)
+            {
+                if (IsLatestMuteGeneration(trackType, generation))
+                {
+                    SetMuteRetryPending(trackType, IsRetryableMuteFailure(e));
+                }
+
+                throw;
+            }
 
             if (!IsLatestMuteGeneration(trackType, generation))
             {
@@ -3153,13 +3294,14 @@ namespace StreamVideo.Core.LowLevelClient
                     ? IsPublisherVideoPublished
                     : IsPublisherAudioPublished;
                 var latestGeneration = trackType == TrackType.Video ? _videoMuteGeneration : _audioMuteGeneration;
-                await SendMuteStateIfLatestAsync(trackType, latestEnabled, latestGeneration);
+                await SendMuteStateIfLatestAsync(trackType, latestEnabled, latestGeneration, cancellationToken);
                 return;
             }
 
-            if (!applied)
+            SetMuteRetryPending(trackType, IsRetryableSfuError(response.Error));
+            if (response.Error != null)
             {
-                _logs.Warning("[Mute] " + trackType + " mute was not applied, generation " + generation);
+                _logs.Warning("[Mute] " + trackType + " mute rejected: " + response.Error.Message);
                 return;
             }
 
@@ -3174,15 +3316,29 @@ namespace StreamVideo.Core.LowLevelClient
             => IsLatestMuteGeneration(generation,
                 trackType == TrackType.Video ? _videoMuteGeneration : _audioMuteGeneration);
 
-        private async Task<bool> UpdateMuteStateAsync(TrackType trackType, bool isEnabled)
+        private static bool IsRetryableMuteFailure(Exception exception)
         {
-            if (ActiveCall == null)
+            // Non-2xx Twirp responses throw instead of returning an SFU error with ShouldRetry.
+            // GeneratedAPI.createException uses Enum.TryParse, which resets unrecognized codes to NoError.
+            if (exception is GeneratedAPI.Exception rpcError)
             {
-                return false;
+                return rpcError.Type == GeneratedAPI.ErrorCode.Unavailable ||
+                       rpcError.Type == GeneratedAPI.ErrorCode.Deadline_Exceeded ||
+                       rpcError.Type == GeneratedAPI.ErrorCode.Resource_Exhausted ||
+                       rpcError.Type == GeneratedAPI.ErrorCode.Aborted ||
+                       rpcError.Type == GeneratedAPI.ErrorCode.Internal ||
+                       rpcError.Type == GeneratedAPI.ErrorCode.Unknown ||
+                       rpcError.Type == GeneratedAPI.ErrorCode.NoError;
             }
 
-            var cancellationToken = _joinCallCts?.Token ?? default;
-            var muteResponse = await RpcCallAsync(new UpdateMuteStatesRequest
+            return exception is HttpRequestException || exception is TimeoutException ||
+                   exception is OperationCanceledException || exception is System.IO.IOException;
+        }
+
+        private Task<UpdateMuteStatesResponse> UpdateMuteStateAsync(TrackType trackType, bool isEnabled,
+            CancellationToken cancellationToken)
+        {
+            return RpcCallAsync(new UpdateMuteStatesRequest
                 {
                     SessionId = SessionId.ToString(),
                     MuteStates =
@@ -3195,14 +3351,6 @@ namespace StreamVideo.Core.LowLevelClient
                     }
                 }, GeneratedAPI.UpdateMuteStates, nameof(GeneratedAPI.UpdateMuteStates), cancellationToken,
                 response => response.Error);
-
-            if (muteResponse?.Error == null)
-            {
-                return true;
-            }
-
-            _logs.Warning("[Mute] " + trackType + " mute rejected: " + muteResponse.Error.Message);
-            return false;
         }
 
         private async Task NotifyCurrentMuteStatesAsync(CancellationToken joinCallToken)
@@ -3221,18 +3369,171 @@ namespace StreamVideo.Core.LowLevelClient
 
         /// <summary>
         /// A failed resend must not fail the join or skip the other track. Only a cancelled join propagates.
+        /// SendMuteStateIfLatestAsync owns the retry decision for the current generation.
         /// </summary>
         private async Task TryResendMuteStateAsync(TrackType trackType, bool isEnabled, int generation,
             CancellationToken joinCallToken)
         {
             try
             {
-                await SendMuteStateIfLatestAsync(trackType, isEnabled, generation);
+                await SendMuteStateIfLatestAsync(trackType, isEnabled, generation, joinCallToken);
             }
             catch (Exception e) when (!joinCallToken.IsCancellationRequested)
             {
                 _logs.Warning("[Mute] Resending " + trackType + " mute state failed: " + e.Message);
             }
+        }
+
+        private static readonly TimeSpan MuteStateRetryDelay = TimeSpan.FromMilliseconds(500);
+
+        private bool CanSyncMuteState
+            => ActiveCall != null && !_stopRequestedDuringJoin &&
+               (CallState == CallingState.Joined || CallState == CallingState.Joining);
+
+        private bool CanRetainMuteRetry
+            => CanSyncMuteState ||
+               (ActiveCall != null && !_stopRequestedDuringJoin &&
+                (CallState == CallingState.Reconnecting || CallState == CallingState.Migrating));
+
+        private bool IsMuteRetryPending(TrackType trackType)
+            => trackType == TrackType.Video ? _videoMuteRetryPending : _audioMuteRetryPending;
+
+        private void SetMuteRetryPending(TrackType trackType, bool pending)
+        {
+            pending = pending && CanRetainMuteRetry;
+            if (trackType == TrackType.Video)
+            {
+                _videoMuteRetryPending = pending;
+            }
+            else
+            {
+                _audioMuteRetryPending = pending;
+            }
+
+            if (!pending || !CanSyncMuteState)
+            {
+                return;
+            }
+
+            int runId;
+            if (trackType == TrackType.Video)
+            {
+                if (_videoMuteRetryRunning)
+                {
+                    return;
+                }
+
+                _videoMuteRetryRunning = true;
+                runId = ++_videoMuteRetryRunId;
+            }
+            else
+            {
+                if (_audioMuteRetryRunning)
+                {
+                    return;
+                }
+
+                _audioMuteRetryRunning = true;
+                runId = ++_audioMuteRetryRunId;
+            }
+
+            RetryMuteStateAsync(trackType, runId).LogIfFailed();
+        }
+
+        private async Task RetryMuteStateAsync(TrackType trackType, int runId)
+        {
+            var retryToken = EnsureMuteRetryToken();
+            try
+            {
+                while (CanSyncMuteState && IsMuteRetryPending(trackType))
+                {
+                    try
+                    {
+                        await DelayAsync(MuteStateRetryDelay, retryToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+
+                    if (!CanSyncMuteState || !IsMuteRetryPending(trackType) || retryToken.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
+                    var enabled = trackType == TrackType.Video
+                        ? IsPublisherVideoPublished
+                        : IsPublisherAudioPublished;
+                    var generation = trackType == TrackType.Video ? _videoMuteGeneration : _audioMuteGeneration;
+                    _logs.Warning("[Mute] Retrying " + trackType + " muted=" + !enabled + " generation="
+                                  + generation);
+                    try
+                    {
+                        await SendMuteStateIfLatestAsync(trackType, enabled, generation, retryToken);
+                    }
+                    catch (Exception e) when (!retryToken.IsCancellationRequested)
+                    {
+                        _logs.Warning("[Mute] Retrying " + trackType + " mute state failed: " + e.Message);
+                    }
+                }
+            }
+            finally
+            {
+                var isCurrentRun = trackType == TrackType.Video
+                    ? runId == _videoMuteRetryRunId
+                    : runId == _audioMuteRetryRunId;
+                if (isCurrentRun)
+                {
+                    if (trackType == TrackType.Video)
+                    {
+                        _videoMuteRetryRunning = false;
+                    }
+                    else
+                    {
+                        _audioMuteRetryRunning = false;
+                    }
+                }
+            }
+        }
+
+        private CancellationToken EnsureMuteRetryToken()
+        {
+            if (_muteRetryCts == null)
+            {
+                _muteRetryCts = new CancellationTokenSource();
+            }
+
+            return _muteRetryCts.Token;
+        }
+
+        private void ResumePendingMuteRetries()
+        {
+            if (_audioMuteRetryPending)
+            {
+                SetMuteRetryPending(TrackType.Audio, true);
+            }
+
+            if (_videoMuteRetryPending)
+            {
+                SetMuteRetryPending(TrackType.Video, true);
+            }
+        }
+
+        private void CancelMuteStateRetry()
+        {
+            _audioMuteRetryPending = false;
+            _videoMuteRetryPending = false;
+            _audioMuteRetryRunning = false;
+            _videoMuteRetryRunning = false;
+
+            if (_muteRetryCts == null)
+            {
+                return;
+            }
+
+            // Keep the source alive until the retry loop observes cancellation.
+            _muteRetryCts.Cancel();
+            _muteRetryCts = null;
         }
 
         /// <summary>
@@ -3581,7 +3882,9 @@ namespace StreamVideo.Core.LowLevelClient
 
             var httpClient = _httpClient;
             var sessionVersion = SessionVersion;
-            var response = await RunSfuRpcWithRetryAsync(ct => rpcCallAsync(httpClient, request, ct), getError,
+            var response = await RunSfuRpcWithRetryAsync(
+                ct => ExecuteSfuRpcAttemptWithTimeoutAsync(httpClient, request, rpcCallAsync, debugRequestName, ct),
+                getError,
                 allowRetry: debugRequestName != nameof(GeneratedAPI.SendStats),
                 isSameSession: () => SessionVersion == sessionVersion && _httpClient == httpClient,
                 delayAsync: DelayAsync, fastFailureLimit: SfuRpcFastFailureLimit, logs: _logs,
@@ -3622,6 +3925,77 @@ namespace StreamVideo.Core.LowLevelClient
 #endif
 
             return response;
+        }
+
+        private async Task<TResponse> ExecuteSfuRpcAttemptWithTimeoutAsync<TRequest, TResponse>(
+            HttpClient httpClient,
+            TRequest request,
+            Func<HttpClient, TRequest, CancellationToken, Task<TResponse>> rpcCallAsync,
+            string debugRequestName,
+            CancellationToken cancellationToken)
+        {
+            CancellationTokenSource postJoinLinkCts = null;
+            var effectiveToken = cancellationToken;
+            if (debugRequestName != nameof(GeneratedAPI.SendStats) && _postJoinSfuDisconnectCts != null)
+            {
+                postJoinLinkCts = CancellationTokenSource.CreateLinkedTokenSource(
+                    cancellationToken, _postJoinSfuDisconnectCts.Token);
+                effectiveToken = postJoinLinkCts.Token;
+            }
+
+            using (postJoinLinkCts)
+            {
+                var timeoutSeconds = SfuRpcTimeoutSeconds;
+                if (timeoutSeconds <= 0)
+                {
+                    return await rpcCallAsync(httpClient, request, effectiveToken);
+                }
+
+                var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(effectiveToken);
+                using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(effectiveToken);
+                Task<TResponse> rpcTask;
+                try
+                {
+                    rpcTask = rpcCallAsync(httpClient, request, timeoutCts.Token);
+                }
+                catch
+                {
+                    timeoutCts.Dispose();
+                    throw;
+                }
+
+                if (rpcTask.IsCompleted)
+                {
+                    delayCts.Cancel();
+                    timeoutCts.Dispose();
+                    return await rpcTask;
+                }
+
+                var timeoutTask = DelayAsync(TimeSpan.FromSeconds(timeoutSeconds), delayCts.Token);
+                var completedTask = await Task.WhenAny(rpcTask, timeoutTask);
+                if (completedTask == rpcTask || rpcTask.IsCompleted)
+                {
+                    delayCts.Cancel();
+                    timeoutCts.Dispose();
+                    return await rpcTask;
+                }
+
+                timeoutCts.Cancel();
+                _ = rpcTask.ContinueWith(
+                    (t, state) =>
+                    {
+                        _ = t.Exception;
+                        ((CancellationTokenSource)state).Dispose();
+                    },
+                    timeoutCts,
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+
+                effectiveToken.ThrowIfCancellationRequested();
+                throw new TimeoutException(
+                    $"SFU RPC {debugRequestName} timed out after {timeoutSeconds:0.##}s.");
+            }
         }
 
         internal const int SfuRpcMaxAttempts = 3;
@@ -4010,6 +4384,7 @@ namespace StreamVideo.Core.LowLevelClient
             subscriber.ReconnectionNeeded -= OnReconnectionNeeded;
             subscriber.IceFailed -= OnIceFailed;
             Subscriber = null;
+            _firstSubscriberAnswer = FirstSubscriberAnswer.Pending;
             return subscriber;
         }
 
@@ -4218,6 +4593,12 @@ namespace StreamVideo.Core.LowLevelClient
             {
                 // SFU WS closed before we finished joining
                 case CallingState.Joining:
+                    _postJoinSfuDisconnectCts?.Cancel();
+#if STREAM_DEBUG_ENABLED
+                    _logs.Info(
+                        $"[RtcSession] OnSfuWebSocketDisconnected - ignored in state: " + CallState);
+#endif
+                    return;
 
                 // SFU WS closed due to unsuccessful join
                 case CallingState.Idle:

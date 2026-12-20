@@ -565,7 +565,7 @@ class ShortRun:
             if pred():
                 return True
             self.sleep(poll)
-        self.poll_ios()
+        self.poll_ios(budget=1)
         return bool(pred())
 
     def hold(self, seconds):
@@ -581,12 +581,12 @@ class ShortRun:
     def wait_fresh_remote(self, marker, timeout=8):
         end = self.now() + timeout
         while self.now() < end:
-            self.poll_ios(force=True)
+            self.poll_ios(force=True, budget=end - self.now())
             remote = self.logs.remote()
             if fresher(remote, marker):
                 return remote
             self.sleep(0.4)
-        self.poll_ios(force=True)
+        self.poll_ios(force=True, budget=1)
         remote = self.logs.remote()
         return remote if fresher(remote, marker) else None
 

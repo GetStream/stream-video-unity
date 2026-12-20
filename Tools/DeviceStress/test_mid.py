@@ -636,6 +636,44 @@ class MidRunTests(unittest.TestCase):
         self.assertEqual(runner.ios_log_name, "adbtest-events")
         self.assertNotIn("ios-log-fallback session log", runner.preamble)
 
+    def test_wait_fresh_remote_keeps_a_hung_copy_inside_the_timeout(self):
+        clock, _, runner = self.seeded_runner()
+        marker = runner.mark_remote()
+        budgets = []
+
+        def hung_copy(name, dest, budget=None):
+            del name, dest
+            budgets.append(budget)
+            clock.sleep(32 if budget is None else budget)
+            raise TimeoutExpired(["devicectl"], budget or 32)
+
+        runner.copy_ios_fn = None
+        runner.copy_ios_file = hung_copy
+        start = clock.now()
+        remote = runner.wait_fresh_remote(marker, timeout=8)
+        self.assertIsNone(remote)
+        self.assertTrue(budgets)
+        self.assertTrue(all(budget is not None and budget <= 8 for budget in budgets))
+        self.assertLess(clock.now() - start, 20)
+
+    def test_wait_until_trailing_poll_stays_inside_a_short_budget(self):
+        clock, _, runner = self.seeded_runner()
+        budgets = []
+
+        def hung_copy(name, dest, budget=None):
+            del name, dest
+            budgets.append(budget)
+            clock.sleep(32 if budget is None else budget)
+            raise TimeoutExpired(["devicectl"], budget or 32)
+
+        runner.copy_ios_fn = None
+        runner.copy_ios_file = hung_copy
+        start = clock.now()
+        self.assertFalse(runner.wait_until(lambda: False, 8))
+        self.assertTrue(budgets)
+        self.assertTrue(all(budget is not None and budget <= 8 for budget in budgets))
+        self.assertLess(clock.now() - start, 20)
+
 
 class CliTests(unittest.TestCase):
     def test_mid_full_and_long_dispatch_to_the_spec_runner(self):

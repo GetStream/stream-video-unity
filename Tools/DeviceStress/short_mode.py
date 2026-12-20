@@ -489,8 +489,6 @@ class ShortRun:
             same_prefix = (not self.file_head) or data.startswith(self.file_head)
             rewritten = bool(self.file_head) and not same_prefix
             if rewritten or len(data) < self.ios_seen:
-                if not rewritten and same_prefix:
-                    return True
                 self.log("ios events file truncated; reading from the start")
                 self.ios_seen = 0
                 self.file_head = ""
@@ -513,9 +511,10 @@ class ShortRun:
             self.copy_lock.release()
 
     def copy_ios_file(self, name, dest):
-        from run import copy_ios_container
+        from run import IOS_COPY_BUDGET, copy_ios_container
         return copy_ios_container(
             self.args.ios, self.args.bundle, "Documents/" + name, dest,
+            budget=IOS_COPY_BUDGET,
         )
 
     def copy_session_log(self, dest):
@@ -589,9 +588,9 @@ class ShortRun:
         return failed
 
     def finish_gate(self, step, session_before, rc, want_audio, want_video):
+        self.poll_ios(force=True)
         if rc == 0:
             return
-        self.poll_ios(force=True)
         if rc == 1:
             reason = hard_fail_reason(self.logs.remote(), want_audio, want_video)
             self.fail(step, session_before, reason or "media gate failed")
@@ -720,7 +719,6 @@ class ShortRun:
                     self.log("media-verdict step=%s rc=2 window already closed" % step)
                 else:
                     media_rc = self.gate(step, want_audio, want_video, remaining)
-                    self.poll_ios(force=True)
                 self.finish_gate(step, session_before, media_rc, want_audio, want_video)
                 now = self.now()
                 local = self.logs.local()
@@ -1839,9 +1837,10 @@ class ShortRun:
             raise StopRun("fail", "P2 no local line after status")
         self.verdict_row("P2", "pass", self.current_session(), "na")
 
+        self.poll_ios(force=True)
         remote = self.logs.remote()
         if not flags_ok(remote, 1, 1):
-            self.fail("P3", self.current_session(), "ios remote is not audio=1 video=1 with both tracks")
+            self.fail_or_copy_down("P3", self.current_session(), "ios remote is not audio=1 video=1 with both tracks")
         self.log("P3 ios remote has audio=1 video=1 and both tracks")
         rc = self.gate("P3", 1, 1, 20)
         self.finish_gate("P3", self.current_session(), rc, 1, 1)

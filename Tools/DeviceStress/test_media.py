@@ -223,6 +223,30 @@ class IosCopyRetryTests(unittest.TestCase):
             with self.assertRaises(TimeoutExpired):
                 copy_ios_container("phone", "bundle", "Documents/adbtest-events", dest)
 
+    def test_copy_budget_stops_timeout_retries(self):
+        dest = Path(tempfile.mkdtemp()) / "adbtest-events"
+        clock = {"t": 100.0}
+        calls = []
+
+        def monotonic():
+            return clock["t"]
+
+        def once(device, bundle, source, dest_path, write, timeout):
+            del device, bundle, source, dest_path, write
+            calls.append(timeout)
+            clock["t"] += timeout + 2
+            raise TimeoutExpired(["devicectl"], timeout)
+
+        with patch("run._copy_ios_container_once", side_effect=once), \
+                patch("run.time.monotonic", side_effect=monotonic), \
+                patch("run.time.sleep"):
+            with self.assertRaises(TimeoutExpired):
+                copy_ios_container(
+                    "phone", "bundle", "Documents/adbtest-events", dest, budget=32,
+                )
+        self.assertEqual(len(calls), 1)
+        self.assertLessEqual(calls[0], 30)
+
 
 if __name__ == "__main__":
     unittest.main()

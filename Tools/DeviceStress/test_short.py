@@ -48,11 +48,14 @@ def namespace():
 class Phone:
     """Scripted Android and iOS probes. Joined is delayed until the radio has been back for 1s."""
 
-    def __init__(self, clock, fail_first_airplane=False, always_rejoin=False):
+    def __init__(self, clock, fail_first_airplane=False, always_rejoin=False, pause_delay=0):
         self.clock = clock
         self.fail_first_airplane = fail_first_airplane
         self.always_rejoin = always_rejoin
+        self.pause_delay = pause_delay
+        self.pause_at = None
         self.session_n = 0
+        self.radio_events = []
         self.run = None
         self.shells = []
         self.commands = []
@@ -100,7 +103,14 @@ class Phone:
     def push_local(self):
         self.run.logs.add("android", self.local_line(), self.clock.now())
 
+    def flush_pause(self):
+        if self.pause_at is not None and self.clock.now() >= self.pause_at:
+            self.pause_at = None
+            self.state["paused"] = True
+            self.run.logs.add("android", "ADBTEST event name=pause value=1", self.clock.now())
+
     def flush_joined(self):
+        self.flush_pause()
         join_at = self.state["join_at"]
         if join_at is not None and self.clock.now() >= join_at:
             self.state["offline"] = False
@@ -132,6 +142,7 @@ class Phone:
                 return CompletedProcess(args, 0, "0\n", "")
             if "airplane-mode enable" in cmd:
                 self.airplane_enables += 1
+                self.radio_events.append((self.clock.now(), "off"))
                 if not (self.fail_first_airplane and self.airplane_enables == 1):
                     self.go_offline()
                 return CompletedProcess(args, 0, "", "")
@@ -139,11 +150,16 @@ class Phone:
                 self.go_offline()
                 return CompletedProcess(args, 0, "", "")
             if "airplane-mode disable" in cmd or re.search(r"\bsvc (wifi|data) enable\b", cmd):
+                self.radio_events.append((self.clock.now(), "on"))
                 self.schedule_online()
                 return CompletedProcess(args, 0, "", "")
             if "KEYCODE_HOME" in cmd:
-                self.state["paused"] = True
-                self.run.logs.add("android", "ADBTEST event name=pause value=1", self.clock.now())
+                self.radio_events.append((self.clock.now(), "home"))
+                if self.pause_delay:
+                    self.pause_at = self.clock.now() + self.pause_delay
+                else:
+                    self.state["paused"] = True
+                    self.run.logs.add("android", "ADBTEST event name=pause value=1", self.clock.now())
                 return CompletedProcess(args, 0, "", "")
             if "am start" in cmd:
                 self.state["paused"] = False
@@ -184,6 +200,7 @@ class Phone:
         return CompletedProcess(args, 0, "", "")
 
     def copy_ios(self, dest):
+        self.flush_pause()
         self.flush_joined()
         self.push_local()
         self.add_ios(self.remote_line())

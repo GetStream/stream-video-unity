@@ -21,9 +21,9 @@ def steps_in(host):
 
 
 class MidRunTests(unittest.TestCase):
-    def run_mode(self, mode, always_rejoin=False, media=None, cap=None):
+    def run_mode(self, mode, always_rejoin=False, media=None, cap=None, pause_delay=0):
         clock = Clock()
-        phone = Phone(clock, always_rejoin=always_rejoin)
+        phone = Phone(clock, always_rejoin=always_rejoin, pause_delay=pause_delay)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         calls = []
@@ -148,6 +148,28 @@ class MidRunTests(unittest.TestCase):
         self.assertEqual(hung.timeout, 20)
         self.assertTrue(popen.call_args.kwargs.get("start_new_session"))
         killpg.assert_called_once_with(4242, signal.SIGKILL)
+
+    def test_m5d_radio_cut_is_eight_seconds_from_offline(self):
+        code, phone, host, _, _ = self.run_mode("mid", pause_delay=3)
+        self.assertEqual(code, 0, host[-2000:])
+        cuts = []
+        pending = None
+        saw_home = False
+        for when, kind in phone.radio_events:
+            if kind == "off":
+                pending = when
+                saw_home = False
+            elif kind == "home" and pending is not None:
+                saw_home = True
+            elif kind == "on" and pending is not None and saw_home:
+                cuts.append(when - pending)
+                pending = None
+                saw_home = False
+        self.assertGreaterEqual(len(cuts), 2, cuts)
+        m5b, m5d = cuts[0], cuts[1]
+        self.assertGreaterEqual(m5b, 11)
+        self.assertGreaterEqual(m5d, 8)
+        self.assertLess(m5d, 9)
 
     def test_media_gate_receives_mute_flags_for_intentional_m2_mutes(self):
         seen = []

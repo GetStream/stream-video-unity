@@ -1300,11 +1300,15 @@ class ShortRun:
             self.inconclusive("M5d", session_before, "radio command failed")
         t_off = self.now()
         if not self.wait_until(lambda: self.logs.offline_since(t_off), 15):
+            self.radio_set(False)
             self.inconclusive("M5d", session_before, "radio never dropped")
+        cut_started = self.now()
         self.home()
         t_home = self.now()
         self.wait_paused("M5d", session_before, t_home)
-        self.hold(8)
+        remaining = 8 - (self.now() - cut_started)
+        if remaining > 0:
+            self.hold(remaining)
         self.radio_set(False)
         self.foreground()
         t_fg = self.now()

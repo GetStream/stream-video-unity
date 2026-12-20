@@ -24,6 +24,8 @@ Fixed Android microphone service startup failing with `NoSuchMethodError` and mo
 
 A failed mute or unmute is retried until the SFU applies the latest local state while the call is joining or joined. Previously a resume unmute could fail after a pause mute had already reached the SFU, and `SetPublisher` did not clear that mute.
 
+If the first subscriber negotiation fails, the SDK now rejoins the call to restore remote audio and video without waiting for the peer connection to fail.
+
 A fast reconnect, returning from background on Android and iOS, or `SetEnabled(true)` on a camera or microphone that is already enabled in a joined call, now creates the video or audio track when the publisher has none. Previously the local user could show the camera as on while other participants received no video, until the camera was turned off and on or the call was joined again. `SetEnabled(true)` with a published track still does nothing.
 
 Fixed a native crash when two WebRTC stats requests on the same peer connection overlapped and one `RTCStatsReport` was disposed while the other was still being read. Each request now gets its own `RTCStatsReport`, and the shared native report is freed after the last one is disposed.

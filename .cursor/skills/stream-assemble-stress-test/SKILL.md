@@ -1,19 +1,23 @@
 ---
 name: stream-assemble-stress-test
 description: >-
-  Assemble a local throwaway stress-test build: merge every open native
-  WebRTC PR, rebuild the Android and iOS plugin binaries, merge every open
-  stream-video-unity PR, then copy the whole native plugin into the video
-  package. Use when the user asks to assemble the stress test, combine
-  open PRs into a test build, or run stream-assemble-stress-test.
+  Assemble a local throwaway Android and iOS stress-test build: merge
+  every open native WebRTC PR, rebuild the Android and iOS plugin
+  binaries, merge every open stream-video-unity PR, then copy the whole
+  native plugin into the video package. Use when the user asks to
+  assemble the stress test, combine open PRs into a test build, or run
+  stream-assemble-stress-test.
 disable-model-invocation: true
 ---
 
 # Assemble the stress-test branch
 
 Build one local, disposable pair of branches that matches the two repos
-after every hanging PR is merged. Leave this workspace on the video
-branch so the user can make the Android and iOS development players.
+after every hanging PR is merged. This assemble is for the Android and
+iOS stress test. It does not need standalone macOS, Windows, or Linux
+players, and it does not rebuild those desktop plugin binaries. Leave
+this workspace on the video branch so the user can make the Android
+and iOS development players.
 
 This command does not run the device sequence. When it finishes, tell
 the user to make both players and then run `stream-stress-test` with
@@ -61,7 +65,8 @@ branching. If either remote is not that repo, stop.
 - Build inside the existing native checkout. It is often on another
   branch and holds local build trees.
 - Rebuild macOS, Windows, Linux, or libwebrtc. Rebuild Android and iOS
-  plugin binaries only.
+  plugin binaries only. This mobile stress test does not load the
+  desktop binaries.
 - Copy from native `main` or from the existing native checkout. Copy
   from the native throwaway after the rebuild.
 - Copy only selected binaries or selected C# files. Copy the whole
@@ -177,6 +182,20 @@ Expected outputs, only after that platform's script exits 0:
 
 - `Runtime/Plugins/Android/libwebrtc.aar`
 - `Runtime/Plugins/iOS/webrtc.framework`
+- `Runtime/Plugins/iOS/webrtc.framework/PrivacyInfo.xcprivacy`
+
+The iOS rebuild replaces the whole framework, including `Info.plist`,
+then copies the privacy manifest back in. If the rebuilt framework has
+no privacy manifest, stop and copy nothing.
+
+Also confirm these files exist on the native throwaway before the copy:
+
+- `Runtime/Stream.Unity.WebRTC.Runtime.asmdef`
+- `Editor/Stream.Unity.WebRTC.Editor.asmdef`
+- `ValidationExceptions.json`
+
+If any of those is missing, stop. A later `rsync --delete` would
+otherwise remove the matching file from the video package.
 
 If either script fails, copy nothing. Report the log tail and leave the
 video workspace on its current branch.
@@ -220,7 +239,9 @@ Copy every plugin file the video project loads from that package:
 `Runtime/Plugins`: Android AAR, iOS framework, macOS dylib, Windows
 DLL, and Linux `.so`. `Editor/` includes `BuildProcessor.cs` and the
 other Editor scripts. Desktop plugin binaries come from the merged
-native throwaway as they are. Do not rebuild them.
+native throwaway as they are. Do not rebuild them. This assemble is
+for the Android and iOS stress test, so those desktop files only need
+to stay present in the package.
 
 ```bash
 NATIVE=<worktree>
@@ -235,6 +256,28 @@ rsync -a --delete --exclude='*.meta' --exclude='.DS_Store' \
   "$NATIVE/Editor/" "$DEST/Editor/"
 
 cp "$NATIVE/ValidationExceptions.json" "$DEST/ValidationExceptions.json"
+
+# `--exclude='*.meta'` keeps destination `.meta` files, so `--delete`
+# cannot remove a directory that still holds them. Drop leftover
+# directories and `.meta` files whose native source is gone.
+for pair in Runtime Editor; do
+  src="$NATIVE/$pair"
+  dst="$DEST/$pair"
+  find "$dst" -depth -type d | while IFS= read -r dir; do
+    rel="${dir#$dst}"
+    rel="${rel#/}"
+    if [ -n "$rel" ] && [ ! -d "$src/$rel" ]; then
+      rm -rf "$dir"
+      rm -f "$dir.meta"
+    fi
+  done
+  find "$dst" -name '*.meta' | while IFS= read -r meta; do
+    target="${meta%.meta}"
+    if [ ! -e "$target" ]; then
+      rm -f "$meta"
+    fi
+  done
+done
 ```
 
 `--exclude='*.meta'` keeps the video package's existing `.meta` files
@@ -247,9 +290,12 @@ are either SDK package identity or native-repo tooling, and they are
 not the plugin the video project loads.
 
 If a copied source file has no sibling `.meta` in the video package,
-leave Unity to create it. If the native plugin no longer contains a
-source file or directory, the `--delete` copy removes it; then delete
-its leftover `.meta` as well.
+leave Unity to create it. `--delete` removes a source file the native
+plugin no longer contains, but it leaves that file's `.meta`. It also
+leaves a removed directory, because the directory still holds excluded
+`.meta` files. The cleanup loop above deletes those leftover
+directories, their sibling `.meta` files, and any other `.meta` whose
+source file or directory is gone.
 
 ### 7. Verify the video project has the latest native plugin
 
@@ -319,22 +365,30 @@ PRs often commit rebuilt plugin binaries. Resolve each conflict, finish
 the merge, and keep going. The throwaway must contain every listed PR.
 
 1. List the conflicted files.
-2. Android and iOS plugin binaries — `*.aar` and files under
-   `webrtc.framework`: keep either side and `git add` the file.
-   Those binaries are rebuilt after the native merges, so the
+2. Rebuilt Android and iOS plugin outputs — `*.aar` and
+   `webrtc.framework/webrtc`: keep either side and `git add` the
+   file. Those binaries are rebuilt after the native merges, so the
    conflicted bytes do not matter.
-3. Desktop plugin binaries — `*.dll`, `*.dylib`, and `*.so`: keep
+3. iOS framework text files — `webrtc.framework/Info.plist` and
+   `webrtc.framework/PrivacyInfo.xcprivacy`: keep either side and
+   `git add` the file, only to finish the merge. The iOS rebuild
+   replaces the whole framework and copies the privacy manifest back
+   in. A conflict on `Plugin~/PrivacyInfo.xcprivacy` is a source
+   conflict and uses rule 5. On the video throwaway, step 6 replaces
+   these files from the native throwaway.
+4. Desktop plugin binaries — `*.dll`, `*.dylib`, and `*.so`: keep
    either side and `git add` the file, and record which side was
    kept. Two committed builds cannot be combined, and this assemble
-   does not rebuild macOS, Windows, or Linux. The phone stress test
-   does not load those files. Do not stop the assemble for this
-   conflict.
-4. Other files: edit the file so both PRs' intended changes remain.
+   does not rebuild macOS, Windows, or Linux. This is a mobile
+   stress test: it builds Android and iOS players only, and it does
+   not need standalone desktop binaries. Do not stop the assemble
+   for this conflict.
+5. Other files: edit the file so both PRs' intended changes remain.
    Do not take ours or theirs for the whole file unless one side is
    only a rebuilt binary.
-5. `git commit` the merge with the same
+6. `git commit` the merge with the same
    `throwaway: merge #<n> <title>` message.
-6. Continue with the next PR.
+7. Continue with the next PR.
 
 Do not use `git merge -X ours` or `git merge -X theirs`.
 

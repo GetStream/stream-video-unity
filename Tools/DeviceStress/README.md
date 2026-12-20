@@ -30,25 +30,38 @@ the other phone online. On interruption, verify radios, foreground and tracks ma
 To check a single foreground step without sending commands or touching the radios,
 add `--check-only --settle-seconds 20` to the command above. For intentional Android
 mutes add `--muted audio`, `--muted video`, or both. The iOS observer must publish
-both tracks. Mid and long still call this read-only mode for each foreground settle.
+both tracks. Mid and long call this read-only mode for each foreground settle.
 
-Short mode runs the spec's P1–P9 and S1–S8 on phones that are already in the same
-call. It appends `adbtest-cmd`, cuts the Android radio, applies the spec settle
+Short, mid, and long run on phones that are already in the same call. Each
+command appends `adbtest-cmd`, cuts the Android radio, applies the spec settle
 windows, writes filtered logs under `Builds/AdbTest/logs/`, and calls the media
 check above for each foreground settle. iOS `ADBTEST` lines are read from the
 Unity session log `Documents/unity_session_logs_43534.txt`, because that phone's
-syslog does not carry Unity `Debug.Log`.
+syslog does not carry Unity `Debug.Log`. Do not write a runner under
+`Builds/AdbTest/logs/`.
 
 ```sh
 python3 -B Tools/DeviceStress/run.py --mode short \
   --android <serial> --package <android-package> \
   --ios <device> --bundle <ios-bundle> --stimulus <speech-clip.wav>
+
+python3 -B Tools/DeviceStress/run.py --mode mid \
+  --android <serial> --package <android-package> \
+  --ios <device> --bundle <ios-bundle> --stimulus <speech-clip.wav>
+
+python3 -B Tools/DeviceStress/run.py --mode full \
+  --android <serial> --package <android-package> \
+  --ios <device> --bundle <ios-bundle> --stimulus <speech-clip.wav>
 ```
 
+`--mode long` is the same command as `--mode full`. Short runs P1–P9 and S1–S8
+and stops at 12 minutes. Mid runs P1–P9 and M1–M8 and stops at 30 minutes. Full
+runs spec long: mid with the long substitutions, then L4 and L5, and stops at
+60 minutes. Host logs use `mode=short`, `mode=mid`, or `mode=long`.
+
 It asks Android to stay awake while USB is connected and restores the previous
-setting. Exit `0` is a pass, including a 12-minute cap that finished its open
-settle. Exit `1` is a failure. Exit `2` is inconclusive. Mid and long are not
-part of this command.
+setting. Exit `0` is a pass, including a cap that finished its open settle.
+Exit `1` is a failure. Exit `2` is inconclusive.
 
 Without `--mode`, the command checks normal join, two camera switches, mic and camera off/on, 3s and
 45s outages, a 10s background hold, then ten 45s outages with a second 3s cut immediately

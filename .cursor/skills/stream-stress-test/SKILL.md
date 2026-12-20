@@ -1,10 +1,10 @@
 ---
 name: stream-stress-test
 description: >-
-  Run one Android/iOS call-recovery stress mode. Short is
-  `python3 -B Tools/DeviceStress/run.py --mode short`. Mid and full follow
-  the ADB stress spec. Use when the user asks to run the stress test,
-  stream-stress-test, or a short, mid, full, or long device pass.
+  Run one Android/iOS call-recovery stress mode. Short, mid, and full are
+  committed commands: `python3 -B Tools/DeviceStress/run.py --mode short|mid|full`.
+  Use when the user asks to run the stress test, stream-stress-test, or a
+  short, mid, full, or long device pass.
 disable-model-invocation: true
 ---
 
@@ -12,12 +12,9 @@ disable-model-invocation: true
 
 Drive Android over `adb`. Watch iOS. Run exactly one mode, then stop.
 
-Short mode is one committed command. Do not write a runner, do not copy it
+Each mode is one committed command. Do not write a runner, do not copy it
 under `Builds/AdbTest/logs/`, and do not re-read the spec to reconstruct the
-steps. Mid and full still follow
-`docs/specs/2026-12-16-android-adb-call-recovery-stress.md` sections 6 and 9.
-Section 9 is that run. Section 6 is how commands and `command-failed` work.
-The two-device media gate below supersedes track-only success criteria.
+steps. The two-device media gate below is already inside the command.
 
 ## Mode
 
@@ -36,10 +33,10 @@ then L4 and L5. Do not invent a fourth sequence.
 One mode per session. Do not continue a passing short run into mid or
 full. Do not start mid to confirm a failure short already showed.
 
-## Short
+## Start the command
 
-Confirm the devices and the hook, then start the command. Do not append to
-`adbtest-cmd` yourself during the run.
+Confirm the devices and the hook, then start the command for that one mode.
+Do not append to `adbtest-cmd` yourself during the run.
 
 - One Android device in `adb devices -l`. If several are attached, ask which serial.
 - `adb logcat -d -s Unity:V` already contains `ADBTEST event name=hook-ready`,
@@ -50,6 +47,10 @@ Confirm the devices and the hook, then start the command. Do not append to
 - Python 3.9+, `adb`, and `xcrun devicectl`. See `Tools/DeviceStress/README.md`.
 - Do not edit product code, the hook, or the spec during the run. Do not
   start a Unity build.
+- Android is the only driven phone. Do not toggle iOS radios or send iOS
+  to the background.
+- `SuspendAudioOnBackground` stays false. The Android player is the one
+  built with `STREAM_VIDEO_BACKGROUND_AUDIO`.
 
 ```sh
 python3 -B Tools/DeviceStress/run.py --mode short \
@@ -58,90 +59,48 @@ python3 -B Tools/DeviceStress/run.py --mode short \
   --stimulus <speech-clip>
 ```
 
-`--ios-udid` is optional. Unity `Debug.Log` is not in `idevicesyslog` on the
-test iPhone; the command reads the Unity session log. The command runs
-P1–P9 and S1–S8, chooses airplane or svc, reuses the media check, and writes
-filtered logs under `Builds/AdbTest/logs/`. When it exits, report from that
-host log and stop.
+```sh
+python3 -B Tools/DeviceStress/run.py --mode mid \
+  --android <serial> --package <package> \
+  --ios <devicectl-id> --bundle <bundle> \
+  --stimulus <speech-clip>
+```
+
+```sh
+python3 -B Tools/DeviceStress/run.py --mode full \
+  --android <serial> --package <package> \
+  --ios <devicectl-id> --bundle <bundle> \
+  --stimulus <speech-clip>
+```
+
+`--mode long` is the same as `--mode full`. `--ios-udid` is optional. Unity
+`Debug.Log` is not in `idevicesyslog` on the test iPhone; the command reads
+the Unity session log. The command runs P1–P9 and the mode steps, chooses
+airplane or svc, reuses the media check, and writes filtered logs under
+`Builds/AdbTest/logs/`. When it exits, report from that host log and stop.
 
 Exit 0 passed, including a cap that finished the open settle. Exit 1 failed.
 Exit 2 is inconclusive.
 
-## Before P1 (mid and full)
+## Logs
 
-- Do not edit product code, the hook, or the spec during the run.
-- Do not start a Unity build. The user installs both development players
-  first (`Tools/Stream/ADB Test` on the assembled branch, unless a merged
-  PR moved that menu). If `hook-ready` is missing, stop. The define or
-  the development build is wrong.
-- Android is the only driven phone. iOS stays unlocked, in the
-  foreground, for the whole run. Do not toggle iOS radios or send it
-  to the background.
-- Require one Android device in `adb devices -l`. If several are
-  attached, ask which serial to use.
-- Resolve the app identifiers from the connected devices. The Android
-  command file is `/sdcard/Android/data/<package>/files/adbtest-cmd`.
-- Require `xcrun devicectl` access to the iOS development app container
-  and Python 3.9+. See `Tools/DeviceStress/README.md`.
-- `SuspendAudioOnBackground` stays false. The Android player is the one
-  built with `STREAM_VIDEO_BACKGROUND_AUDIO`.
-
-## Logs (mid and full)
-
-Write under `Builds/AdbTest/logs/`. That directory is git-ignored.
+The command writes under `Builds/AdbTest/logs/`. That directory is git-ignored.
 Do not commit the logs.
 
-- `<mode>-<utc>.log` — host log, in the spec's format. First line
-  includes `mode=`, `radio=`, `cycle=20261216`, the Unity version, the
-  Android application id, and `startedUtc`.
-- Filter both Android logcat and iOS syslog **before** writing captures.
-  Keep only `ADBTEST` events and the media check's sanitized verdicts.
-  Do not save raw logs, SDP, tokens, API keys or credentials. Identifiers
-  in `ADBTEST` are aliases. Use the local session alias to match the remote.
+- `<mode>-<utc>.log` — host log. First line includes `mode=`, `radio=`,
+  `cycle=20261216`, the Unity version, the Android application id, and
+  `startedUtc`. Full and long write `mode=long`.
+- Captures keep `ADBTEST` lines and sanitized media verdicts. Do not save
+  raw logs, SDP, tokens, API keys or credentials.
 
 ## Two-device media gate
 
-Short mode calls this check itself. For mid and full, start it at the
-beginning of every foreground in-call settle, using the remaining deadline.
-Do not run the separate full sequence in the Python tool. Append `--muted audio` and/or `--muted video`
-for intentional Android mutes, and `--stimulus <speech.wav>` if needed for DTX.
-
-```sh
-python3 -B Tools/DeviceStress/run.py --check-only --android <serial> --package <package> \
-  --ios <device> --bundle <bundle> --settle-seconds <remaining>
-```
+The command calls this check itself at every foreground in-call settle.
+Do not run the separate full sequence in the Python tool during a mode.
+`--check-only` remains available for a single read-only check.
 
 Require exit 0 **and** the expected track flags. Exit 1 is failure; exit 2
-or missing counters is inconclusive. Stop on either. During an intentional
-pause, leave or outage check the expected transition only. Require the
-media gate on return. For S7/M8, start the second cut on the new Joined
-session without waiting for media; gate after the final recovery.
-
-## Execution rules
-
-Short mode follows these inside the command. For mid and full, the step
-tables in section 9 still apply in full.
-
-- Run P1–P9, including P8b, before S1 / M1. The clock starts at P4.
-- Append command lines. Never truncate `adbtest-cmd` with `>` during a run.
-- A matching iOS `ADBTEST remote` line alone is never proof of delivery.
-- P4 chooses `radio=airplane` or `radio=svc` for the whole run.
-- "Radio Ns" starts N only once the Android state is `Offline` or
-  `Reconnecting`, except a paused phone, which is
-  judged from the iOS line.
-- Do not start the next step while a settle deadline is open, except
-  the one overlapping cut (S7, M8).
-- After every cut of 20 seconds or longer, stay healthy `Joined` for
-  30 seconds before the next long cut.
-- Stop on the first hard failure. Keep both captures.
-- Process death is not a track failure. Relaunch, wait for `hook-ready`,
-  `join` the stored call id, and continue. The first `not-joined` right
-  after that cold start is not a failure. Send `join` once more.
-- A missing radio drop is `inconclusive`, not a pass.
-- `video=0` while Android `pause=1` is expected. `audio=0` in that
-  state, with audio wanted on, is a failure on these builds.
-- At the mode cap, finish the open settle, write its verdict, and stop.
-  Do not start another step to fill the cap.
+or missing counters is inconclusive. Stop on either.
 
 ## Report
 

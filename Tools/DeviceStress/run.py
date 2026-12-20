@@ -233,8 +233,8 @@ def main():
     parser.add_argument("--settle-seconds", type=float, default=60, help="remaining check-only deadline")
     parser.add_argument("--repeats", type=int, default=10)
     parser.add_argument("--soak-minutes", type=float, default=15)
-    parser.add_argument("--mode", choices=("short",),
-                        help="run spec short mode (P1–P9 and S1–S8) instead of the media sequence")
+    parser.add_argument("--mode", choices=("short", "mid", "full", "long"),
+                        help="run spec short, mid, or long (full) instead of the media sequence")
     parser.add_argument("--unity", help="editor version recorded in the short-mode host log")
     parser.add_argument("--ios-udid", help="optional idevicesyslog udid; ADBTEST is read from the Unity session log")
     parser.add_argument("--log-dir", help="directory for short-mode logs; default Builds/AdbTest/logs")
@@ -243,10 +243,12 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9_.]+", args.package):
         parser.error("invalid Android package")
-    if args.mode == "short":
+    spec_modes = ("short", "mid", "full", "long")
+    if args.mode in spec_modes:
         if args.check_only or args.muted or args.ios_network or args.settle_seconds != 60 \
                 or args.repeats != 10 or args.soak_minutes != 15:
-            parser.error("--mode short only accepts the device ids, --stimulus, --unity, --ios-udid, --log-dir and --ios-log")
+            parser.error("--mode %s only accepts the device ids, --stimulus, --unity, --ios-udid, --log-dir and --ios-log"
+                         % args.mode)
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", args.ios_log):
             parser.error("invalid iOS log name")
         if args.unity and not re.fullmatch(r"[A-Za-z0-9._+-]+", args.unity):
@@ -255,12 +257,19 @@ def main():
         parser.error("positive repeats and soak duration required")
     if not math.isfinite(args.settle_seconds) or args.settle_seconds <= 0:
         parser.error("positive settle window required")
-    if args.mode != "short" and not args.check_only and (args.muted or args.settle_seconds != 60):
+    if args.mode not in spec_modes and not args.check_only and (args.muted or args.settle_seconds != 60):
         parser.error("--muted and --settle-seconds require --check-only")
     if args.mode == "short":
         from short_mode import execute
         try:
             return execute(args)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            print("inconclusive: device transport, stimulus or sample format error", file=sys.stderr)
+            return 2
+    if args.mode in ("mid", "full", "long"):
+        from short_mode import execute_spec
+        try:
+            return execute_spec(args)
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
             print("inconclusive: device transport, stimulus or sample format error", file=sys.stderr)
             return 2

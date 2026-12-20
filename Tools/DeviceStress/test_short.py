@@ -48,9 +48,11 @@ def namespace():
 class Phone:
     """Scripted Android and iOS probes. Joined is delayed until the radio has been back for 1s."""
 
-    def __init__(self, clock, fail_first_airplane=False):
+    def __init__(self, clock, fail_first_airplane=False, always_rejoin=False):
         self.clock = clock
         self.fail_first_airplane = fail_first_airplane
+        self.always_rejoin = always_rejoin
+        self.session_n = 0
         self.run = None
         self.shells = []
         self.commands = []
@@ -103,6 +105,14 @@ class Phone:
         if join_at is not None and self.clock.now() >= join_at:
             self.state["offline"] = False
             self.state["join_at"] = None
+            if self.always_rejoin:
+                old = self.state["session"]
+                self.session_n += 1
+                self.state["session"] = "sessR%d" % self.session_n
+                self.add_ios("%s ADBTEST event name=participant-left user=android-user session=%s"
+                             % (self.stamp(), old))
+                self.add_ios("%s ADBTEST event name=participant-joined user=android-user session=%s"
+                             % (self.stamp(), self.state["session"]))
 
     def go_offline(self):
         self.state["offline"] = True

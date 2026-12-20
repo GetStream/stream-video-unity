@@ -43,16 +43,16 @@ Android logcat is kept for `Going Offline` and `Call state changed`. Older
 iOS builds fall back to `Documents/unity_session_logs_43534.txt` only if that
 events file cannot be read at the start, because that phone's syslog does not
 carry Unity `Debug.Log`. A later copy error stays on the current file. Each
-iOS copy uses a 30-second timeout, never below the 5-second `devicectl`
-minimum, and retries a CoreDevice error while time remains in that copy. If
-`devicectl device copy` hangs or returns a CoreDevice error, the runner falls
-back to `afcclient` house arrest when that tool and the device UDID are
-available, and keeps using AFC for later copies. If Android `hook-ready` is
-missing, the runner launches once, then force-stops and launches again.
-Do not write a runner under `Builds/AdbTest/logs/`.
-A lost iOS file copy that still fails after those retries is inconclusive,
-not a track failure. Rebuild both players after a hook change so
-`adbtest-events` exists.
+iOS copy passes a `devicectl --timeout` of at least 5 seconds while capping
+wall-clock wait to the remaining step budget, and retries a CoreDevice error
+while time remains in that copy. If `devicectl device copy` hangs or returns a
+CoreDevice error, the runner caps the CoreDevice wait when `afcclient` and the
+device UDID are available so AFC house arrest still has budget to take over, and
+keeps using AFC for later copies. If Android `hook-ready` is missing, the
+runner launches once, then force-stops and launches again. Do not write a
+runner under `Builds/AdbTest/logs/`. A lost iOS file copy that still fails
+after those retries is inconclusive, not a track failure. Rebuild both players
+after a hook change so `adbtest-events` exists.
 
 ```sh
 python3 -B Tools/DeviceStress/run.py --mode short \

@@ -525,9 +525,10 @@ class ShortRun:
             interval = max(interval, min(8.0, 2.0 * self.copy_failures))
         if not force and now - self.ios_poll_at < interval:
             return True
-        # `devicectl --timeout` rejects values below 5. A shorter remaining
-        # wait cannot finish an iOS copy, so keep the last snapshot.
-        if budget is not None and budget < 5:
+        # Skip only when almost no budget remains; shorter waits (such as the 5s
+        # post-gate grace loop) still pass `--timeout 5` to devicectl while
+        # capping wall-clock time to `budget`.
+        if budget is not None and budget < 0.5:
             return True
         if not self.copy_lock.acquire(blocking=False):
             return False
@@ -675,6 +676,7 @@ class ShortRun:
         return failed
 
     def finish_gate(self, step, session_before, rc, want_audio, want_video):
+        self.poll_android()
         self.poll_ios(force=True)
         if rc == 0:
             return
@@ -2104,6 +2106,9 @@ def execute(args):
     if not find_adb():
         print("inconclusive: adb not found", flush=True)
         return 2
+    if getattr(args, "ios", None):
+        from run import ensure_ios_copy_configured
+        ensure_ios_copy_configured(args.ios, getattr(args, "ios_udid", None))
     runner = ShortRun(args, directory, unity)
     return runner.run()
 
@@ -2127,5 +2132,8 @@ def execute_spec(args):
     if not find_adb():
         print("inconclusive: adb not found", flush=True)
         return 2
+    if getattr(args, "ios", None):
+        from run import ensure_ios_copy_configured
+        ensure_ios_copy_configured(args.ios, getattr(args, "ios_udid", None))
     runner = ShortRun(args, directory, unity, mode=mode)
     return runner.run()

@@ -300,14 +300,43 @@ class IosCopyRetryTests(unittest.TestCase):
         timeout_at = seen[0].index("--timeout")
         self.assertGreaterEqual(int(seen[0][timeout_at + 1]), 5)
 
-    def test_short_copy_budget_does_not_call_devicectl_under_five_seconds(self):
+    def test_short_copy_budget_skips_under_half_second_and_caps_under_five(self):
         dest = Path(tempfile.mkdtemp()) / "adbtest-events"
         with patch("run.subprocess.Popen") as popen, patch("run._afc_ready", return_value=False):
             with self.assertRaises(TimeoutExpired):
                 copy_ios_container(
-                    "phone", "bundle", "Documents/adbtest-events", dest, budget=4,
+                    "phone", "bundle", "Documents/adbtest-events", dest, budget=0.4,
                 )
         popen.assert_not_called()
+
+        seen = []
+
+        class OkProc:
+            pid = 9
+            args = ["xcrun"]
+            returncode = 0
+
+            def communicate(self, timeout=None):
+                self.timeout = timeout
+                dest.write_text("ok\n", encoding="utf-8")
+                return "", ""
+
+        proc = OkProc()
+
+        def popen_ok(args, **kwargs):
+            del kwargs
+            seen.append(args)
+            return proc
+
+        with patch("run.subprocess.Popen", side_effect=popen_ok), \
+                patch("run._afc_ready", return_value=False):
+            result = copy_ios_container(
+                "phone", "bundle", "Documents/adbtest-events", dest, budget=4,
+            )
+        self.assertEqual(result.returncode, 0)
+        timeout_at = seen[0].index("--timeout")
+        self.assertEqual(int(seen[0][timeout_at + 1]), 5)
+        self.assertLessEqual(proc.timeout, 4.0)
 
     def test_configure_ios_copy_does_not_prefer_afc(self):
         configure_ios_copy(udid="00008101-001931880801401E")
@@ -316,6 +345,148 @@ class IosCopyRetryTests(unittest.TestCase):
 
     def tearDown(self):
         reset_ios_copy_backend()
+
+    def test_copy_reserves_budget_for_afc_fallback_when_coredevice_hangs(self):
+        dest = Path(tempfile.mkdtemp()) / "adbtest-events"
+        configure_ios_copy(udid="00008101-001931880801401E")
+        import run
+        import time as real_time
+        run._ios_copy_prefer_afc = False
+        now = [100.0]
+        seen_core = []
+        seen_afc = []
+
+        def fake_monotonic():
+            return now[0]
+
+        def once(device, bundle, source, dest_path, write, timeout, deadline=None):
+            del device, bundle, source, dest_path, write
+            seen_core.append((timeout, deadline))
+            # Simulate CoreDevice hanging until its capped deadline expires.
+            if deadline is not None:
+                now[0] = deadline
+            raise TimeoutExpired(["devicectl"], timeout)
+
+        def afc(bundle, source, dest_path, write, timeout, deadline=None):
+            del bundle, source, write, timeout
+            seen_afc.append(deadline - now[0] if deadline is not None else None)
+            Path(dest_path).write_text("from-afc\n", encoding="utf-8")
+            from subprocess import CompletedProcess
+            return CompletedProcess(["afcclient"], 0, "", "")
+
+        with patch("run.time.monotonic", side_effect=fake_monotonic), \
+                patch("run._copy_ios_container_once", side_effect=once), \
+                patch("run._copy_ios_container_afc", side_effect=afc), \
+                patch("run._afc_ready", return_value=True), \
+                patch("run.time.sleep"):
+            result = copy_ios_container(
+                "phone", "bundle", "Documents/adbtest-events", dest, budget=32,
+            )
+        self.assertEqual(result.returncode, 0)
+        self.assertLessEqual(seen_core[0][0], 10)
+        self.assertGreaterEqual(seen_afc[0], 4.0)
+        self.assertTrue(run._ios_copy_prefer_afc)
+        del real_time
+
+    def test_settle_preserves_window_reason_when_deadline_hits_during_final_read(self):
+        args = SimpleNamespace(android="a", package="p", ios="i", bundle="b", stimulus=None)
+        stress = Stress(args, ".")
+        frozen = snapshots(2)
+        for sample in frozen:
+            sample["audio"] = False
+            sample["streams"] = [s for s in sample["streams"] if s["kind"] != "audio"]
+        baseline = snapshots(1)
+        now = [0.0]
+
+        def fake_monotonic():
+            return now[0]
+
+        reads = iter([
+            (baseline[0], baseline[1], 0.5),
+            (frozen[0], frozen[1], 1.5),
+            (None, None, 10.2),
+        ])
+        current = [None]
+
+        def read_device(index):
+            def _read(budget=None):
+                del budget
+                if index == 0:
+                    current[0] = next(reads)
+                    now[0] = current[0][2]
+                return current[0][index]
+            return _read
+
+        for i, device in enumerate(stress.devices):
+            device.read = read_device(i)
+
+        with patch("run.time.monotonic", side_effect=fake_monotonic), patch("run.time.sleep"):
+            with self.assertRaises(Stop) as ctx:
+                stress.settle("P6", seconds=10)
+        self.assertNotIn("device snapshot unavailable", str(ctx.exception))
+        self.assertEqual(ctx.exception.verdict, "fail")
+
+    def test_device_read_retries_once_on_mid_write_json_error(self):
+        directory = Path(tempfile.mkdtemp())
+        args = SimpleNamespace(android="a", package="p", ios="i", bundle="b")
+        device = Device(False, args, directory)
+        calls = [0]
+
+        def fake_copy(name, write=False, budget=None):
+            del write, budget
+            calls[0] += 1
+            path = directory / name
+            if calls[0] == 1:
+                path.write_text('{"sequence": 1', encoding="utf-8")
+            else:
+                path.write_text('{"sequence": 2}', encoding="utf-8")
+            return path
+
+        device.copy = fake_copy
+        with patch("run.time.sleep"):
+            sample = device.read(budget=5)
+        self.assertEqual(sample, {"sequence": 2})
+        self.assertEqual(calls[0], 2)
+
+    def test_running_script_as_main_shares_ios_copy_state_with_short_mode(self):
+        import runpy
+        import sys
+        udid = "00008101-001931880801401E"
+        seen = {}
+        saved_run = sys.modules.pop("run", None)
+        saved_short = sys.modules.pop("short_mode", None)
+        saved_argv = sys.argv[:]
+
+        def fake_execute_spec(args):
+            del args
+            import run as imported_run
+            seen["udid"] = imported_run._ios_copy_udid
+            seen["module_name"] = imported_run.__name__
+            return 0
+
+        try:
+            sys.argv = [
+                "Tools/DeviceStress/run.py", "--mode", "mid",
+                "--android", "serial", "--package", "example.app",
+                "--ios", "8AE773B4-0848-5DA1-9CFD-4B3B3E5CCA91", "--bundle", "example.ios",
+                "--ios-udid", udid,
+            ]
+            with patch("short_mode.execute_spec", side_effect=fake_execute_spec):
+                with self.assertRaises(SystemExit) as ctx:
+                    runpy.run_path("Tools/DeviceStress/run.py", run_name="__main__")
+            self.assertEqual(ctx.exception.code, 0)
+            self.assertEqual(seen["udid"], udid)
+            self.assertEqual(seen["module_name"], "__main__")
+        finally:
+            sys.argv = saved_argv
+            if saved_run is not None:
+                sys.modules["run"] = saved_run
+            else:
+                sys.modules.pop("run", None)
+            if saved_short is not None:
+                sys.modules["short_mode"] = saved_short
+            else:
+                sys.modules.pop("short_mode", None)
 
     def test_copy_falls_back_to_afc_after_coredevice_timeout(self):
         dest = Path(tempfile.mkdtemp()) / "adbtest-events"

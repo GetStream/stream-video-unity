@@ -110,8 +110,18 @@ namespace StreamVideo.DevTools
 
         internal async void Tick(IStreamCall call)
         {
-            if (_paused || call == null || _pending != null || Time.unscaledTime < _next)
+            if (_paused || _pending != null || Time.unscaledTime < _next)
                 return;
+
+            // After leave the call is gone, but the host still needs a fresh Left/Idle snapshot.
+            if (call == null)
+            {
+                _next = Time.unscaledTime + 1;
+                var idle = Header();
+                idle.remote = "";
+                Write(idle);
+                return;
+            }
 
             _next = Time.unscaledTime + 1;
             if (_publisher != _session.Publisher || _subscriber != _session.Subscriber)

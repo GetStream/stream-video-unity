@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Mode short from docs/specs/2026-12-16-android-adb-call-recovery-stress.md.
 
-Android is driven with adb. iOS stays in the foreground. Unity Debug.Log on the
-test iPhone is not in idevicesyslog, so iOS ADBTEST lines come from the app's
-Unity session log. The syslog capture is optional and filtered the same way.
+Android is driven with adb. The observer is iOS or a second Android. Unity
+Debug.Log on the test iPhone is not in idevicesyslog, so iOS ADBTEST lines come
+from the app's Unity session log. A second Android observer is read from its
+own logcat. The syslog capture is optional and filtered the same way.
 
 Foreground settles call the media check in run.py. This module does not start
 a second copy of the long media sequence.
@@ -324,7 +325,13 @@ class ShortRun:
         self.echo = echo
         self.android = args.android
         self.package = args.package
+        self.observer_android = getattr(args, "observer_android", None)
+        self.observer_package = getattr(args, "observer_package", None) or args.package
         self.command_file = "/storage/emulated/0/Android/data/%s/files/adbtest-cmd" % args.package
+        self.observer_command_file = (
+            "/storage/emulated/0/Android/data/%s/files/adbtest-cmd" % self.observer_package
+            if self.observer_android else None
+        )
         self.adb_bin = None if adb else find_adb()
         self.directory.mkdir(parents=True, exist_ok=True)
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -377,13 +384,16 @@ class ShortRun:
         self.preamble.clear()
 
     def adb(self, *args, timeout=25):
-        if self.adb_fn:
+        return self.adb_on(self.android, *args, timeout=timeout)
+
+    def adb_on(self, serial, *args, timeout=25):
+        if self.adb_fn and serial == self.android:
             return self.adb_fn(*args, timeout=timeout)
         if not self.adb_bin:
             raise StopRun("inconclusive", "adb not found")
         try:
             return subprocess.run(
-                [self.adb_bin, "-s", self.android, *args],
+                [self.adb_bin, "-s", serial, *args],
                 capture_output=True, text=True, timeout=timeout,
             )
         except subprocess.TimeoutExpired:
@@ -393,7 +403,7 @@ class ShortRun:
         return self.adb("shell", cmd, timeout=timeout)
 
     def adbtest(self, *parts):
-        if any(not re.fullmatch(r"[A-Za-z0-9-]+", part) for part in parts):
+        if any(not re.fullmatch(r"[A-Za-z0-9_-]+", part) for part in parts):
             raise StopRun("fail", "refusing unsafe command")
         self.command_n += 1
         token = "%d-%d" % (int(self.now()), self.command_n)
@@ -488,6 +498,12 @@ class ShortRun:
             self.copy_lock.release()
 
     def copy_session_log(self, dest):
+        if self.observer_android:
+            result = self.adb_on(
+                self.observer_android, "logcat", "-d", "-v", "time", "-s", "Unity:V", timeout=20
+            )
+            dest.write_text(result.stdout or "", encoding="utf-8")
+            return result
         if self.copy_ios_fn:
             return self.copy_ios_fn(dest)
         proc = subprocess.Popen(
@@ -1125,7 +1141,101 @@ class ShortRun:
             except OSError:
                 pass
 
+    def observer_command(self, *parts):
+        if any(not re.fullmatch(r"[A-Za-z0-9_-]+", part) for part in parts):
+            raise StopRun("fail", "refusing unsafe command")
+        if self.observer_android:
+            self.command_n += 1
+            token = "%d-%d" % (int(self.now()), self.command_n)
+            payload = " ".join((token, *parts))
+            script = "printf '%%s\\n' '%s' >> %s" % (payload, self.observer_command_file)
+            result = self.adb_on(self.observer_android, "shell", script)
+            if result.returncode != 0:
+                raise StopRun("fail", "observer adb-shell-write-failed")
+            self.log("observer-cmd %s rc=%s" % (payload, result.returncode))
+            return token
+        from run import Device, Stop
+        directory = self.directory / "observer-action"
+        directory.mkdir(exist_ok=True)
+        try:
+            Device(False, self.args, directory).command(" ".join(parts))
+        except Stop as stop:
+            verdict = stop.verdict if stop.verdict in ("fail", "inconclusive") else "fail"
+            raise StopRun(verdict, str(stop)) from stop
+        return None
+
+    def launch_players(self):
+        self.adb_shell(
+            "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p %s" % self.package
+        )
+        if self.observer_android:
+            self.adb_on(
+                self.observer_android, "shell",
+                "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p %s"
+                % self.observer_package,
+            )
+            return
+        subprocess.run(
+            ["xcrun", "devicectl", "device", "process", "launch",
+             "--device", self.args.ios, self.args.bundle],
+            capture_output=True, timeout=20,
+        )
+
+    def joined_pair(self, since=None, previous_session=None, fresh_remote=False):
+        self.poll_ios()
+        self.logs.lock_user()
+        local = self.logs.local()
+        remote = self.logs.remote()
+        if not local or local["fields"].get("state") != "Joined" or not remote:
+            return False
+        if since is not None and local["t"] < since:
+            return False
+        if fresh_remote and since is not None and remote["t"] < since:
+            return False
+        session = local["fields"].get("session")
+        if not session or remote["fields"].get("session") != session:
+            return False
+        if previous_session and session == previous_session:
+            return False
+        return True
+
+    def ensure_joined(self):
+        from run import CALL_ID, new_call_id
+        call_id = getattr(self.args, "call_id", None)
+        # Heartbeats stop after leave, so a leftover Joined line is not proof the call is live.
+        wait_started = self.now()
+        if not call_id:
+            self.wait_until(lambda: self.joined_pair(since=wait_started, fresh_remote=True), 8)
+        local = self.logs.local()
+        if self.joined_pair(since=wait_started, fresh_remote=True) and not call_id:
+            self.log("players already joined")
+            return
+        call_id = call_id or new_call_id()
+        if not CALL_ID.fullmatch(call_id):
+            raise StopRun("fail", "invalid call id")
+        self.log("joining call")
+        previous_session = None
+        started = self.now()
+        if local and local["fields"].get("state") == "Joined":
+            previous_session = local["fields"].get("session")
+            self.adbtest("leave")
+        self.observer_command("leave")
+        self.sleep(1)
+        self.adbtest("join", call_id, "1")
+        self.observer_command("join", call_id, "1")
+
+        if not self.wait_until(
+            lambda: self.joined_pair(
+                since=started, previous_session=previous_session, fresh_remote=True
+            ),
+            45,
+        ):
+            raise StopRun("fail", "players did not join the call")
+        self.log("players joined")
+
     def start_syslog(self):
+        if self.observer_android:
+            return
         udid = getattr(self.args, "ios_udid", None)
         if not udid:
             return
@@ -1190,6 +1300,13 @@ class ShortRun:
             if "ADBTEST event name=hook-ready" in line:
                 ready = line
         if not ready:
+            self.launch_players()
+            self.sleep(3)
+            prior = self.adb("logcat", "-d", "-v", "time", "-s", "Unity:V", timeout=20)
+            for line in (prior.stdout or "").splitlines():
+                if "ADBTEST event name=hook-ready" in line:
+                    ready = line
+        if not ready:
             raise StopRun("fail", "android hook-ready missing")
         self.logs.add("android", ready, self.now())
         self.log("android hook-ready confirmed")
@@ -1197,7 +1314,21 @@ class ShortRun:
         self.start_android()
         self.sleep(1)
         if not self.poll_ios():
-            raise StopRun("fail", "P1 ios session log copy failed")
+            raise StopRun("fail", "P1 observer log copy failed")
+        ios_ready = False
+        end_ready = self.now() + 15
+        while self.now() < end_ready:
+            self.poll_ios()
+            for item in self.logs.snapshot():
+                if item["source"] == "ios" and item["fields"].get("name") == "hook-ready":
+                    ios_ready = True
+            if ios_ready:
+                break
+            self.sleep(0.5)
+        if not ios_ready:
+            raise StopRun("fail", "observer hook-ready missing")
+        self.log("observer hook-ready confirmed")
+        self.ensure_joined()
         end = self.now() + 15
         while self.now() < end:
             self.poll_ios()
@@ -1208,17 +1339,10 @@ class ShortRun:
         local = self.logs.local()
         remote = self.logs.remote()
         if not local or not remote:
-            raise StopRun("fail", "P1 streams did not show a local line and an ios remote line")
-        ios_ready = False
-        for item in self.logs.snapshot():
-            if item["source"] == "ios" and item["fields"].get("name") == "hook-ready":
-                ios_ready = True
-        if not ios_ready:
-            raise StopRun("fail", "ios hook-ready missing")
-        self.log("ios hook-ready confirmed")
+            raise StopRun("fail", "P1 streams did not show a local line and an observer remote line")
         if self.follow_logcat and (self.logs.proc is None or self.logs.proc.poll() is not None):
             raise StopRun("fail", "P1 android logcat exited")
-        self.log("P1 android logcat and ios session log are moving")
+        self.log("P1 android logcat and observer log are moving")
         self.verdict_row("P1", "pass", self.current_session(), "na", "streams live")
 
         t_status = self.now()
@@ -1266,6 +1390,10 @@ class ShortRun:
             self.run_s8,
         ):
             fn()
+        if getattr(self.args, "leave_after", False):
+            self.adbtest("leave")
+            self.observer_command("leave")
+            self.log("left the call on both players")
         self.log("short run finished")
         self.log(
             "counts pass=%d fail=%d inconclusive=%d process-died=%d"
@@ -1348,6 +1476,9 @@ def execute(args):
     unity = args.unity or read_unity(root)
     if not find_adb():
         print("inconclusive: adb not found", flush=True)
+        return 2
+    if getattr(args, "observer_android", None) and args.observer_android == args.android:
+        print("inconclusive: observer Android serial must differ from --android", flush=True)
         return 2
     runner = ShortRun(args, directory, unity)
     return runner.run()

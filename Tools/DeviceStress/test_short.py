@@ -9,8 +9,8 @@ from subprocess import CompletedProcess
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from short_mode import LogBuffer, ShortRun, flags_ok, pause_samples
-from run import main
+from short_mode import LogBuffer, ShortRun, StopRun, flags_ok, pause_samples
+from run import Stop, main
 
 
 HOOK_COMMANDS = [
@@ -39,9 +39,11 @@ class Clock:
 def namespace():
     return SimpleNamespace(
         android="phone", ios="tablet", package="example.app", bundle="example.app",
+        observer_android=None, observer_package=None,
         stimulus=None, ios_udid=None, ios_log="unity_session_logs_43534.txt", unity=None,
         check_only=False, muted=[], settle_seconds=60, repeats=10, soak_minutes=15,
-        ios_network=None, log_dir=None,
+        ios_network=None, log_dir=None, call_id=None, leave_after=False,
+        join_only=False, leave_only=False,
     )
 
 
@@ -382,6 +384,95 @@ class SequenceTests(unittest.TestCase):
         self.assertIn("ADBTEST event name=syslog-tail",
                       runner.syslog_path.read_text(encoding="utf-8"))
 
+    def make_runner(self, args=None, adb=None, copy_ios=None):
+        clock = Clock()
+        phone = Phone(clock)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        runner = ShortRun(
+            args or namespace(), directory.name, "6000.0.0f1",
+            now=clock.now, sleep=clock.sleep, adb=adb or phone.adb,
+            copy_ios=copy_ios or phone.copy_ios, follow_logcat=False,
+            seed_android=phone.seed, poll_interval=0, echo=False,
+        )
+        phone.run = runner
+        self.addCleanup(runner.cleanup)
+        return clock, phone, runner
+
+    def test_forced_rejoin_ignores_stale_pre_leave_joined_lines(self):
+        args = namespace()
+        args.call_id = "fresh1"
+        clock, phone, runner = self.make_runner(args=args)
+        runner.logs.add("android", phone.local_line(), clock.now())
+        runner.logs.add(
+            "ios",
+            "[12/18/2026 4:00:03 PM] ADBTEST remote user=android-user session=sessA audio=1 "
+            "video=1 audioTrack=1 videoTrack=1 audioEnabled=1 videoEnabled=1 videoPausedByServer=0",
+            clock.now(),
+        )
+        runner.logs.user = "android-user"
+        runner.observer_command = lambda *parts: None
+        polls = {"n": 0}
+
+        def copy_ios(dest):
+            polls["n"] += 1
+            if polls["n"] >= 4:
+                phone.state["session"] = "sessB"
+            phone.add_ios(phone.remote_line())
+            dest.write_text("".join(phone.blob), encoding="utf-8")
+            if polls["n"] >= 4:
+                runner.logs.add("android", phone.local_line(), clock.now())
+            return CompletedProcess(["copy"], 0, "", "")
+
+        runner.copy_ios_fn = copy_ios
+        runner.ensure_joined()
+        self.assertGreaterEqual(polls["n"], 4)
+        self.assertEqual(runner.logs.local()["fields"].get("session"), "sessB")
+        self.assertIn("leave", phone.commands)
+        self.assertTrue(any(command.startswith("join fresh1") for command in phone.commands))
+
+    def test_already_joined_requires_a_live_heartbeat(self):
+        clock, phone, runner = self.make_runner()
+        stale = clock.now() - 30
+        runner.logs.add("android", phone.local_line(), stale)
+        runner.logs.add(
+            "ios",
+            "[12/18/2026 4:00:03 PM] ADBTEST remote user=android-user session=sessA audio=1 "
+            "video=1 audioTrack=1 videoTrack=1 audioEnabled=1 videoEnabled=1 videoPausedByServer=0",
+            stale,
+        )
+        runner.logs.user = "android-user"
+        runner.observer_command = lambda *parts: None
+        live = {"on": False}
+        original_adb = phone.adb
+
+        def adb(*args, timeout=25):
+            result = original_adb(*args, timeout=timeout)
+            if args and args[0] == "shell" and "printf" in str(args[1]) and " join " in str(args[1]):
+                live["on"] = True
+                phone.state["session"] = "sessB"
+            return result
+
+        def copy_ios(dest):
+            if live["on"]:
+                phone.add_ios(phone.remote_line())
+                runner.logs.add("android", phone.local_line(), clock.now())
+            dest.write_text("".join(phone.blob), encoding="utf-8")
+            return CompletedProcess(["copy"], 0, "", "")
+
+        runner.adb_fn = adb
+        runner.copy_ios_fn = copy_ios
+        runner.ensure_joined()
+        self.assertTrue(any(command.startswith("join ") for command in phone.commands))
+
+    def test_ios_observer_command_timeout_becomes_stop_run(self):
+        _, _, runner = self.make_runner()
+        with patch("run.Device.command", side_effect=Stop("iOS: no action acknowledgement")):
+            with self.assertRaises(StopRun) as raised:
+                runner.observer_command("leave")
+        self.assertEqual(raised.exception.verdict, "inconclusive")
+        self.assertIn("no action acknowledgement", raised.exception.detail)
+
 
 class RuleTests(unittest.TestCase):
     def test_flags_and_pause_samples(self):
@@ -441,6 +532,24 @@ class CliTests(unittest.TestCase):
         rejected = good + ["--check-only"]
         with patch("sys.argv", rejected), patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
             main()
+
+    def test_short_mode_accepts_a_second_android_observer(self):
+        args = ["run.py", "--mode", "short", "--android", "actor", "--package", "example",
+                "--observer-android", "peer", "--call-id", "fresh1"]
+        with patch("sys.argv", args), patch("short_mode.execute", return_value=0) as short:
+            self.assertEqual(main(), 0)
+        parsed = short.call_args.args[0]
+        self.assertEqual(parsed.observer_android, "peer")
+        self.assertEqual(parsed.call_id, "fresh1")
+        self.assertIsNone(parsed.ios)
+
+    def test_join_only_prints_the_call_id(self):
+        args = ["run.py", "--android", "actor", "--package", "example",
+                "--ios", "observer", "--bundle", "example", "--join-only"]
+        with patch("sys.argv", args), patch("run.ensure_joined", return_value="sabc1234"), \
+                patch("builtins.print") as printed:
+            self.assertEqual(main(), 0)
+        printed.assert_any_call("sabc1234", flush=True)
 
 
 if __name__ == "__main__":

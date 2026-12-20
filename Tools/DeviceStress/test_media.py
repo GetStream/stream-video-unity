@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from media import Window
-from run import Device, Stop, Stress, main
+from run import Device, Stop, Stress, ensure_joined, main, make_devices, new_call_id
 
 
 def snapshots(n):
@@ -121,7 +121,8 @@ class SequenceTests(unittest.TestCase):
         self.assertEqual(stress.wanted, [[False, True], [True, True]])
 
     def test_settle_discards_both_pre_action_snapshots(self):
-        stress = Stress(SimpleNamespace(stimulus=None), ".")
+        stress = Stress(SimpleNamespace(stimulus=None, android="phone", package="example",
+                                        ios="observer", bundle="example", observer_android=None), ".")
         for i, device in enumerate(stress.devices):
             device.read = Mock(side_effect=[snapshots(n)[i] for n in range(4)])
         with patch("run.time.sleep"), patch("builtins.print"):
@@ -129,11 +130,14 @@ class SequenceTests(unittest.TestCase):
         self.assertEqual([s["sequence"] for s in stress.pair], [3, 3])
 
     def test_plan_reverses_roles_and_repeats_overlap(self):
-        stress = Stress(SimpleNamespace(repeats=10, soak_minutes=15), ".")
+        stress = Stress(SimpleNamespace(repeats=10, soak_minutes=15, android="phone", package="example",
+                                        ios="observer", bundle="example", observer_android=None,
+                                        call_id=None, leave_after=False), ".")
         stress.devices = [Mock(), Mock()]
         stress.step = Mock()
         stress.settle = Mock()
-        with patch("run.time.monotonic", side_effect=[0, 1, 901]), patch("builtins.print"):
+        with patch("run.ensure_joined"), patch("run.time.monotonic", side_effect=[0, 1, 901]), \
+                patch("builtins.print"):
             stress.execute()
         for i in (0, 1):
             actions = [action for (index, action), _ in stress.step.call_args_list if index == i]
@@ -169,6 +173,70 @@ class SequenceTests(unittest.TestCase):
         with self.assertRaises(Stop):
             device.cut({}, 3)
         device.network.assert_called_with(False)
+
+    def test_android_observer_uses_the_second_serial(self):
+        args = SimpleNamespace(android="actor", package="example.app", observer_android="peer",
+                               observer_package="example.app", ios=None, bundle=None)
+        devices = make_devices(args, ".")
+        self.assertEqual([device.serial for device in devices], ["actor", "peer"])
+        self.assertTrue(all(device.android for device in devices))
+        self.assertEqual(devices[1].name, "Android B")
+
+    def test_ensure_joined_skips_when_both_players_are_already_in_a_call(self):
+        devices = [Mock(), Mock()]
+        for device in devices:
+            device.snapshot_ready.return_value = {"state": "Joined", "remote": "peer"}
+            device.read.return_value = {"state": "Joined", "remote": "peer"}
+        self.assertIsNone(ensure_joined(devices))
+        for device in devices:
+            device.command.assert_not_called()
+
+    def test_ensure_joined_creates_the_call_on_both_players(self):
+        class Fake:
+            def __init__(self):
+                self.name = "player"
+                self.sample = {"state": "Joined", "remote": "peer"}
+                self.commands = []
+
+            def snapshot_ready(self, seconds=20):
+                del seconds
+                return self.sample
+
+            def read(self):
+                return self.sample
+
+            def command(self, cmd):
+                self.commands.append(cmd)
+                if cmd == "leave":
+                    self.sample = {"state": "Left", "remote": ""}
+                elif cmd.startswith("join"):
+                    self.sample = {"state": "Joined", "remote": "peer"}
+
+            def wait(self, predicate, seconds, reason):
+                del seconds, reason
+                if not predicate(self.sample):
+                    raise Stop("wait failed")
+                return self.sample
+
+            def launch(self):
+                raise AssertionError("launch should not run")
+
+        devices = [Fake(), Fake()]
+        self.assertEqual(ensure_joined(devices, "fresh1", force=True), "fresh1")
+        for device in devices:
+            self.assertEqual(device.commands, ["leave", "join fresh1 1"])
+
+    def test_generated_call_id_is_short_and_safe(self):
+        call_id = new_call_id()
+        self.assertRegex(call_id, r"^s[a-z0-9]{7}$")
+
+    def test_android_pair_cli_does_not_require_ios(self):
+        args = ["run.py", "--android", "actor", "--package", "example",
+                "--observer-android", "peer", "--check-only", "--settle-seconds", "9"]
+        with patch("sys.argv", args), patch.object(Stress, "settle", autospec=True) as settle:
+            self.assertEqual(main(), 0)
+        stress = settle.call_args.args[0]
+        self.assertEqual([device.serial for device in stress.devices], ["actor", "peer"])
 
 
 if __name__ == "__main__":

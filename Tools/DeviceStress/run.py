@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify media on two development players already joined to the same call."""
+"""Drive two development players through a shared call and verify media recovery."""
 
 import argparse
 import contextlib
@@ -23,27 +23,52 @@ class Stop(Exception):
         self.verdict = verdict
 
 
+CALL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+CALL_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+
+
 def run(*args):
     # Never echo subprocess output, identifiers or paths, even on failure.
     return subprocess.run(args, check=True, timeout=10, capture_output=True).stdout
 
 
+def observer_is_android(args):
+    return bool(getattr(args, "observer_android", None))
+
+
+def new_call_id():
+    return "s" + "".join(secrets.choice(CALL_ALPHABET) for _ in range(7))
+
+
+def make_devices(args, directory):
+    actor = Device(True, args, directory, serial=args.android, app_id=args.package, name="Android")
+    if observer_is_android(args):
+        package = getattr(args, "observer_package", None) or args.package
+        observer = Device(True, args, directory, serial=args.observer_android, app_id=package,
+                          name="Android B")
+    else:
+        observer = Device(False, args, directory, serial=args.ios, app_id=args.bundle, name="iOS")
+    return [actor, observer]
+
+
 class Device:
-    def __init__(self, android, args, directory):
+    def __init__(self, android, args, directory, serial=None, app_id=None, name=None):
         self.android = android
-        self.name = "Android" if android else "iOS"
         self.args = args
         self.directory = Path(directory)
+        self.serial = serial or (getattr(args, "android", None) if android else getattr(args, "ios", None))
+        self.app_id = app_id or (getattr(args, "package", None) if android else getattr(args, "bundle", None))
+        self.name = name or ("Android" if android else "iOS")
 
     def adb(self, *args):
-        return run("adb", "-s", self.args.android, *args)
+        return run("adb", "-s", self.serial, *args)
 
     def copy(self, name, write=False):
         path = self.directory / name
         if not write:
             path.unlink(missing_ok=True)
         if self.android:
-            remote = f"/sdcard/Android/data/{self.args.package}/files/{name}"
+            remote = f"/sdcard/Android/data/{self.app_id}/files/{name}"
             if write:
                 self.adb("push", path, remote)
             else:
@@ -51,8 +76,8 @@ class Device:
         else:
             remote = "Documents/" + name
             run("xcrun", "devicectl", "device", "copy", "to" if write else "from",
-                "--device", self.args.ios, "--domain-type", "appDataContainer",
-                "--domain-identifier", self.args.bundle, "--source", path if write else remote,
+                "--device", self.serial, "--domain-type", "appDataContainer",
+                "--domain-identifier", self.app_id, "--source", path if write else remote,
                 "--destination", remote if write else path, "--quiet")
         return path
 
@@ -76,9 +101,27 @@ class Device:
         action = secrets.randbelow(2**31 - 1) + 1
         (self.directory / "adbtest-action").write_text(f"{action} {cmd}\n", encoding="ascii")
         self.copy("adbtest-action", write=True)
-        sample = self.wait(lambda s: s["action"] == action, 12, "no action acknowledgement")
+        wait = 45 if cmd == "leave" or cmd.startswith("join") else 12
+        sample = self.wait(lambda s: s["action"] == action, wait, "no action acknowledgement")
         if sample["failed"]:
             raise Stop(f"{self.name}: {cmd} failed", "fail")
+
+    def launch(self):
+        if self.android:
+            self.adb("shell", "am", "start", "-a", "android.intent.action.MAIN",
+                     "-c", "android.intent.category.LAUNCHER", "-p", self.app_id)
+        else:
+            run("xcrun", "devicectl", "device", "process", "launch",
+                "--device", self.serial, self.app_id)
+
+    def snapshot_ready(self, seconds=20):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            sample = self.read()
+            if sample:
+                return sample
+            time.sleep(0.4)
+        return None
 
     def network(self, off):
         if self.android:
@@ -123,15 +166,52 @@ class Device:
                 raise Stop("background hold not observed")
         finally:
             if self.android:
-                self.adb("shell", "monkey", "-p", self.args.package, "-c", "android.intent.category.LAUNCHER", "1")
+                self.adb("shell", "monkey", "-p", self.app_id, "-c", "android.intent.category.LAUNCHER", "1")
             else:
                 print("Operator: foreground iOS now", flush=True)
+
+
+def both_joined(devices):
+    pair = [device.read() for device in devices]
+    return all(sample and sample.get("state") == "Joined" and sample.get("remote") for sample in pair)
+
+
+def leave_both(devices):
+    for device in devices:
+        sample = device.snapshot_ready(8)
+        if sample and sample.get("state") not in (None, "Left", "Idle"):
+            device.command("leave")
+            device.wait(lambda s: s.get("state") in ("Left", "Idle", "Unknown") or not s.get("remote"),
+                        20, "leave did not finish")
+
+
+def ensure_joined(devices, call_id=None, force=False):
+    for device in devices:
+        if device.snapshot_ready(4) is None:
+            device.launch()
+        if device.snapshot_ready(20) is None:
+            raise Stop(f"{device.name}: hook snapshot missing")
+    if not force and not call_id and both_joined(devices):
+        return None
+    call_id = call_id or new_call_id()
+    if not CALL_ID.fullmatch(call_id):
+        raise Stop("invalid call id", "fail")
+    leave_both(devices)
+    for device in devices:
+        device.command(f"join {call_id} 1")
+        device.wait(lambda s: s.get("state") == "Joined", 45, "join did not finish")
+    end = time.monotonic() + 30
+    while time.monotonic() < end:
+        if both_joined(devices):
+            return call_id
+        time.sleep(0.4)
+    raise Stop("players did not both join the call", "fail")
 
 
 class Stress:
     def __init__(self, args, directory):
         self.args = args
-        self.devices = [Device(android, args, directory) for android in (True, False)]
+        self.devices = make_devices(args, directory)
         self.wanted = [[True, True], [True, True]]
         self.pair = None
 
@@ -184,6 +264,8 @@ class Stress:
         self.settle(f"{device.name} {action}")
 
     def execute(self):
+        ensure_joined(self.devices, getattr(self.args, "call_id", None),
+                      force=bool(getattr(self.args, "call_id", None)))
         for device in self.devices:
             device.command("status")
         self.settle("normal join")
@@ -197,6 +279,8 @@ class Stress:
         end = time.monotonic() + 60 * self.args.soak_minutes
         while time.monotonic() < end:
             self.settle("soak")
+        if getattr(self.args, "leave_after", False):
+            leave_both(self.devices)
 
 
 def run_media_check(args, muted, seconds):
@@ -219,12 +303,39 @@ def run_media_check(args, muted, seconds):
         return 2, buffer.getvalue() + "\ninconclusive: device transport, stimulus or sample format error\n"
 
 
+def validate_pairing(parser, args):
+    if not re.fullmatch(r"[A-Za-z0-9_.]+", args.package):
+        parser.error("invalid Android package")
+    if args.observer_android:
+        if args.ios or args.bundle:
+            parser.error("use either --ios/--bundle or --observer-android")
+        if args.observer_android == args.android:
+            parser.error("observer Android serial must differ from --android")
+        package = args.observer_package or args.package
+        if not re.fullmatch(r"[A-Za-z0-9_.]+", package):
+            parser.error("invalid observer Android package")
+        args.observer_package = package
+        args.ios = None
+        args.bundle = None
+    else:
+        if not args.ios or not args.bundle:
+            parser.error("iOS observer requires --ios and --bundle")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", args.bundle):
+            parser.error("invalid iOS bundle ID")
+    if args.call_id and not CALL_ID.fullmatch(args.call_id):
+        parser.error("invalid call id")
+    if args.join_only and args.leave_only:
+        parser.error("use only one of --join-only or --leave-only")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--android", required=True, help="USB adb serial")
-    parser.add_argument("--ios", required=True, help="devicectl device")
+    parser.add_argument("--android", required=True, help="USB adb serial of the driven Android player")
     parser.add_argument("--package", required=True, help="Android package")
-    parser.add_argument("--bundle", required=True, help="iOS bundle ID")
+    parser.add_argument("--ios", help="devicectl device for an iOS observer")
+    parser.add_argument("--bundle", help="iOS bundle ID")
+    parser.add_argument("--observer-android", help="USB adb serial of a second Android observer")
+    parser.add_argument("--observer-package", help="package on the observer Android; default is --package")
     parser.add_argument("--ios-network", help="optional executable controlling the iPhone link; takes off/on")
     parser.add_argument("--stimulus", help="speech clip to loop on nearby Mac speakers during checks")
     parser.add_argument("--check-only", action="store_true", help="read both probes without driving either phone")
@@ -240,23 +351,30 @@ def main():
     parser.add_argument("--log-dir", help="directory for short-mode logs; default Builds/AdbTest/logs")
     parser.add_argument("--ios-log", default="unity_session_logs_43534.txt",
                         help="Unity session log inside the iOS app Documents directory")
+    parser.add_argument("--call-id", help="join this call id, creating it when needed")
+    parser.add_argument("--join-only", action="store_true", help="launch, join both players, then exit")
+    parser.add_argument("--leave-only", action="store_true", help="leave the current call on both players, then exit")
+    parser.add_argument("--leave-after", action="store_true", help="leave both players after a successful run")
     args = parser.parse_args()
-    if not re.fullmatch(r"[A-Za-z0-9_.]+", args.package):
-        parser.error("invalid Android package")
+    validate_pairing(parser, args)
     if args.mode == "short":
         if args.check_only or args.muted or args.ios_network or args.settle_seconds != 60 \
-                or args.repeats != 10 or args.soak_minutes != 15:
-            parser.error("--mode short only accepts the device ids, --stimulus, --unity, --ios-udid, --log-dir and --ios-log")
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+", args.ios_log):
+                or args.repeats != 10 or args.soak_minutes != 15 or args.join_only or args.leave_only:
+            parser.error("--mode short only accepts the device ids, --stimulus, --unity, --ios-udid, --log-dir, --ios-log, --call-id and --leave-after")
+        if args.ios and not re.fullmatch(r"[A-Za-z0-9_.-]+", args.ios_log):
             parser.error("invalid iOS log name")
         if args.unity and not re.fullmatch(r"[A-Za-z0-9._+-]+", args.unity):
             parser.error("invalid Unity version")
+        if args.observer_android and (args.ios_udid or args.ios_network):
+            parser.error("iOS log options need an iOS observer")
     if args.repeats < 1 or not math.isfinite(args.soak_minutes) or args.soak_minutes <= 0:
         parser.error("positive repeats and soak duration required")
     if not math.isfinite(args.settle_seconds) or args.settle_seconds <= 0:
         parser.error("positive settle window required")
     if args.mode != "short" and not args.check_only and (args.muted or args.settle_seconds != 60):
         parser.error("--muted and --settle-seconds require --check-only")
+    if args.observer_android and args.ios_network:
+        parser.error("--ios-network needs an iOS observer")
     if args.mode == "short":
         from short_mode import execute
         try:
@@ -267,7 +385,11 @@ def main():
     try:
         with tempfile.TemporaryDirectory() as directory:
             stress = Stress(args, directory)
-            if args.check_only:
+            if args.leave_only:
+                leave_both(stress.devices)
+            elif args.join_only:
+                print(ensure_joined(stress.devices, args.call_id, force=True), flush=True)
+            elif args.check_only:
                 stress.wanted[0] = [kind not in args.muted for kind in ("audio", "video")]
                 stress.settle("media", args.settle_seconds)
             else:

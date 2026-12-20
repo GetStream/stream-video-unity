@@ -1,9 +1,14 @@
+import tempfile
 import unittest
+from pathlib import Path
+from subprocess import CalledProcessError, TimeoutExpired
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from media import Window
-from run import Device, Stop, Stress, ensure_joined, main, make_devices, new_call_id
+from run import (
+    Device, Stop, Stress, copy_ios_container, ensure_joined, main, make_devices, new_call_id,
+)
 
 
 def snapshots(n):
@@ -237,6 +242,56 @@ class SequenceTests(unittest.TestCase):
             self.assertEqual(main(), 0)
         stress = settle.call_args.args[0]
         self.assertEqual([device.serial for device in stress.devices], ["actor", "peer"])
+
+
+class IosCopyRetryTests(unittest.TestCase):
+    def test_copy_retries_timeout_then_succeeds(self):
+        dest = Path(tempfile.mkdtemp()) / "adbtest-events"
+        calls = []
+
+        def once(device, bundle, source, dest_path, write, timeout):
+            del device, bundle, source, write
+            calls.append(timeout)
+            if len(calls) < 3:
+                raise TimeoutExpired(["devicectl"], timeout)
+            Path(dest_path).write_text("ok\n", encoding="utf-8")
+            from subprocess import CompletedProcess
+            return CompletedProcess(["devicectl"], 0, "", "")
+
+        with patch("run._copy_ios_container_once", side_effect=once), patch("run.time.sleep") as slept:
+            result = copy_ios_container("phone", "bundle", "Documents/adbtest-events", dest)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(calls, [30, 30, 30])
+        self.assertEqual(dest.read_text(encoding="utf-8"), "ok\n")
+        self.assertEqual(slept.call_count, 2)
+
+    def test_copy_retries_coredevice_error_then_succeeds(self):
+        dest = Path(tempfile.mkdtemp()) / "adbtest-media"
+        calls = []
+
+        def once(device, bundle, source, dest_path, write, timeout):
+            del device, bundle, source, dest_path, write, timeout
+            calls.append(1)
+            if len(calls) == 1:
+                raise CalledProcessError(7000, ["devicectl"], "", "CoreDeviceError 7000")
+            from subprocess import CompletedProcess
+            return CompletedProcess(["devicectl"], 0, "", "")
+
+        with patch("run._copy_ios_container_once", side_effect=once), patch("run.time.sleep"):
+            result = copy_ios_container("phone", "bundle", "Documents/adbtest-media", dest)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(len(calls), 2)
+
+    def test_copy_gives_up_after_three_timeouts(self):
+        dest = Path(tempfile.mkdtemp()) / "adbtest-events"
+
+        def once(device, bundle, source, dest_path, write, timeout):
+            del device, bundle, source, dest_path, write
+            raise TimeoutExpired(["devicectl"], timeout)
+
+        with patch("run._copy_ios_container_once", side_effect=once), patch("run.time.sleep"):
+            with self.assertRaises(TimeoutExpired):
+                copy_ios_container("phone", "bundle", "Documents/adbtest-events", dest)
 
 
 if __name__ == "__main__":

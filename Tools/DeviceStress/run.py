@@ -31,6 +31,8 @@ CALL_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
 IOS_COPY_LOCK = threading.Lock()
 IOS_EVENTS_LOG = "adbtest-events"
 IOS_SESSION_LOG = "unity_session_logs_43534.txt"
+IOS_COPY_TIMEOUT = 30
+IOS_COPY_ATTEMPTS = 3
 
 
 def run(*args):
@@ -57,14 +59,30 @@ def make_devices(args, directory):
     return [actor, observer]
 
 
-def copy_ios_container(device, bundle, source, dest, write=False, timeout=10):
-    """Copy one file to or from the iOS app container. Serialized and timed out."""
+def copy_ios_container(device, bundle, source, dest, write=False, timeout=IOS_COPY_TIMEOUT,
+                       attempts=IOS_COPY_ATTEMPTS):
+    """Copy one file to or from the iOS app container. Serialized, timed out, and retried."""
+    last = None
+    for attempt in range(1, max(1, attempts) + 1):
+        try:
+            return _copy_ios_container_once(device, bundle, source, dest, write, timeout)
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
+            last = exc
+            if attempt >= attempts:
+                raise
+            time.sleep(min(4.0, 1.5 * attempt))
+    raise last
+
+
+def _copy_ios_container_once(device, bundle, source, dest, write, timeout):
     dest_path = Path(dest)
     if not write:
         dest_path.unlink(missing_ok=True)
         dest_path.parent.mkdir(parents=True, exist_ok=True)
+    ctl_timeout = max(1, int(timeout))
     args = [
-        "xcrun", "devicectl", "device", "copy", "to" if write else "from",
+        "xcrun", "devicectl", "--timeout", str(ctl_timeout),
+        "device", "copy", "to" if write else "from",
         "--device", device, "--domain-type", "appDataContainer",
         "--domain-identifier", bundle, "--source", str(source),
         "--destination", str(dest), "--quiet",
@@ -74,7 +92,7 @@ def copy_ios_container(device, bundle, source, dest, write=False, timeout=10):
             args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
         )
         try:
-            out, err = proc.communicate(timeout=timeout)
+            out, err = proc.communicate(timeout=ctl_timeout + 2)
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait(timeout=3)

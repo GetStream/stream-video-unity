@@ -33,6 +33,7 @@ IOS_SESSION_LOG = "unity_session_logs_43534.txt"
 IOS_COPY_TIMEOUT = 30
 IOS_COPY_ATTEMPTS = 3
 IOS_COPY_BUDGET = IOS_COPY_TIMEOUT + 2
+DEVICECTL_TIMEOUT_MIN = 5
 IOS_UDID = re.compile(r"^(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16})$")
 IOS_COREDEVICE_ID = re.compile(
     r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
@@ -58,7 +59,8 @@ def configure_ios_copy(device=None, udid=None):
     resolved = _resolve_ios_udid(device, udid)
     if resolved:
         _ios_copy_udid = resolved
-    _ios_copy_prefer_afc = bool(_ios_copy_udid and shutil.which("afcclient"))
+    # Keep CoreDevice first. AFC is the fallback after a hang or CoreDevice error.
+    _ios_copy_prefer_afc = False
     return _ios_copy_udid
 
 
@@ -74,7 +76,7 @@ def _resolve_ios_udid(device, given=None):
                  "--device", str(device)],
                 capture_output=True, text=True, timeout=12,
             )
-            match = re.search(r"\budid:\s*([0-9A-Fa-f-]+)", proc.stdout or "")
+            match = re.search(r"\budid:\s*([0-9A-Fa-f-]+)", proc.stdout or "", re.I)
             if match and IOS_UDID.fullmatch(match.group(1)):
                 return match.group(1)
         except (OSError, subprocess.SubprocessError):
@@ -105,7 +107,8 @@ def copy_ios_container(device, bundle, source, dest, write=False, timeout=IOS_CO
         attempt_timeout = timeout
         if deadline is not None:
             remaining = deadline - time.monotonic()
-            if remaining < 1:
+            min_remaining = 0.1 if (_ios_copy_prefer_afc and _afc_ready()) else DEVICECTL_TIMEOUT_MIN
+            if remaining < min_remaining:
                 if last is not None:
                     raise last
                 raise subprocess.TimeoutExpired(["devicectl"], timeout)
@@ -150,14 +153,14 @@ def _copy_ios_container_once(device, bundle, source, dest, write, timeout, deadl
     if not write:
         dest_path.unlink(missing_ok=True)
         dest_path.parent.mkdir(parents=True, exist_ok=True)
-    ctl_timeout = max(1, int(timeout))
+    ctl_timeout = max(DEVICECTL_TIMEOUT_MIN, int(timeout))
     comm_timeout = ctl_timeout + 2
     wait_timeout = 3
     if deadline is not None:
         remaining = deadline - time.monotonic()
-        if remaining < 0.1:
+        if remaining < DEVICECTL_TIMEOUT_MIN:
             raise subprocess.TimeoutExpired(["devicectl"], timeout)
-        ctl_timeout = max(1, min(ctl_timeout, int(remaining)))
+        ctl_timeout = max(DEVICECTL_TIMEOUT_MIN, min(ctl_timeout, int(remaining)))
         comm_timeout = min(comm_timeout, remaining)
         wait_timeout = min(wait_timeout, max(1.0, remaining))
     args = [

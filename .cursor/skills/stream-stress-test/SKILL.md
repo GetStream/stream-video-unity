@@ -39,10 +39,14 @@ Confirm the devices and the hook, then start the command for that one mode.
 Do not append to `adbtest-cmd` yourself during the run.
 
 - One Android device in `adb devices -l`. If several are attached, ask which serial.
-- `adb logcat -d -s Unity:V` already contains `ADBTEST event name=hook-ready`,
-  and the iOS app's `Documents/adbtest-events` does too. Older builds may
-  only have that line in `Documents/unity_session_logs_43534.txt`. If
-  neither iOS file has it, stop. The define or the development build is wrong.
+- Both players are development builds with the hook. If `hook-ready` is
+  missing, the command launches the apps once, then force-stops and launches
+  again. If it is still missing, stop.
+- Android `adbtest-events` under the app files directory already contains
+  `ADBTEST event name=hook-ready`. `adb logcat -d -s Unity:V` is only a
+  fallback after that file wraps or is missing. For an iOS observer,
+  `Documents/adbtest-events` does too. Older builds may only have that line
+  in `Documents/unity_session_logs_43534.txt`.
 - Both phones are unlocked, in the same call, with mic and camera on. iOS
   stays in the foreground. Airplane mode starts off.
 - Python 3.9+, `adb`, and `xcrun devicectl`. See `Tools/DeviceStress/README.md`.
@@ -78,7 +82,8 @@ python3 -B Tools/DeviceStress/run.py --mode full \
 `Debug.Log` is not in `idevicesyslog` on the test iPhone; the command reads
 `Documents/adbtest-events`, and falls back to the Unity session log only if
 that events file cannot be read at the start. Each iOS copy uses a
-30-second timeout and retries a CoreDevice error while time remains.
+30-second timeout, never below the 5-second `devicectl` minimum, and
+retries a CoreDevice error while time remains.
 A later copy error is inconclusive, not a track failure. The command
 runs P1–P9 and the mode steps, chooses airplane or svc, reuses the media
 check, and writes filtered logs under `Builds/AdbTest/logs/`. When it

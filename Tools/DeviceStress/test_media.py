@@ -271,9 +271,48 @@ class IosCopyRetryTests(unittest.TestCase):
                 patch("run.time.sleep"):
             with self.assertRaises(TimeoutExpired):
                 copy_ios_container(
-                    "phone", "bundle", "Documents/adbtest-events", dest, budget=5,
+                    "phone", "bundle", "Documents/adbtest-events", dest, budget=8,
                 )
-        self.assertLessEqual(hung.timeout, 5)
+        self.assertLessEqual(hung.timeout, 8)
+
+    def test_devicectl_timeout_is_never_below_five(self):
+        dest = Path(tempfile.mkdtemp()) / "adbtest-events"
+        seen = []
+
+        class OkProc:
+            pid = 7
+            args = ["xcrun"]
+            returncode = 0
+
+            def communicate(self, timeout=None):
+                del timeout
+                dest.write_text("ok\n", encoding="utf-8")
+                return "", ""
+
+        def popen(args, **kwargs):
+            del kwargs
+            seen.append(args)
+            return OkProc()
+
+        with patch("run.subprocess.Popen", side_effect=popen):
+            copy_ios_container("phone", "bundle", "Documents/adbtest-events", dest, timeout=1)
+        self.assertTrue(seen)
+        timeout_at = seen[0].index("--timeout")
+        self.assertGreaterEqual(int(seen[0][timeout_at + 1]), 5)
+
+    def test_short_copy_budget_does_not_call_devicectl_under_five_seconds(self):
+        dest = Path(tempfile.mkdtemp()) / "adbtest-events"
+        with patch("run.subprocess.Popen") as popen, patch("run._afc_ready", return_value=False):
+            with self.assertRaises(TimeoutExpired):
+                copy_ios_container(
+                    "phone", "bundle", "Documents/adbtest-events", dest, budget=4,
+                )
+        popen.assert_not_called()
+
+    def test_configure_ios_copy_does_not_prefer_afc(self):
+        configure_ios_copy(udid="00008101-001931880801401E")
+        import run
+        self.assertFalse(run._ios_copy_prefer_afc)
 
     def tearDown(self):
         reset_ios_copy_backend()

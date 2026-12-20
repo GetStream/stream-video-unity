@@ -201,6 +201,14 @@ class Phone:
                 return CompletedProcess(args, 0, "", "")
             if cmd.startswith("pidof"):
                 return CompletedProcess(args, 0, "123\n", "")
+            if "adbtest-events" in cmd:
+                return CompletedProcess(
+                    args, 0,
+                    self.stamp() + " ADBTEST event name=hook-ready\n" + self.local_line() + "\n",
+                    "",
+                )
+            if "force-stop" in cmd:
+                return CompletedProcess(args, 0, "", "")
             return CompletedProcess(args, 0, "", "")
         if args and args[0] == "logcat" and "-d" in args:
             return CompletedProcess(
@@ -519,6 +527,21 @@ class SequenceTests(unittest.TestCase):
 
 
 class RuleTests(unittest.TestCase):
+    def make_runner(self, args=None, adb=None, copy_ios=None):
+        clock = Clock()
+        phone = Phone(clock)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        runner = ShortRun(
+            args or namespace(), directory.name, "6000.0.0f1",
+            now=clock.now, sleep=clock.sleep, adb=adb or phone.adb,
+            copy_ios=copy_ios or phone.copy_ios, follow_logcat=False,
+            seed_android=phone.seed, poll_interval=0, echo=False,
+        )
+        phone.run = runner
+        self.addCleanup(runner.cleanup)
+        return clock, phone, runner
+
     def test_flags_and_pause_samples(self):
         remote = {"fields": {"audio": "1", "video": "1", "audioTrack": "1", "videoTrack": "1",
                              "audioEnabled": "1", "videoEnabled": "1", "videoPausedByServer": "0"}}
@@ -561,6 +584,86 @@ class RuleTests(unittest.TestCase):
         self.assertNotIn("secret-token", ios_text)
         self.assertIn("ADBTEST local", android_text)
         self.assertIn("ADBTEST remote", ios_text)
+
+    def test_android_hook_ready_survives_a_wrapped_logcat(self):
+        clock, phone, runner = self.make_runner()
+        runner.follow_logcat = True
+
+        def adb(*args, timeout=25):
+            del timeout
+            if args and args[0] == "shell" and "adbtest-events" in args[1]:
+                return CompletedProcess(
+                    args, 0, "[12/18/2026 4:00:01 PM] ADBTEST event name=hook-ready\n", "",
+                )
+            if args and args[0] == "logcat" and "-d" in args:
+                return CompletedProcess(args, 0, "12-18 16:10:00.000 I/Unity: ADBTEST local call=c\n", "")
+            return phone.adb(*args)
+
+        runner.adb_fn = adb
+        line = runner.android_hook_line()
+        self.assertIn("hook-ready", line)
+        self.assertTrue(any(item["fields"].get("name") == "hook-ready" for item in runner.logs.snapshot()))
+
+    def test_poll_android_reads_offline_from_the_events_file(self):
+        clock, phone, runner = self.make_runner()
+        runner.follow_logcat = True
+        blob = [
+            "[12/18/2026 4:00:01 PM] ADBTEST event name=hook-ready\n",
+            "[12/18/2026 4:00:23 PM] ADBTEST local call=c state=Offline session=sessA "
+            "audioWanted=0 videoWanted=1 audio=0 video=1 paused=0\n",
+        ]
+
+        def adb(*args, timeout=25):
+            del timeout
+            if args and args[0] == "shell" and "adbtest-events" in args[1]:
+                return CompletedProcess(args, 0, "".join(blob), "")
+            return phone.adb(*args)
+
+        runner.adb_fn = adb
+        t0 = clock.now()
+        self.assertTrue(runner.poll_android())
+        self.assertTrue(runner.logs.offline_since(t0))
+        self.assertEqual(runner.logs.local()["fields"].get("state"), "Offline")
+
+    def test_short_ios_poll_skips_a_copy_under_five_seconds(self):
+        _, _, runner = self.make_runner()
+
+        def copy_ios(dest):
+            del dest
+            raise AssertionError("iOS copy started with less than 5 seconds")
+
+        runner.copy_ios_fn = copy_ios
+        self.assertTrue(runner.poll_ios(force=True, budget=1))
+        self.assertEqual(runner.copy_failures, 0)
+
+    def test_missing_android_hook_force_stops_then_fails(self):
+        clock = Clock()
+        phone = Phone(clock)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+
+        def adb(*args, timeout=25):
+            del timeout
+            if args and args[0] == "shell" and "adbtest-events" in args[1]:
+                return CompletedProcess(args, 0, "", "")
+            if args and args[0] == "shell" and "force-stop" in args[1]:
+                phone.shells.append(args[1])
+                return CompletedProcess(args, 0, "", "")
+            if args and args[0] == "logcat":
+                return CompletedProcess(args, 0, "", "")
+            return phone.adb(*args)
+
+        runner = ShortRun(
+            namespace(), directory.name, "6000.0.0f1",
+            now=clock.now, sleep=clock.sleep, adb=adb, copy_ios=phone.copy_ios,
+            follow_logcat=False, seed_android=phone.seed, poll_interval=0, echo=False,
+        )
+        phone.run = runner
+        with patch("short_mode.subprocess.run", return_value=CompletedProcess(["xcrun"], 0, "", "")):
+            self.assertEqual(runner.run(), 1)
+        host = runner.host_path.read_text(encoding="utf-8")
+        self.assertIn("android hook-ready missing", host)
+        self.assertTrue(any("force-stop" in cmd for cmd in phone.shells))
 
 
 class CliTests(unittest.TestCase):

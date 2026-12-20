@@ -4,8 +4,12 @@
 Android is driven with adb. The observer is iOS or a second Android. Unity
 Debug.Log on the test iPhone is not in idevicesyslog, so iOS ADBTEST lines come
 from the hook events file `Documents/adbtest-events`. Older builds fall back to
-the Unity session log. A second Android observer is read from its own logcat.
-The syslog capture is optional and filtered the same way.
+the Unity session log. Android ADBTEST lines come from the same hook file under
+the app's external files directory, so a wrapped or stalled `adb logcat` follow
+cannot hide `hook-ready` or an Offline heartbeat. Logcat is kept for
+`Going Offline` and `Call state changed`. A second Android observer is read
+from its events file, with logcat as a fallback. The syslog capture is optional
+and filtered the same way.
 
 Foreground settles call the media check in run.py. This module does not start
 a second copy of the long media sequence.
@@ -365,6 +369,7 @@ class ShortRun:
         self.ios_seen = 0
         self.ios_poll_at = 0
         self.copy_failures = 0
+        self._cleaned = False
         self.ios_log_name = getattr(args, "ios_log", None) or "adbtest-events"
         self.ios_log_fallback_done = self.ios_log_name != "adbtest-events"
         self.ios_events_copied = False
@@ -373,6 +378,17 @@ class ShortRun:
         self.reader_threads = []
         self.file_head = ""
         self.ios_text = ""
+        self.android_seen = 0
+        self.android_text = ""
+        self.android_events_ok = False
+        self.android_events_path = (
+            "/storage/emulated/0/Android/data/%s/files/adbtest-events" % args.package
+        )
+        observer_package = self.observer_package
+        self.observer_events_path = (
+            "/storage/emulated/0/Android/data/%s/files/adbtest-events" % observer_package
+            if self.observer_android else None
+        )
 
     def log(self, msg):
         line = utc_now() + " " + msg
@@ -462,6 +478,67 @@ class ShortRun:
         detail = ((text or "").strip().replace("\n", " "))
         return "file=%s dest=ios-poll.txt %s" % (self.ios_log_name, detail[:140])
 
+    def android_probe_ready(self, text):
+        blob = text or ""
+        return "ADBTEST event name=hook-ready" in blob or "ADBTEST local " in blob
+
+    def android_hook_line(self):
+        events = self.read_android_events()
+        if events:
+            self.ingest_android_events(events)
+            for line in events.splitlines():
+                if "ADBTEST event name=hook-ready" in line or "ADBTEST local " in line:
+                    return line
+        prior = self.adb("logcat", "-d", "-v", "time", "-s", "Unity:V", timeout=20)
+        for line in (prior.stdout or "").splitlines():
+            if "ADBTEST event name=hook-ready" in line or "ADBTEST local " in line:
+                return line
+        return ""
+
+    def read_android_events(self, serial=None, path=None):
+        serial = serial or self.android
+        path = path or self.android_events_path
+        try:
+            result = self.adb_on(serial, "shell", "cat %s" % path, timeout=10)
+        except StopRun:
+            raise
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+        if result.returncode != 0:
+            return None
+        return result.stdout or ""
+
+    def ingest_android_events(self, data):
+        end = data.rfind("\n") + 1
+        complete = data[:end]
+        if self.android_text:
+            if complete == self.android_text or (self.android_text.startswith(complete) and complete):
+                return True
+            if not complete.startswith(self.android_text):
+                self.log("android events file truncated; reading from the start")
+                self.android_seen = 0
+                self.android_text = ""
+        if end <= self.android_seen:
+            self.android_events_ok = True
+            return True
+        chunk = data[self.android_seen:end]
+        self.android_seen = end
+        self.android_text = complete
+        self.android_events_ok = True
+        host_t = self.now()
+        for line in chunk.splitlines():
+            self.logs.add("android", line, host_t)
+        return True
+
+    def poll_android(self):
+        if not self.follow_logcat:
+            self.seed_android()
+            return True
+        data = self.read_android_events()
+        if data is None:
+            return False
+        return self.ingest_android_events(data)
+
     def poll_ios(self, force=False, budget=None):
         now = self.now()
         interval = self.poll_interval
@@ -469,7 +546,10 @@ class ShortRun:
             interval = max(interval, min(8.0, 2.0 * self.copy_failures))
         if not force and now - self.ios_poll_at < interval:
             return True
-        if budget is not None and budget < 1:
+        # `devicectl --timeout` rejects values below 5. A shorter remaining
+        # wait cannot finish an iOS copy, so keep the last snapshot.
+        min_budget = 1.0 if self.observer_android else 5.0
+        if budget is not None and budget < min_budget:
             return True
         if not self.copy_lock.acquire(blocking=False):
             return False
@@ -542,6 +622,10 @@ class ShortRun:
 
     def copy_session_log(self, dest, budget=None):
         if self.observer_android:
+            events = self.read_android_events(self.observer_android, self.observer_events_path)
+            if events:
+                dest.write_text(events, encoding="utf-8")
+                return subprocess.CompletedProcess(["cat", self.observer_events_path], 0, events, "")
             result = self.adb_on(
                 self.observer_android, "logcat", "-d", "-v", "time", "-s", "Unity:V", timeout=20
             )
@@ -577,16 +661,21 @@ class ShortRun:
     def wait_until(self, pred, timeout, poll=0.4):
         end = self.now() + timeout
         while self.now() < end:
+            self.poll_android()
+            if pred():
+                return True
             self.poll_ios(budget=end - self.now())
             if pred():
                 return True
             self.sleep(poll)
+        self.poll_android()
         self.poll_ios(budget=1)
         return bool(pred())
 
     def hold(self, seconds):
         end = self.now() + seconds
         while self.now() < end:
+            self.poll_android()
             self.poll_ios(budget=end - self.now())
             self.sleep(0.4)
 
@@ -737,6 +826,7 @@ class ShortRun:
         while self.now() < end_safety:
             # Compute the settle window from Android state before another iOS
             # events copy. A hung copy must not eat the remaining gate time.
+            self.poll_android()
             failed = self.logs.command_failed(t0)
             if failed and not (failed["fields"].get("error") == "not-joined" and "cold" in step):
                 self.fail(step, session_before, "command-failed " + failed["raw"])
@@ -772,6 +862,7 @@ class ShortRun:
             if deadline and now > deadline and media_rc == 0 and not match:
                 grace = self.now() + 5
                 while self.now() < grace:
+                    self.poll_android()
                     self.poll_ios(budget=grace - self.now())
                     remote = self.logs.remote()
                     local = self.logs.local()
@@ -818,6 +909,7 @@ class ShortRun:
         self.fail(step, session_before, "safety-timeout")
 
     def radio_cut(self, seconds, paused=False):
+        t0 = self.now()
         if not self.radio_set(True):
             self.radio_set(False)
             return "inconclusive"
@@ -825,7 +917,6 @@ class ShortRun:
             self.hold(seconds)
             self.radio_set(False)
             return "ok"
-        t0 = self.now()
         if not self.wait_until(lambda: self.logs.offline_since(t0), 15):
             self.radio_set(False)
             return "inconclusive"
@@ -904,6 +995,7 @@ class ShortRun:
 
         failed = None
         while self.now() < end:
+            self.poll_android()
             self.poll_ios(budget=end - self.now())
             failed = self.logs.command_failed(t_join)
             if joined():
@@ -1052,15 +1144,16 @@ class ShortRun:
     def run_s2(self):
         self.ensure_time("S2")
         session_before = self.current_session()
+        t_off = self.now()
         if not self.radio_set(True):
             self.inconclusive("S2", session_before, "radio command failed")
-        t_off = self.now()
         if not self.wait_until(lambda: self.logs.offline_since(t_off), 15):
             self.inconclusive("S2", session_before, "radio never dropped")
         offline_at = self.now()
         self.adbtest("audio", "0")
         self.adbtest("video", "0")
         while self.now() < offline_at + 3:
+            self.poll_android()
             self.poll_ios(budget=offline_at + 3 - self.now())
             self.sleep(0.4)
         self.radio_set(False)
@@ -1081,15 +1174,16 @@ class ShortRun:
         self.adbtest("audio", "0")
         self.adbtest("video", "0")
         self.settle("S3pre", 0, 0, "track", t0, session_before, marker)
+        t_off = self.now()
         if not self.radio_set(True):
             self.inconclusive("S3", session_before, "radio command failed")
-        t_off = self.now()
         if not self.wait_until(lambda: self.logs.offline_since(t_off), 15):
             self.inconclusive("S3", session_before, "radio never dropped")
         offline_at = self.now()
         self.adbtest("audio", "1")
         self.adbtest("video", "1")
         while self.now() < offline_at + 3:
+            self.poll_android()
             self.poll_ios(budget=offline_at + 3 - self.now())
             self.sleep(0.4)
         self.radio_set(False)
@@ -1217,15 +1311,16 @@ class ShortRun:
 
     def radio_cut_offline(self, step, seconds, offline_cmds):
         session_before = self.current_session()
+        t_off = self.now()
         if not self.radio_set(True):
             self.inconclusive(step, session_before, "radio command failed")
-        t_off = self.now()
         if not self.wait_until(lambda: self.logs.offline_since(t_off), 15):
             self.inconclusive(step, session_before, "radio never dropped")
         offline_at = self.now()
         for kind, value in offline_cmds:
             self.adbtest(kind, str(value))
         while self.now() < offline_at + seconds:
+            self.poll_android()
             self.poll_ios(budget=offline_at + seconds - self.now())
             self.sleep(0.4)
         self.radio_set(False)
@@ -1422,9 +1517,9 @@ class ShortRun:
     def run_m5d(self):
         self.ensure_time("M5d")
         session_before = self.current_session()
+        t_off = self.now()
         if not self.radio_set(True):
             self.inconclusive("M5d", session_before, "radio command failed")
-        t_off = self.now()
         if not self.wait_until(lambda: self.logs.offline_since(t_off), 15):
             self.radio_set(False)
             self.inconclusive("M5d", session_before, "radio never dropped")
@@ -1490,9 +1585,9 @@ class ShortRun:
     def run_m6a(self):
         self.ensure_time("M6a")
         session_before = self.current_session()
+        t_off = self.now()
         if not self.radio_set(True):
             self.inconclusive("M6a", session_before, "radio command failed")
-        t_off = self.now()
         if not self.wait_until(lambda: self.logs.offline_since(t_off), 15):
             self.inconclusive("M6a", session_before, "radio never dropped")
         t_leave = self.now()
@@ -1760,7 +1855,11 @@ class ShortRun:
     def _read_android(self, stream):
         try:
             for line in stream:
-                self.logs.add("android", line.rstrip("\n"), self.now())
+                raw = line.rstrip("\n")
+                if self.android_events_ok and "ADBTEST" in raw:
+                    if "Going Offline" not in raw and "Call state changed" not in raw:
+                        continue
+                self.logs.add("android", raw, self.now())
         finally:
             try:
                 stream.close()
@@ -1791,6 +1890,11 @@ class ShortRun:
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSError) as exc:
             raise StopRun("inconclusive", "iOS observer command copy failed") from exc
         return None
+
+    def force_stop_android(self):
+        self.adb_shell("am force-stop %s" % self.package)
+        if self.observer_android:
+            self.adb_on(self.observer_android, "shell", "am force-stop %s" % self.observer_package)
 
     def launch_players(self):
         self.adb_shell(
@@ -1933,21 +2037,20 @@ class ShortRun:
             self.stay = None
             self.log("stay_on_while_plugged_in left unchanged")
         self.radio_on()
-        prior = self.adb("logcat", "-d", "-v", "time", "-s", "Unity:V", timeout=20)
-        ready = ""
-        for line in (prior.stdout or "").splitlines():
-            if "ADBTEST event name=hook-ready" in line:
-                ready = line
+        ready = self.android_hook_line()
         if not ready:
             self.launch_players()
             self.sleep(3)
-            prior = self.adb("logcat", "-d", "-v", "time", "-s", "Unity:V", timeout=20)
-            for line in (prior.stdout or "").splitlines():
-                if "ADBTEST event name=hook-ready" in line:
-                    ready = line
+            ready = self.android_hook_line()
+        if not ready:
+            self.force_stop_android()
+            self.launch_players()
+            self.sleep(3)
+            ready = self.android_hook_line()
         if not ready:
             raise StopRun("fail", "android hook-ready missing")
         self.logs.add("android", ready, self.now())
+        self.poll_android()
         self.log("android hook-ready confirmed")
         self.start_syslog()
         self.start_android()
@@ -1957,6 +2060,7 @@ class ShortRun:
         ios_ready = False
         end_ready = self.now() + 15
         while self.now() < end_ready:
+            self.poll_android()
             self.poll_ios()
             for item in self.logs.snapshot():
                 if item["source"] == "ios" and item["fields"].get("name") == "hook-ready":
@@ -1972,6 +2076,7 @@ class ShortRun:
         self.ensure_joined()
         end = self.now() + 15
         while self.now() < end:
+            self.poll_android()
             self.poll_ios(budget=end - self.now())
             self.logs.lock_user()
             if self.logs.local() and self.logs.remote():
@@ -1983,7 +2088,10 @@ class ShortRun:
             if self.copy_failures:
                 raise StopRun("inconclusive", "P1 observer log copy failed")
             raise StopRun("fail", "P1 streams did not show a local line and an observer remote line")
-        if self.follow_logcat and (self.logs.proc is None or self.logs.proc.poll() is not None):
+        logcat_alive = (not self.follow_logcat) or (
+            self.logs.proc is not None and self.logs.proc.poll() is None
+        )
+        if not logcat_alive and not self.android_events_ok:
             raise StopRun("fail", "P1 android logcat exited")
         self.log("P1 android logcat and observer log are moving")
         self.verdict_row("P1", "pass", self.current_session(), "na", "streams live")
@@ -2054,6 +2162,9 @@ class ShortRun:
         )
 
     def cleanup(self):
+        if self._cleaned:
+            return
+        self._cleaned = True
         try:
             self.radio_on()
         except Exception:

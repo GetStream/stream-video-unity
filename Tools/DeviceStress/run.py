@@ -35,6 +35,7 @@ IOS_SESSION_LOG = "unity_session_logs_43534.txt"
 IOS_COPY_TIMEOUT = 30
 IOS_COPY_ATTEMPTS = 3
 IOS_COPY_BUDGET = IOS_COPY_TIMEOUT + 2
+DEVICECTL_TIMEOUT_MIN = 5
 IOS_UDID = re.compile(r"^(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16})$")
 IOS_COREDEVICE_ID = re.compile(
     r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
@@ -171,14 +172,14 @@ def _copy_ios_container_once(device, bundle, source, dest, write, timeout, deadl
     if not write:
         dest_path.unlink(missing_ok=True)
         dest_path.parent.mkdir(parents=True, exist_ok=True)
-    ctl_timeout = max(1, int(timeout))
+    ctl_timeout = max(DEVICECTL_TIMEOUT_MIN, int(timeout))
     comm_timeout = ctl_timeout + 2
     wait_timeout = 3
     if deadline is not None:
         remaining = deadline - time.monotonic()
-        if remaining < 0.1:
+        if remaining < DEVICECTL_TIMEOUT_MIN:
             raise subprocess.TimeoutExpired(["devicectl"], timeout)
-        ctl_timeout = max(1, min(ctl_timeout, int(remaining)))
+        ctl_timeout = max(DEVICECTL_TIMEOUT_MIN, min(ctl_timeout, int(remaining)))
         comm_timeout = min(comm_timeout, remaining)
         wait_timeout = min(wait_timeout, max(1.0, remaining))
     args = [

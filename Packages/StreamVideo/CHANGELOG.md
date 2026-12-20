@@ -31,3 +31,5 @@ A fast reconnect, returning from background on Android and iOS, or `SetEnabled(t
 Fixed a native crash when two WebRTC stats requests on the same peer connection overlapped and one `RTCStatsReport` was disposed while the other was still being read. Each request now gets its own `RTCStatsReport`, and the shared native report is freed after the last one is disposed.
 
 The Windows native plugin is rebuilt from WebRTC M145 (`b47e68e696`), so video publishing no longer stops when a frame's pixels cannot be read; unreadable frames are dropped and software encoders verify readback. Android, iOS, and macOS already matched. Linux remains the M116 binary.
+
+The Android native plugin smooths echo delay estimates, ignores invalid timestamps, and reuses 10 ms capture and echo-reference buffers. Android audio processing keeps the mobile echo canceller and gain profile when settings change. Mobile audio routing and volume controls are unchanged.

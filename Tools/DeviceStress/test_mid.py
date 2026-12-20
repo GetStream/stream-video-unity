@@ -658,6 +658,7 @@ class MidRunTests(unittest.TestCase):
         self.assertLess(clock.now() - start, 12)
 
     def test_mark_remote_and_finish_gate_pass_explicit_copy_budget(self):
+        from run import IOS_COPY_BUDGET
         _, _, runner = self.seeded_runner()
         seen = []
         runner.poll_ios = lambda force=False, budget=None: seen.append((force, budget)) or True
@@ -666,8 +667,32 @@ class MidRunTests(unittest.TestCase):
         self.assertEqual(len(seen), 2)
         for force, budget in seen:
             self.assertTrue(force)
-            self.assertIsNotNone(budget)
-            self.assertLessEqual(budget, 10)
+            self.assertEqual(budget, IOS_COPY_BUDGET)
+
+    def test_mid_cap_leaves_both_players_when_leave_after_is_set(self):
+        clock = Clock()
+        phone = Phone(clock)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        args = namespace()
+        args.leave_after = True
+        observer_cmds = []
+        runner = ShortRun(
+            args, directory.name, "6000.0.0f1",
+            now=clock.now, sleep=clock.sleep, adb=phone.adb, copy_ios=phone.copy_ios,
+            media=lambda *_: 0, follow_logcat=False, seed_android=phone.seed,
+            poll_interval=0, echo=False, mode="mid",
+        )
+        runner.mode_cap_s = 20
+        runner.observer_command = lambda *parts: observer_cmds.append(parts)
+        phone.run = runner
+        code = runner.run()
+        host = runner.host_path.read_text(encoding="utf-8")
+        self.assertEqual(code, 0, host[-2000:])
+        self.assertIn("mid run stopped at the 30 minute cap", host)
+        self.assertEqual(phone.commands[-1], "leave")
+        self.assertEqual(observer_cmds, [("leave",)])
+        self.assertIn("left the call on both players", host)
 
     def test_wait_until_trailing_poll_stays_inside_a_short_budget(self):
         clock, _, runner = self.seeded_runner()

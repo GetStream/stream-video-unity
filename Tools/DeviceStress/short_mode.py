@@ -510,8 +510,6 @@ class ShortRun:
                 self.android_text = ""
                 self.android_events_ok = False
         if end <= self.android_seen:
-            if self.android_seen > 0:
-                self.android_events_ok = True
             return True
         chunk = data[self.android_seen:end]
         self.android_seen = end
@@ -682,7 +680,8 @@ class ShortRun:
             self.sleep(0.4)
 
     def mark_remote(self):
-        self.poll_ios(force=True, budget=10)
+        from run import IOS_COPY_BUDGET
+        self.poll_ios(force=True, budget=IOS_COPY_BUDGET)
         return self.logs.remote()
 
     def wait_fresh_remote(self, marker, timeout=8):
@@ -711,8 +710,9 @@ class ShortRun:
         return failed
 
     def finish_gate(self, step, session_before, rc, want_audio, want_video):
+        from run import IOS_COPY_BUDGET
         self.poll_android()
-        self.poll_ios(force=True, budget=10)
+        self.poll_ios(force=True, budget=IOS_COPY_BUDGET)
         if rc == 0:
             return
         if rc == 1:
@@ -2159,14 +2159,17 @@ class ShortRun:
                 self.run_l4()
                 self.run_l5()
             self.log("%s run finished" % self.mode)
-        if getattr(self.args, "leave_after", False):
-            self.adbtest("leave")
-            self.observer_command("leave")
-            self.log("left the call on both players")
+        self.leave_after_run()
         self.log(
             "counts pass=%d fail=%d inconclusive=%d process-died=%d"
             % (self.counts["pass"], self.counts["fail"], self.counts["inconclusive"], self.counts["process-died"])
         )
+
+    def leave_after_run(self):
+        if getattr(self.args, "leave_after", False):
+            self.adbtest("leave")
+            self.observer_command("leave")
+            self.log("left the call on both players")
 
     def force_stop_android(self):
         self.adb_shell("am force-stop %s" % self.package)
@@ -2228,6 +2231,7 @@ class ShortRun:
                 if exc.verdict == "cap":
                     try:
                         self.finish_cap()
+                        self.leave_after_run()
                     except StopRun as later:
                         exc = later
                     else:

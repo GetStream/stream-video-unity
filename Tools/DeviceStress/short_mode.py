@@ -478,10 +478,6 @@ class ShortRun:
         detail = ((text or "").strip().replace("\n", " "))
         return "file=%s dest=ios-poll.txt %s" % (self.ios_log_name, detail[:140])
 
-    def android_probe_ready(self, text):
-        blob = text or ""
-        return "ADBTEST event name=hook-ready" in blob or "ADBTEST local " in blob
-
     def android_hook_line(self):
         events = self.read_android_events()
         if events:
@@ -669,7 +665,7 @@ class ShortRun:
                 return True
             self.sleep(poll)
         self.poll_android()
-        self.poll_ios(budget=1)
+        self.poll_ios(budget=5)
         return bool(pred())
 
     def hold(self, seconds):
@@ -691,7 +687,7 @@ class ShortRun:
             if fresher(remote, marker):
                 return remote
             self.sleep(0.4)
-        self.poll_ios(force=True, budget=1)
+        self.poll_ios(force=True, budget=5)
         remote = self.logs.remote()
         return remote if fresher(remote, marker) else None
 
@@ -1038,6 +1034,7 @@ class ShortRun:
             self.fail("P5", session_before, "no pause value=1")
         marker = self.mark_remote()
         self.sleep(5)
+        self.poll_android()
         self.poll_ios()
 
         def paused_sample():
@@ -1208,6 +1205,7 @@ class ShortRun:
             self.fail("S4", session_before, "no pause value=1")
         marker = self.mark_remote()
         self.sleep(10)
+        self.poll_android()
         self.poll_ios()
         self.foreground()
         t_fg = self.now()
@@ -1258,6 +1256,7 @@ class ShortRun:
             self.inconclusive("S7", session_before, "radio never dropped")
         self.hold(3)
         self.radio_set(False)
+        self.poll_android()
         self.poll_ios()
         local = self.logs.local()
         state = local["fields"].get("state") if local else ""
@@ -1435,6 +1434,7 @@ class ShortRun:
         self.wait_paused(step, session_before, t_home)
         marker = self.mark_remote()
         self.hold(seconds)
+        self.poll_android()
         self.poll_ios()
         remote = self.logs.remote()
         bad_audio = bool(
@@ -1667,6 +1667,7 @@ class ShortRun:
             self.inconclusive(step, session_before, "radio never dropped")
         self.hold(3)
         self.radio_set(False)
+        self.poll_android()
         self.poll_ios()
         local = self.logs.local()
         state = local["fields"].get("state") if local else ""
@@ -2159,6 +2160,19 @@ class ShortRun:
         self.log(
             "counts pass=%d fail=%d inconclusive=%d process-died=%d"
             % (self.counts["pass"], self.counts["fail"], self.counts["inconclusive"], self.counts["process-died"])
+        )
+
+    def force_stop_android(self):
+        self.adb_shell("am force-stop %s" % self.package)
+
+    def launch_players(self):
+        self.adb_shell(
+            "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p %s" % self.package
+        )
+        subprocess.run(
+            ["xcrun", "devicectl", "device", "process", "launch",
+             "--device", self.args.ios, self.args.bundle],
+            capture_output=True, timeout=20,
         )
 
     def cleanup(self):

@@ -66,8 +66,6 @@ def make_devices(args, directory):
     else:
         observer = Device(False, args, directory, serial=args.ios, app_id=args.bundle, name="iOS")
     return [actor, observer]
-
-
 def reset_ios_copy_backend():
     global _ios_copy_udid, _ios_copy_prefer_afc
     _ios_copy_udid = None
@@ -80,7 +78,8 @@ def configure_ios_copy(device=None, udid=None):
     resolved = _resolve_ios_udid(device, udid)
     if resolved:
         _ios_copy_udid = resolved
-    _ios_copy_prefer_afc = bool(_ios_copy_udid and shutil.which("afcclient"))
+    # Keep CoreDevice first. AFC is the fallback after a hang or CoreDevice error.
+    _ios_copy_prefer_afc = False
     return _ios_copy_udid
 
 
@@ -96,7 +95,7 @@ def _resolve_ios_udid(device, given=None):
                  "--device", str(device)],
                 capture_output=True, text=True, timeout=12,
             )
-            match = re.search(r"\budid:\s*([0-9A-Fa-f-]+)", proc.stdout or "")
+            match = re.search(r"\budid:\s*([0-9A-Fa-f-]+)", proc.stdout or "", re.I)
             if match and IOS_UDID.fullmatch(match.group(1)):
                 return match.group(1)
         except (OSError, subprocess.SubprocessError):
@@ -127,7 +126,8 @@ def copy_ios_container(device, bundle, source, dest, write=False, timeout=IOS_CO
         attempt_timeout = timeout
         if deadline is not None:
             remaining = deadline - time.monotonic()
-            if remaining < 1:
+            min_remaining = 0.1 if (_ios_copy_prefer_afc and _afc_ready()) else DEVICECTL_TIMEOUT_MIN
+            if remaining < min_remaining:
                 if last is not None:
                     raise last
                 raise subprocess.TimeoutExpired(["devicectl"], timeout)

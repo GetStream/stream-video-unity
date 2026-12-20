@@ -378,6 +378,10 @@ class IosCopyRetryTests(unittest.TestCase):
                 )
         popen.assert_not_called()
 
+    def test_configure_ios_copy_does_not_prefer_afc(self):
+        configure_ios_copy(udid="00008101-001931880801401E")
+        import run
+        self.assertFalse(run._ios_copy_prefer_afc)
     def tearDown(self):
         reset_ios_copy_backend()
 

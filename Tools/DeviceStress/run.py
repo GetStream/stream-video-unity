@@ -6,11 +6,14 @@ import contextlib
 import io
 import json
 import math
+import os
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -25,6 +28,9 @@ class Stop(Exception):
 
 CALL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 CALL_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+IOS_COPY_LOCK = threading.Lock()
+IOS_EVENTS_LOG = "adbtest-events"
+IOS_SESSION_LOG = "unity_session_logs_43534.txt"
 
 
 def run(*args):
@@ -51,6 +57,33 @@ def make_devices(args, directory):
     return [actor, observer]
 
 
+def copy_ios_container(device, bundle, source, dest, write=False, timeout=10):
+    """Copy one file to or from the iOS app container. Serialized and timed out."""
+    dest_path = Path(dest)
+    if not write:
+        dest_path.unlink(missing_ok=True)
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+    args = [
+        "xcrun", "devicectl", "device", "copy", "to" if write else "from",
+        "--device", device, "--domain-type", "appDataContainer",
+        "--domain-identifier", bundle, "--source", str(source),
+        "--destination", str(dest), "--quiet",
+    ]
+    with IOS_COPY_LOCK:
+        proc = subprocess.Popen(
+            args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        )
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=3)
+            raise
+    if proc.returncode != 0:
+        raise subprocess.CalledProcessError(proc.returncode, args, out, err)
+    return subprocess.CompletedProcess(args, proc.returncode, out, err)
+
+
 class Device:
     def __init__(self, android, args, directory, serial=None, app_id=None, name=None):
         self.android = android
@@ -75,10 +108,10 @@ class Device:
                 self.adb("pull", remote, path)
         else:
             remote = "Documents/" + name
-            run("xcrun", "devicectl", "device", "copy", "to" if write else "from",
-                "--device", self.serial, "--domain-type", "appDataContainer",
-                "--domain-identifier", self.app_id, "--source", path if write else remote,
-                "--destination", remote if write else path, "--quiet")
+            copy_ios_container(
+                self.serial, self.app_id,
+                path if write else remote, remote if write else path, write=write,
+            )
         return path
 
     def read(self):
@@ -344,23 +377,25 @@ def main():
     parser.add_argument("--settle-seconds", type=float, default=60, help="remaining check-only deadline")
     parser.add_argument("--repeats", type=int, default=10)
     parser.add_argument("--soak-minutes", type=float, default=15)
-    parser.add_argument("--mode", choices=("short",),
-                        help="run spec short mode (P1–P9 and S1–S8) instead of the media sequence")
+    parser.add_argument("--mode", choices=("short", "mid", "full", "long"),
+                        help="run spec short, mid, or long (full) instead of the media sequence")
     parser.add_argument("--unity", help="editor version recorded in the short-mode host log")
-    parser.add_argument("--ios-udid", help="optional idevicesyslog udid; ADBTEST is read from the Unity session log")
+    parser.add_argument("--ios-udid", help="optional idevicesyslog udid; ADBTEST is read from the hook events file")
     parser.add_argument("--log-dir", help="directory for short-mode logs; default Builds/AdbTest/logs")
-    parser.add_argument("--ios-log", default="unity_session_logs_43534.txt",
-                        help="Unity session log inside the iOS app Documents directory")
+    parser.add_argument("--ios-log", default=IOS_EVENTS_LOG,
+                        help="iOS Documents file with ADBTEST lines; falls back to the Unity session log")
     parser.add_argument("--call-id", help="join this call id, creating it when needed")
     parser.add_argument("--join-only", action="store_true", help="launch, join both players, then exit")
     parser.add_argument("--leave-only", action="store_true", help="leave the current call on both players, then exit")
     parser.add_argument("--leave-after", action="store_true", help="leave both players after a successful run")
     args = parser.parse_args()
     validate_pairing(parser, args)
-    if args.mode == "short":
+    spec_modes = ("short", "mid", "full", "long")
+    if args.mode in spec_modes:
         if args.check_only or args.muted or args.ios_network or args.settle_seconds != 60 \
                 or args.repeats != 10 or args.soak_minutes != 15 or args.join_only or args.leave_only:
-            parser.error("--mode short only accepts the device ids, --stimulus, --unity, --ios-udid, --log-dir, --ios-log, --call-id and --leave-after")
+            parser.error("--mode %s only accepts the device ids, --stimulus, --unity, --ios-udid, --log-dir, --ios-log, --call-id and --leave-after"
+                         % args.mode)
         if args.ios and not re.fullmatch(r"[A-Za-z0-9_.-]+", args.ios_log):
             parser.error("invalid iOS log name")
         if args.unity and not re.fullmatch(r"[A-Za-z0-9._+-]+", args.unity):
@@ -371,7 +406,7 @@ def main():
         parser.error("positive repeats and soak duration required")
     if not math.isfinite(args.settle_seconds) or args.settle_seconds <= 0:
         parser.error("positive settle window required")
-    if args.mode != "short" and not args.check_only and (args.muted or args.settle_seconds != 60):
+    if args.mode not in spec_modes and not args.check_only and (args.muted or args.settle_seconds != 60):
         parser.error("--muted and --settle-seconds require --check-only")
     if args.observer_android and args.ios_network:
         parser.error("--ios-network needs an iOS observer")
@@ -379,6 +414,13 @@ def main():
         from short_mode import execute
         try:
             return execute(args)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            print("inconclusive: device transport, stimulus or sample format error", file=sys.stderr)
+            return 2
+    if args.mode in ("mid", "full", "long"):
+        from short_mode import execute_spec
+        try:
+            return execute_spec(args)
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
             print("inconclusive: device transport, stimulus or sample format error", file=sys.stderr)
             return 2

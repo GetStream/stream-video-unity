@@ -40,7 +40,7 @@ def namespace():
     return SimpleNamespace(
         android="phone", ios="tablet", package="example.app", bundle="example.app",
         observer_android=None, observer_package=None,
-        stimulus=None, ios_udid=None, ios_log="unity_session_logs_43534.txt", unity=None,
+        stimulus=None, ios_udid=None, ios_log="adbtest-events", unity=None,
         check_only=False, muted=[], settle_seconds=60, repeats=10, soak_minutes=15,
         ios_network=None, log_dir=None, call_id=None, leave_after=False,
         join_only=False, leave_only=False,
@@ -50,9 +50,14 @@ def namespace():
 class Phone:
     """Scripted Android and iOS probes. Joined is delayed until the radio has been back for 1s."""
 
-    def __init__(self, clock, fail_first_airplane=False):
+    def __init__(self, clock, fail_first_airplane=False, always_rejoin=False, pause_delay=0):
         self.clock = clock
         self.fail_first_airplane = fail_first_airplane
+        self.always_rejoin = always_rejoin
+        self.pause_delay = pause_delay
+        self.pause_at = None
+        self.session_n = 0
+        self.radio_events = []
         self.run = None
         self.shells = []
         self.commands = []
@@ -63,12 +68,14 @@ class Phone:
             "audio": "1", "video": "1", "audio_wanted": "1", "video_wanted": "1",
             "paused": False, "offline": False, "session": "sessA", "join_at": None,
         }
-        self.stamp_at = 0
+        self.last_pause_emit = None
+        self.fail_commands = set()
         self.base = datetime.datetime(2026, 12, 18, 16, 0, 0)
 
-    def stamp(self):
-        self.stamp_at += 3
-        moment = self.base + datetime.timedelta(seconds=self.stamp_at)
+    def stamp(self, when=None):
+        moment_t = self.clock.now() if when is None else when
+        elapsed = max(0, int(moment_t - 10000.0))
+        moment = self.base + datetime.timedelta(seconds=elapsed)
         hour = moment.hour
         ap = "AM" if hour < 12 else "PM"
         h12 = hour % 12 or 12
@@ -88,23 +95,38 @@ class Phone:
                self.state["audio"], self.state["video"], paused)
         )
 
-    def remote_line(self):
+    def remote_line(self, when=None):
         audio = "1" if self.state["paused"] else self.state["audio"]
         video = "0" if self.state["paused"] else self.state["video"]
         return (
             "%s ADBTEST remote user=android-user session=%s audio=%s video=%s "
             "audioTrack=1 videoTrack=1 audioEnabled=1 videoEnabled=1 videoPausedByServer=0"
-            % (self.stamp(), self.state["session"], audio, video)
+            % (self.stamp(when), self.state["session"], audio, video)
         )
 
     def push_local(self):
         self.run.logs.add("android", self.local_line(), self.clock.now())
 
+    def flush_pause(self):
+        if self.pause_at is not None and self.clock.now() >= self.pause_at:
+            self.pause_at = None
+            self.state["paused"] = True
+            self.run.logs.add("android", "ADBTEST event name=pause value=1", self.clock.now())
+
     def flush_joined(self):
+        self.flush_pause()
         join_at = self.state["join_at"]
         if join_at is not None and self.clock.now() >= join_at:
             self.state["offline"] = False
             self.state["join_at"] = None
+            if self.always_rejoin:
+                old = self.state["session"]
+                self.session_n += 1
+                self.state["session"] = "sessR%d" % self.session_n
+                self.add_ios("%s ADBTEST event name=participant-left user=android-user session=%s"
+                             % (self.stamp(), old))
+                self.add_ios("%s ADBTEST event name=participant-joined user=android-user session=%s"
+                             % (self.stamp(), self.state["session"]))
 
     def go_offline(self):
         self.state["offline"] = True
@@ -124,6 +146,7 @@ class Phone:
                 return CompletedProcess(args, 0, "0\n", "")
             if "airplane-mode enable" in cmd:
                 self.airplane_enables += 1
+                self.radio_events.append((self.clock.now(), "off"))
                 if not (self.fail_first_airplane and self.airplane_enables == 1):
                     self.go_offline()
                 return CompletedProcess(args, 0, "", "")
@@ -131,11 +154,16 @@ class Phone:
                 self.go_offline()
                 return CompletedProcess(args, 0, "", "")
             if "airplane-mode disable" in cmd or re.search(r"\bsvc (wifi|data) enable\b", cmd):
+                self.radio_events.append((self.clock.now(), "on"))
                 self.schedule_online()
                 return CompletedProcess(args, 0, "", "")
             if "KEYCODE_HOME" in cmd:
-                self.state["paused"] = True
-                self.run.logs.add("android", "ADBTEST event name=pause value=1", self.clock.now())
+                self.radio_events.append((self.clock.now(), "home"))
+                if self.pause_delay:
+                    self.pause_at = self.clock.now() + self.pause_delay
+                else:
+                    self.state["paused"] = True
+                    self.run.logs.add("android", "ADBTEST event name=pause value=1", self.clock.now())
                 return CompletedProcess(args, 0, "", "")
             if "am start" in cmd:
                 self.state["paused"] = False
@@ -150,6 +178,13 @@ class Phone:
                 if parts[0] in ("audio", "video"):
                     self.state[parts[0]] = parts[1]
                     self.state[parts[0] + "_wanted"] = parts[1]
+                if parts[0] in self.fail_commands:
+                    self.run.logs.add(
+                        "android",
+                        "ADBTEST event name=command-failed cmd=%s error=not-joined" % parts[0],
+                        self.clock.now(),
+                    )
+                    return CompletedProcess(args, 0, "", "")
                 if parts[0] == "leave":
                     self.add_ios("%s ADBTEST event name=participant-left user=android-user session=%s"
                                  % (self.stamp(), self.state["session"]))
@@ -176,11 +211,20 @@ class Phone:
         return CompletedProcess(args, 0, "", "")
 
     def copy_ios(self, dest):
+        self.flush_pause()
         self.flush_joined()
         self.push_local()
-        self.add_ios(self.remote_line())
+        now = self.clock.now()
         if self.state["paused"]:
-            self.add_ios(self.remote_line())
+            if self.last_pause_emit is None:
+                self.last_pause_emit = now
+                self.add_ios(self.remote_line(now))
+            while self.last_pause_emit + 2 <= now:
+                self.last_pause_emit += 2
+                self.add_ios(self.remote_line(self.last_pause_emit))
+        else:
+            self.last_pause_emit = None
+            self.add_ios(self.remote_line(now))
         dest.write_text("".join(self.blob), encoding="utf-8")
         return CompletedProcess(["copy"], 0, "", "")
 

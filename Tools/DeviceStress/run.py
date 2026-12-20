@@ -86,7 +86,7 @@ def _resolve_ios_udid(device, given=None):
                  "--device", str(device)],
                 capture_output=True, text=True, timeout=7,
             )
-            match = re.search(r"\budid:\s*([0-9A-Fa-f-]+)", proc.stdout or "", re.I)
+            match = re.search(r"\budid\s*:\s*([0-9A-Fa-f-]+)", proc.stdout or "", re.I)
             if match and IOS_UDID.fullmatch(match.group(1)):
                 return match.group(1)
         except (OSError, subprocess.SubprocessError):
@@ -116,8 +116,10 @@ def copy_ios_container(device, bundle, source, dest, write=False, timeout=IOS_CO
     for attempt in range(1, max(1, attempts) + 1):
         attempt_timeout = timeout
         remaining = None
+        now = None
         if deadline is not None:
-            remaining = deadline - time.monotonic()
+            now = time.monotonic()
+            remaining = deadline - now
             min_remaining = 0.1 if (_ios_copy_prefer_afc and _afc_ready()) else IOS_COPY_MIN_REMAINING
             if remaining < min_remaining:
                 if last is not None:
@@ -140,15 +142,12 @@ def copy_ios_container(device, bundle, source, dest, write=False, timeout=IOS_CO
             core_deadline = deadline
             if _afc_ready() and not afc_tried:
                 # Cap CoreDevice when AFC fallback is available so a hung CoreDevice
-                # copy still leaves budget for AFC to run and take over.
+                # copy still leaves budget for AFC to run and take over, while keeping
+                # CoreDevice at least min(DEVICECTL_TIMEOUT_MIN, remaining).
                 core_timeout = min(attempt_timeout, IOS_COREDEVICE_FALLBACK_TIMEOUT)
                 if deadline is not None and remaining is not None:
-                    if remaining > IOS_AFC_RESERVE + IOS_COPY_MIN_REMAINING:
-                        core_budget = min(core_timeout, remaining - IOS_AFC_RESERVE)
-                        core_deadline = min(deadline, time.monotonic() + core_budget)
-                    elif remaining > 2.5:
-                        core_budget = max(IOS_COPY_MIN_REMAINING, remaining - 2.0)
-                        core_deadline = min(deadline, time.monotonic() + core_budget)
+                    reserve = min(IOS_AFC_RESERVE, max(0.0, remaining - DEVICECTL_TIMEOUT_MIN))
+                    core_deadline = min(deadline - reserve, now + core_timeout)
             return _copy_ios_container_once(
                 device, bundle, source, dest, write, core_timeout, deadline=core_deadline,
             )
@@ -403,8 +402,9 @@ class Stress:
                         self.pair = pair
                         print(f"pass {step}: {window.reason}", flush=True)
                         return
-                elif now >= end and baseline is not None:
-                    # Deadline elapsed during the final read; keep the real Window verdict/reason.
+                elif end - now < IOS_COPY_MIN_REMAINING and baseline is not None:
+                    # Remaining budget fell below the copy floor during the final read;
+                    # keep the real Window verdict/reason.
                     break
                 else:
                     window.reset("device snapshot unavailable")

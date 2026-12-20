@@ -550,6 +550,105 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(len(copied), 1)
         self.assertEqual(runner.copy_failures, 0)
 
+    def test_budget_truncated_ios_poll_timeout_does_not_increment_copy_failures(self):
+        from subprocess import TimeoutExpired
+        clock, _, runner = self.make_runner()
+
+        def timeout_copy(dest):
+            del dest
+            raise TimeoutExpired(["devicectl"], 5)
+
+        runner.copy_ios_fn = timeout_copy
+        t0 = clock.now()
+        self.assertFalse(runner.poll_ios(force=True, budget=3.0))
+        self.assertEqual(runner.copy_failures, 0)
+        self.assertEqual(clock.now(), t0)
+
+        self.assertFalse(runner.poll_ios(force=True, budget=5.0))
+        self.assertEqual(runner.copy_failures, 1)
+        self.assertEqual(clock.now(), t0 + 1.0)
+
+    def test_empty_android_events_does_not_mute_logcat_and_error_clears_flag(self):
+        _, phone, runner = self.make_runner()
+        runner.follow_logcat = True
+        responses = iter([
+            CompletedProcess(["adb"], 0, "", ""),
+            CompletedProcess(["adb"], 0, "ADBTEST event name=hook-ready\n", ""),
+            CompletedProcess(["adb"], 1, "", "No such file"),
+        ])
+
+        def adb(*args, timeout=25):
+            del timeout
+            if args and args[0] == "shell" and "adbtest-events" in args[1]:
+                return next(responses)
+            return phone.adb(*args)
+
+        runner.adb_fn = adb
+        self.assertTrue(runner.poll_android())
+        self.assertFalse(runner.android_events_ok)
+        runner._read_android(io.StringIO("12-18 16:00:01.000 I/Unity: ADBTEST local call=c state=Joined session=s1\n"))
+        self.assertIsNotNone(runner.logs.local())
+
+        self.assertTrue(runner.poll_android())
+        self.assertTrue(runner.android_events_ok)
+
+        self.assertFalse(runner.poll_android())
+        self.assertFalse(runner.android_events_ok)
+
+    def test_fail_if_command_failed_polls_android_before_checking(self):
+        from short_mode import StopRun
+        clock, phone, runner = self.make_runner()
+        runner.follow_logcat = True
+        runner.android_events_ok = True
+        t0 = clock.now()
+
+        def adb(*args, timeout=25):
+            del timeout
+            if args and args[0] == "shell" and "adbtest-events" in args[1]:
+                return CompletedProcess(
+                    args, 0,
+                    "ADBTEST event name=command-failed cmd=audio error=not-joined\n",
+                    "",
+                )
+            return phone.adb(*args)
+
+        runner.adb_fn = adb
+        with self.assertRaises(StopRun) as raised:
+            runner.fail_if_command_failed("M7", "sessA", t0)
+        self.assertEqual(raised.exception.verdict, "fail")
+        self.assertIn("command-failed", raised.exception.detail)
+
+    def test_launch_players_timeout_does_not_abort_hook_recovery(self):
+        from subprocess import TimeoutExpired
+        clock = Clock()
+        phone = Phone(clock)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+
+        def adb(*args, timeout=25):
+            del timeout
+            if args and args[0] == "shell" and "adbtest-events" in args[1]:
+                return CompletedProcess(args, 0, "", "")
+            if args and args[0] == "shell" and "force-stop" in args[1]:
+                phone.shells.append(args[1])
+                return CompletedProcess(args, 0, "", "")
+            if args and args[0] == "logcat":
+                return CompletedProcess(args, 0, "", "")
+            return phone.adb(*args)
+
+        runner = ShortRun(
+            namespace(), directory.name, "6000.0.0f1",
+            now=clock.now, sleep=clock.sleep, adb=adb, copy_ios=phone.copy_ios,
+            follow_logcat=False, seed_android=phone.seed, poll_interval=0, echo=False,
+        )
+        phone.run = runner
+        with patch("short_mode.subprocess.run", side_effect=TimeoutExpired(["xcrun"], 20)):
+            self.assertEqual(runner.run(), 1)
+        host = runner.host_path.read_text(encoding="utf-8")
+        self.assertIn("ios launch failed: TimeoutExpired", host)
+        self.assertIn("STOPPED verdict=fail android hook-ready missing", host)
+        self.assertTrue(any("force-stop" in cmd for cmd in phone.shells))
+
     def test_finish_gate_polls_android_events(self):
         _, _, runner = self.make_runner()
         calls = []

@@ -492,13 +492,16 @@ class ShortRun:
         complete = data[:end]
         if self.android_text:
             if complete == self.android_text or (self.android_text.startswith(complete) and complete):
+                self.android_events_ok = True
                 return True
             if not complete.startswith(self.android_text):
                 self.log("android events file truncated; reading from the start")
                 self.android_seen = 0
                 self.android_text = ""
+                self.android_events_ok = False
         if end <= self.android_seen:
-            self.android_events_ok = True
+            if self.android_seen > 0:
+                self.android_events_ok = True
             return True
         chunk = data[self.android_seen:end]
         self.android_seen = end
@@ -515,6 +518,7 @@ class ShortRun:
             return True
         data = self.read_android_events()
         if data is None:
+            self.android_events_ok = False
             return False
         return self.ingest_android_events(data)
 
@@ -538,6 +542,9 @@ class ShortRun:
             try:
                 result = self.copy_session_log(dest, budget=budget)
             except subprocess.TimeoutExpired:
+                from run import DEVICECTL_TIMEOUT_MIN
+                if budget is not None and budget < DEVICECTL_TIMEOUT_MIN:
+                    return False
                 self.copy_failures += 1
                 self.log("ios-copy-timeout " + self.copy_detail(""))
                 self.sleep(1)
@@ -649,7 +656,7 @@ class ShortRun:
             self.sleep(0.4)
 
     def mark_remote(self):
-        self.poll_ios(force=True)
+        self.poll_ios(force=True, budget=10)
         return self.logs.remote()
 
     def wait_fresh_remote(self, marker, timeout=8):
@@ -660,7 +667,8 @@ class ShortRun:
             if fresher(remote, marker):
                 return remote
             self.sleep(0.4)
-        self.poll_ios(force=True, budget=5)
+        if not self.copy_failures:
+            self.poll_ios(force=True, budget=5)
         remote = self.logs.remote()
         return remote if fresher(remote, marker) else None
 
@@ -670,6 +678,7 @@ class ShortRun:
         self.fail(step, session_before, detail)
 
     def fail_if_command_failed(self, step, session_before, t0):
+        self.poll_android()
         failed = self.logs.command_failed(t0)
         if failed:
             self.fail(step, session_before, failed["raw"])
@@ -677,7 +686,7 @@ class ShortRun:
 
     def finish_gate(self, step, session_before, rc, want_audio, want_video):
         self.poll_android()
-        self.poll_ios(force=True)
+        self.poll_ios(force=True, budget=10)
         if rc == 0:
             return
         if rc == 1:
@@ -2019,11 +2028,18 @@ class ShortRun:
         self.adb_shell(
             "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p %s" % self.package
         )
-        subprocess.run(
-            ["xcrun", "devicectl", "device", "process", "launch",
-             "--device", self.args.ios, self.args.bundle],
-            capture_output=True, timeout=20,
-        )
+        try:
+            result = subprocess.run(
+                ["xcrun", "devicectl", "device", "process", "launch",
+                 "--device", self.args.ios, self.args.bundle],
+                capture_output=True, text=True, timeout=20,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.log("ios launch failed: %s" % type(exc).__name__)
+            return
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip().replace("\n", " ")
+            self.log("ios launch rc=%s %s" % (result.returncode, detail[:140]))
 
     def cleanup(self):
         if self._cleaned:

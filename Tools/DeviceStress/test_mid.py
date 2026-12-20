@@ -560,10 +560,10 @@ class MidRunTests(unittest.TestCase):
         force_polls = []
         real_poll = runner.poll_ios
 
-        def spy(force=False):
+        def spy(force=False, budget=None):
             if force:
-                force_polls.append(force)
-            return real_poll(force)
+                force_polls.append((force, budget))
+            return real_poll(force, budget=budget)
 
         runner.poll_ios = spy
         marker = runner.mark_remote()
@@ -652,9 +652,21 @@ class MidRunTests(unittest.TestCase):
         start = clock.now()
         remote = runner.wait_fresh_remote(marker, timeout=8)
         self.assertIsNone(remote)
-        self.assertTrue(budgets)
+        self.assertEqual(len(budgets), 1)
         self.assertTrue(all(budget is not None and budget <= 8 for budget in budgets))
-        self.assertLess(clock.now() - start, 20)
+        self.assertLess(clock.now() - start, 12)
+
+    def test_mark_remote_and_finish_gate_pass_explicit_copy_budget(self):
+        _, _, runner = self.seeded_runner()
+        seen = []
+        runner.poll_ios = lambda force=False, budget=None: seen.append((force, budget)) or True
+        runner.mark_remote()
+        runner.finish_gate("P6", "s1", 0, 1, 1)
+        self.assertEqual(len(seen), 2)
+        for force, budget in seen:
+            self.assertTrue(force)
+            self.assertIsNotNone(budget)
+            self.assertLessEqual(budget, 10)
 
     def test_wait_until_trailing_poll_stays_inside_a_short_budget(self):
         clock, _, runner = self.seeded_runner()

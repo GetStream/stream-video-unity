@@ -538,6 +538,79 @@ class IosCopyRetryTests(unittest.TestCase):
         self.assertEqual(core, [])
         self.assertEqual(dest.read_text(encoding="utf-8"), "{}")
 
+    def test_afc_reserve_keeps_coredevice_budget_monotonic_and_at_least_five(self):
+        dest = Path(tempfile.mkdtemp()) / "adbtest-events"
+        configure_ios_copy(udid="00008101-001931880801401E")
+        import run
+        from subprocess import CompletedProcess
+
+        observed = []
+        for budget in (2.49, 2.51, 4.49, 4.51, 5.0, 7.0, 9.0, 12.0, 32.0):
+            run._ios_copy_prefer_afc = False
+            now = [100.0]
+            seen = []
+
+            def once(device, bundle, source, dest_path, write, timeout, deadline=None):
+                del device, bundle, source, dest_path, write, timeout
+                seen.append(deadline - now[0])
+                return CompletedProcess(["devicectl"], 0, "", "")
+
+            with patch("run.time.monotonic", side_effect=lambda: now[0]), \
+                    patch("run._copy_ios_container_once", side_effect=once), \
+                    patch("run._afc_ready", return_value=True):
+                copy_ios_container("phone", "bundle", "Documents/adbtest-events", dest, budget=budget)
+            core_budget = seen[0]
+            self.assertGreaterEqual(core_budget, min(5.0, budget) - 1e-6)
+            if budget >= 9.0:
+                self.assertGreaterEqual(budget - core_budget, 4.0 - 1e-6)
+            observed.append(core_budget)
+
+        self.assertEqual(observed, sorted(observed))
+
+    def test_settle_preserves_window_reason_when_final_read_falls_below_copy_floor(self):
+        args = SimpleNamespace(android="a", package="p", ios="i", bundle="b", stimulus=None)
+        stress = Stress(args, ".")
+        frozen = snapshots(2)
+        for sample in frozen:
+            sample["audio"] = False
+            sample["streams"] = [s for s in sample["streams"] if s["kind"] != "audio"]
+        baseline = snapshots(1)
+        now = [0.0]
+
+        reads = iter([
+            (baseline[0], baseline[1], 0.5),
+            (frozen[0], frozen[1], 1.5),
+            (frozen[0], None, 9.65),
+        ])
+        current = [None]
+
+        def read_device(index):
+            def _read(budget=None):
+                del budget
+                if index == 0:
+                    current[0] = next(reads)
+                    now[0] = current[0][2]
+                return current[0][index]
+            return _read
+
+        for i, device in enumerate(stress.devices):
+            device.read = read_device(i)
+
+        with patch("run.time.monotonic", side_effect=lambda: now[0]), patch("run.time.sleep"):
+            with self.assertRaises(Stop) as ctx:
+                stress.settle("P6", seconds=10)
+        self.assertNotIn("device snapshot unavailable", str(ctx.exception))
+        self.assertEqual(ctx.exception.verdict, "fail")
+
+    def test_resolve_ios_udid_handles_case_and_colon_spacing(self):
+        from subprocess import CompletedProcess
+        import run
+
+        fake_proc = CompletedProcess(["xcrun"], 0, "  UDID : 00008101-001931880801401E\n", "")
+        with patch("run.subprocess.run", return_value=fake_proc):
+            resolved = run._resolve_ios_udid("8AE773B4-0848-5DA1-9CFD-4B3B3E5CCA91")
+        self.assertEqual(resolved, "00008101-001931880801401E")
+
 
 if __name__ == "__main__":
     unittest.main()

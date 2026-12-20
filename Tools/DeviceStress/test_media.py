@@ -249,8 +249,8 @@ class IosCopyRetryTests(unittest.TestCase):
         dest = Path(tempfile.mkdtemp()) / "adbtest-events"
         calls = []
 
-        def once(device, bundle, source, dest_path, write, timeout):
-            del device, bundle, source, write
+        def once(device, bundle, source, dest_path, write, timeout, deadline=None):
+            del device, bundle, source, write, deadline
             calls.append(timeout)
             if len(calls) < 3:
                 raise TimeoutExpired(["devicectl"], timeout)
@@ -269,8 +269,8 @@ class IosCopyRetryTests(unittest.TestCase):
         dest = Path(tempfile.mkdtemp()) / "adbtest-media"
         calls = []
 
-        def once(device, bundle, source, dest_path, write, timeout):
-            del device, bundle, source, dest_path, write, timeout
+        def once(device, bundle, source, dest_path, write, timeout, deadline=None):
+            del device, bundle, source, dest_path, write, timeout, deadline
             calls.append(1)
             if len(calls) == 1:
                 raise CalledProcessError(7000, ["devicectl"], "", "CoreDeviceError 7000")
@@ -285,13 +285,63 @@ class IosCopyRetryTests(unittest.TestCase):
     def test_copy_gives_up_after_three_timeouts(self):
         dest = Path(tempfile.mkdtemp()) / "adbtest-events"
 
-        def once(device, bundle, source, dest_path, write, timeout):
-            del device, bundle, source, dest_path, write
+        def once(device, bundle, source, dest_path, write, timeout, deadline=None):
+            del device, bundle, source, dest_path, write, deadline
             raise TimeoutExpired(["devicectl"], timeout)
 
         with patch("run._copy_ios_container_once", side_effect=once), patch("run.time.sleep"):
             with self.assertRaises(TimeoutExpired):
                 copy_ios_container("phone", "bundle", "Documents/adbtest-events", dest)
+
+    def test_copy_budget_stops_timeout_retries(self):
+        dest = Path(tempfile.mkdtemp()) / "adbtest-events"
+        clock = {"t": 100.0}
+        calls = []
+
+        def monotonic():
+            return clock["t"]
+
+        def once(device, bundle, source, dest_path, write, timeout, deadline=None):
+            del device, bundle, source, dest_path, write, deadline
+            calls.append(timeout)
+            clock["t"] += timeout + 2
+            raise TimeoutExpired(["devicectl"], timeout)
+
+        with patch("run._copy_ios_container_once", side_effect=once), \
+                patch("run.time.monotonic", side_effect=monotonic), \
+                patch("run.time.sleep"):
+            with self.assertRaises(TimeoutExpired):
+                copy_ios_container(
+                    "phone", "bundle", "Documents/adbtest-events", dest, budget=32,
+                )
+        self.assertEqual(len(calls), 1)
+        self.assertLessEqual(calls[0], 30)
+
+    def test_copy_budget_caps_a_hung_communicate(self):
+        dest = Path(tempfile.mkdtemp()) / "adbtest-events"
+
+        class HungProc:
+            pid = 4242
+            args = ["xcrun"]
+            returncode = None
+
+            def communicate(self, timeout=None):
+                self.timeout = timeout
+                raise TimeoutExpired(self.args, timeout)
+
+            def wait(self, timeout=None):
+                del timeout
+                return -9
+
+        hung = HungProc()
+        with patch("run.subprocess.Popen", return_value=hung), \
+                patch("run.os.killpg"), \
+                patch("run.time.sleep"):
+            with self.assertRaises(TimeoutExpired):
+                copy_ios_container(
+                    "phone", "bundle", "Documents/adbtest-events", dest, budget=5,
+                )
+        self.assertLessEqual(hung.timeout, 5)
 
 
 if __name__ == "__main__":

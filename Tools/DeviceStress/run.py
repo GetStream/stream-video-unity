@@ -33,6 +33,7 @@ IOS_EVENTS_LOG = "adbtest-events"
 IOS_SESSION_LOG = "unity_session_logs_43534.txt"
 IOS_COPY_TIMEOUT = 30
 IOS_COPY_ATTEMPTS = 3
+IOS_COPY_BUDGET = IOS_COPY_TIMEOUT + 2
 
 
 def run(*args):
@@ -60,26 +61,49 @@ def make_devices(args, directory):
 
 
 def copy_ios_container(device, bundle, source, dest, write=False, timeout=IOS_COPY_TIMEOUT,
-                       attempts=IOS_COPY_ATTEMPTS):
+                       attempts=IOS_COPY_ATTEMPTS, budget=None):
     """Copy one file to or from the iOS app container. Serialized, timed out, and retried."""
     last = None
+    deadline = None if budget is None else time.monotonic() + max(0.0, float(budget))
     for attempt in range(1, max(1, attempts) + 1):
+        attempt_timeout = timeout
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining < 1:
+                if last is not None:
+                    raise last
+                raise subprocess.TimeoutExpired(["devicectl"], timeout)
+            attempt_timeout = min(timeout, remaining)
         try:
-            return _copy_ios_container_once(device, bundle, source, dest, write, timeout)
+            return _copy_ios_container_once(
+                device, bundle, source, dest, write, attempt_timeout, deadline=deadline,
+            )
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
             last = exc
             if attempt >= attempts:
                 raise
-            time.sleep(min(4.0, 1.5 * attempt))
+            pause = min(4.0, 1.5 * attempt)
+            if deadline is not None and time.monotonic() + pause >= deadline:
+                raise
+            time.sleep(pause)
     raise last
 
 
-def _copy_ios_container_once(device, bundle, source, dest, write, timeout):
+def _copy_ios_container_once(device, bundle, source, dest, write, timeout, deadline=None):
     dest_path = Path(dest)
     if not write:
         dest_path.unlink(missing_ok=True)
         dest_path.parent.mkdir(parents=True, exist_ok=True)
     ctl_timeout = max(1, int(timeout))
+    comm_timeout = ctl_timeout + 2
+    wait_timeout = 3
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining < 0.1:
+            raise subprocess.TimeoutExpired(["devicectl"], timeout)
+        ctl_timeout = max(1, min(ctl_timeout, int(remaining)))
+        comm_timeout = min(comm_timeout, remaining)
+        wait_timeout = min(wait_timeout, max(1.0, remaining))
     args = [
         "xcrun", "devicectl", "--timeout", str(ctl_timeout),
         "device", "copy", "to" if write else "from",
@@ -92,10 +116,10 @@ def _copy_ios_container_once(device, bundle, source, dest, write, timeout):
             args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
         )
         try:
-            out, err = proc.communicate(timeout=ctl_timeout + 2)
+            out, err = proc.communicate(timeout=comm_timeout)
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=3)
+            proc.wait(timeout=wait_timeout)
             raise
     if proc.returncode != 0:
         raise subprocess.CalledProcessError(proc.returncode, args, out, err)
@@ -114,10 +138,12 @@ class Device:
     def adb(self, *args):
         return run("adb", "-s", self.serial, *args)
 
-    def copy(self, name, write=False):
+    def copy(self, name, write=False, budget=None):
         path = self.directory / name
         if not write:
             path.unlink(missing_ok=True)
+        if budget is None:
+            budget = IOS_COPY_BUDGET
         if self.android:
             remote = f"/sdcard/Android/data/{self.app_id}/files/{name}"
             if write:
@@ -129,12 +155,15 @@ class Device:
             copy_ios_container(
                 self.serial, self.app_id,
                 path if write else remote, remote if write else path, write=write,
+                budget=budget,
             )
         return path
 
-    def read(self):
+    def read(self, budget=None):
+        if budget is None:
+            budget = IOS_COPY_BUDGET
         try:
-            return json.loads(self.copy("adbtest-media").read_text(encoding="utf-8-sig"))
+            return json.loads(self.copy("adbtest-media", budget=budget).read_text(encoding="utf-8-sig"))
         except (ValueError, subprocess.SubprocessError, OSError):
             # A snapshot can be mid-write. Never reuse a previous file on a failed copy.
             return None
@@ -142,7 +171,7 @@ class Device:
     def wait(self, predicate, seconds, reason):
         end = time.monotonic() + seconds
         while time.monotonic() < end:
-            sample = self.read()
+            sample = self.read(budget=end - time.monotonic())
             if sample and predicate(sample) and time.monotonic() <= end:
                 return sample
             time.sleep(0.2)
@@ -279,7 +308,7 @@ class Stress:
                         raise Stop("stimulus playback failed")
                     sound = subprocess.Popen(["afplay", "-v", "0.3", self.args.stimulus],
                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                pair = [device.read() for device in self.devices]
+                pair = [device.read(budget=end - time.monotonic()) for device in self.devices]
                 if all(pair) and time.monotonic() <= end:
                     # Either file may predate the action. Require both to refresh before sampling.
                     if baseline is None:

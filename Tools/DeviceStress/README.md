@@ -54,8 +54,8 @@ each foreground settle. iOS `ADBTEST` lines are read from the hook file
 `Documents/unity_session_logs_43534.txt` only if that events file cannot be
 read at the start, because that phone's syslog does not carry Unity
 `Debug.Log`. A later copy error stays on the current file. Each iOS copy
-uses a 30-second timeout and retries twice after a timeout or CoreDevice
-error. A second Android observer is read from that phone's `adb logcat`.
+uses a 30-second timeout and retries a CoreDevice error while time remains
+in that copy. A second Android observer is read from that phone's `adb logcat`.
 Do not write a runner under `Builds/AdbTest/logs/`. A lost iOS file copy
 that still fails after those retries is inconclusive, not a track failure.
 Rebuild both players after a hook change so `adbtest-events` exists.

@@ -7,7 +7,8 @@ from unittest.mock import Mock, patch
 
 from media import Window
 from run import (
-    Device, Stop, Stress, copy_ios_container, ensure_joined, main, make_devices, new_call_id,
+    Device, Stop, Stress, configure_ios_copy, copy_ios_container, ensure_joined, main,
+    make_devices, new_call_id, reset_ios_copy_backend,
 )
 
 
@@ -342,6 +343,59 @@ class IosCopyRetryTests(unittest.TestCase):
                     "phone", "bundle", "Documents/adbtest-events", dest, budget=5,
                 )
         self.assertLessEqual(hung.timeout, 5)
+
+    def tearDown(self):
+        reset_ios_copy_backend()
+
+    def test_copy_falls_back_to_afc_after_coredevice_timeout(self):
+        dest = Path(tempfile.mkdtemp()) / "adbtest-events"
+        configure_ios_copy(udid="00008101-001931880801401E")
+        import run
+        run._ios_copy_prefer_afc = False
+
+        def once(device, bundle, source, dest_path, write, timeout, deadline=None):
+            del device, bundle, source, dest_path, write, deadline
+            raise TimeoutExpired(["devicectl"], timeout)
+
+        def afc(bundle, source, dest_path, write, timeout, deadline=None):
+            del bundle, source, write, timeout, deadline
+            Path(dest_path).write_text("from-afc\n", encoding="utf-8")
+            from subprocess import CompletedProcess
+            return CompletedProcess(["afcclient"], 0, "", "")
+
+        with patch("run._copy_ios_container_once", side_effect=once), \
+                patch("run._copy_ios_container_afc", side_effect=afc), \
+                patch("run._afc_ready", return_value=True), \
+                patch("run.time.sleep"):
+            result = copy_ios_container("phone", "bundle", "Documents/adbtest-events", dest)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(dest.read_text(encoding="utf-8"), "from-afc\n")
+        self.assertTrue(run._ios_copy_prefer_afc)
+
+    def test_later_copies_prefer_afc_after_fallback(self):
+        dest = Path(tempfile.mkdtemp()) / "adbtest-media"
+        configure_ios_copy(udid="00008101-001931880801401E")
+        import run
+        run._ios_copy_prefer_afc = True
+        core = []
+
+        def once(*args, **kwargs):
+            core.append(1)
+            raise TimeoutExpired(["devicectl"], 30)
+
+        def afc(bundle, source, dest_path, write, timeout, deadline=None):
+            del bundle, source, write, timeout, deadline
+            Path(dest_path).write_text("{}", encoding="utf-8")
+            from subprocess import CompletedProcess
+            return CompletedProcess(["afcclient"], 0, "", "")
+
+        with patch("run._copy_ios_container_once", side_effect=once), \
+                patch("run._copy_ios_container_afc", side_effect=afc), \
+                patch("run._afc_ready", return_value=True):
+            result = copy_ios_container("phone", "bundle", "Documents/adbtest-media", dest)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(core, [])
+        self.assertEqual(dest.read_text(encoding="utf-8"), "{}")
 
 
 if __name__ == "__main__":

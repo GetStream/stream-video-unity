@@ -9,6 +9,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -34,6 +35,12 @@ IOS_SESSION_LOG = "unity_session_logs_43534.txt"
 IOS_COPY_TIMEOUT = 30
 IOS_COPY_ATTEMPTS = 3
 IOS_COPY_BUDGET = IOS_COPY_TIMEOUT + 2
+IOS_UDID = re.compile(r"^(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16})$")
+IOS_COREDEVICE_ID = re.compile(
+    r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
+)
+_ios_copy_udid = None
+_ios_copy_prefer_afc = False
 
 
 def run(*args):
@@ -60,9 +67,59 @@ def make_devices(args, directory):
     return [actor, observer]
 
 
+def reset_ios_copy_backend():
+    global _ios_copy_udid, _ios_copy_prefer_afc
+    _ios_copy_udid = None
+    _ios_copy_prefer_afc = False
+
+
+def configure_ios_copy(device=None, udid=None):
+    """Resolve the USB UDID used when CoreDevice file copies hang."""
+    global _ios_copy_udid, _ios_copy_prefer_afc
+    resolved = _resolve_ios_udid(device, udid)
+    if resolved:
+        _ios_copy_udid = resolved
+    _ios_copy_prefer_afc = bool(_ios_copy_udid and shutil.which("afcclient"))
+    return _ios_copy_udid
+
+
+def _resolve_ios_udid(device, given=None):
+    if given and IOS_UDID.fullmatch(str(given)):
+        return str(given)
+    if device and IOS_UDID.fullmatch(str(device)):
+        return str(device)
+    if device and IOS_COREDEVICE_ID.fullmatch(str(device)):
+        try:
+            proc = subprocess.run(
+                ["xcrun", "devicectl", "--timeout", "10", "device", "info", "details",
+                 "--device", str(device)],
+                capture_output=True, text=True, timeout=12,
+            )
+            match = re.search(r"\budid:\s*([0-9A-Fa-f-]+)", proc.stdout or "")
+            if match and IOS_UDID.fullmatch(match.group(1)):
+                return match.group(1)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        try:
+            listed = subprocess.run(
+                ["idevice_id", "-l"], capture_output=True, text=True, timeout=5,
+            )
+            ids = [line.strip() for line in (listed.stdout or "").splitlines() if line.strip()]
+            if len(ids) == 1 and IOS_UDID.fullmatch(ids[0]):
+                return ids[0]
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
+
+
+def _afc_ready():
+    return bool(_ios_copy_udid and shutil.which("afcclient"))
+
+
 def copy_ios_container(device, bundle, source, dest, write=False, timeout=IOS_COPY_TIMEOUT,
                        attempts=IOS_COPY_ATTEMPTS, budget=None):
     """Copy one file to or from the iOS app container. Serialized, timed out, and retried."""
+    global _ios_copy_prefer_afc
     last = None
     deadline = None if budget is None else time.monotonic() + max(0.0, float(budget))
     for attempt in range(1, max(1, attempts) + 1):
@@ -75,16 +132,36 @@ def copy_ios_container(device, bundle, source, dest, write=False, timeout=IOS_CO
                 raise subprocess.TimeoutExpired(["devicectl"], timeout)
             attempt_timeout = min(timeout, remaining)
         try:
+            if _ios_copy_prefer_afc and _afc_ready():
+                try:
+                    return _copy_ios_container_afc(
+                        bundle, source, dest, write, attempt_timeout, deadline=deadline,
+                    )
+                except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as afc_exc:
+                    last = afc_exc
+                except OSError as afc_exc:
+                    last = subprocess.CalledProcessError(1, ["afcclient"], "", str(afc_exc))
             return _copy_ios_container_once(
                 device, bundle, source, dest, write, attempt_timeout, deadline=deadline,
             )
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
             last = exc
+            if _afc_ready():
+                try:
+                    result = _copy_ios_container_afc(
+                        bundle, source, dest, write, attempt_timeout, deadline=deadline,
+                    )
+                    _ios_copy_prefer_afc = True
+                    return result
+                except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as afc_exc:
+                    last = afc_exc
+                except OSError as afc_exc:
+                    last = subprocess.CalledProcessError(1, ["afcclient"], "", str(afc_exc))
             if attempt >= attempts:
-                raise
+                raise last
             pause = min(4.0, 1.5 * attempt)
             if deadline is not None and time.monotonic() + pause >= deadline:
-                raise
+                raise last
             time.sleep(pause)
     raise last
 
@@ -123,6 +200,45 @@ def _copy_ios_container_once(device, bundle, source, dest, write, timeout, deadl
             raise
     if proc.returncode != 0:
         raise subprocess.CalledProcessError(proc.returncode, args, out, err)
+    return subprocess.CompletedProcess(args, proc.returncode, out, err)
+
+
+def _copy_ios_container_afc(bundle, source, dest, write, timeout, deadline=None):
+    dest_path = Path(dest)
+    if not write:
+        dest_path.unlink(missing_ok=True)
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+    ctl_timeout = max(1, int(timeout))
+    comm_timeout = ctl_timeout + 2
+    wait_timeout = 3
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining < 0.1:
+            raise subprocess.TimeoutExpired(["afcclient"], timeout)
+        ctl_timeout = max(1, min(ctl_timeout, int(remaining)))
+        comm_timeout = min(comm_timeout, remaining)
+        wait_timeout = min(wait_timeout, max(1.0, remaining))
+    afc = shutil.which("afcclient")
+    if not afc or not _ios_copy_udid:
+        raise subprocess.CalledProcessError(1, ["afcclient"], "", "afcclient unavailable")
+    if write:
+        args = [afc, "-u", _ios_copy_udid, "--container", bundle, "put", str(source), str(dest)]
+    else:
+        args = [afc, "-u", _ios_copy_udid, "--container", bundle, "get", str(source), str(dest)]
+    with IOS_COPY_LOCK:
+        proc = subprocess.Popen(
+            args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        )
+        try:
+            out, err = proc.communicate(timeout=comm_timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=wait_timeout)
+            raise
+    if proc.returncode != 0:
+        raise subprocess.CalledProcessError(proc.returncode, args, out, err)
+    if not write and not dest_path.is_file():
+        raise subprocess.CalledProcessError(1, args, out, err or "afcclient produced no file")
     return subprocess.CompletedProcess(args, proc.returncode, out, err)
 
 
@@ -437,6 +553,8 @@ def main():
     parser.add_argument("--leave-after", action="store_true", help="leave both players after a successful run")
     args = parser.parse_args()
     validate_pairing(parser, args)
+    if args.ios and not observer_is_android(args):
+        configure_ios_copy(args.ios, getattr(args, "ios_udid", None))
     spec_modes = ("short", "mid", "full", "long")
     if args.mode in spec_modes:
         if args.check_only or args.muted or args.ios_network or args.settle_seconds != 60 \

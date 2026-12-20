@@ -388,7 +388,7 @@ def main():
             if args.leave_only:
                 leave_both(stress.devices)
             elif args.join_only:
-                ensure_joined(stress.devices, args.call_id, force=True)
+                print(ensure_joined(stress.devices, args.call_id, force=True), flush=True)
             elif args.check_only:
                 stress.wanted[0] = [kind not in args.muted for kind in ("audio", "video")]
                 stress.settle("media", args.settle_seconds)

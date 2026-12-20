@@ -1154,10 +1154,14 @@ class ShortRun:
                 raise StopRun("fail", "observer adb-shell-write-failed")
             self.log("observer-cmd %s rc=%s" % (payload, result.returncode))
             return token
-        from run import Device
+        from run import Device, Stop
         directory = self.directory / "observer-action"
         directory.mkdir(exist_ok=True)
-        Device(False, self.args, directory).command(" ".join(parts))
+        try:
+            Device(False, self.args, directory).command(" ".join(parts))
+        except Stop as stop:
+            verdict = stop.verdict if stop.verdict in ("fail", "inconclusive") else "fail"
+            raise StopRun(verdict, str(stop)) from stop
         return None
 
     def launch_players(self):
@@ -1177,39 +1181,55 @@ class ShortRun:
             capture_output=True, timeout=20,
         )
 
+    def joined_pair(self, since=None, previous_session=None, fresh_remote=False):
+        self.poll_ios()
+        self.logs.lock_user()
+        local = self.logs.local()
+        remote = self.logs.remote()
+        if not local or local["fields"].get("state") != "Joined" or not remote:
+            return False
+        if since is not None and local["t"] < since:
+            return False
+        if fresh_remote and since is not None and remote["t"] < since:
+            return False
+        session = local["fields"].get("session")
+        if not session or remote["fields"].get("session") != session:
+            return False
+        if previous_session and session == previous_session:
+            return False
+        return True
+
     def ensure_joined(self):
         from run import CALL_ID, new_call_id
         call_id = getattr(self.args, "call_id", None)
+        # Heartbeats stop after leave, so a leftover Joined line is not proof the call is live.
+        wait_started = self.now()
         if not call_id:
-            self.wait_until(
-                lambda: self.logs.local()
-                and self.logs.local()["fields"].get("state") == "Joined"
-                and self.logs.remote(),
-                8,
-            )
+            self.wait_until(lambda: self.joined_pair(since=wait_started, fresh_remote=True), 8)
         local = self.logs.local()
-        remote = self.logs.remote()
-        joined = bool(local and local["fields"].get("state") == "Joined" and remote)
-        if joined and not call_id:
+        if self.joined_pair(since=wait_started, fresh_remote=True) and not call_id:
             self.log("players already joined")
             return
         call_id = call_id or new_call_id()
         if not CALL_ID.fullmatch(call_id):
             raise StopRun("fail", "invalid call id")
         self.log("joining call")
+        previous_session = None
+        started = self.now()
         if local and local["fields"].get("state") == "Joined":
+            previous_session = local["fields"].get("session")
             self.adbtest("leave")
         self.observer_command("leave")
         self.sleep(1)
         self.adbtest("join", call_id, "1")
         self.observer_command("join", call_id, "1")
 
-        def ready():
-            self.poll_ios()
-            current = self.logs.local()
-            return bool(current and current["fields"].get("state") == "Joined" and self.logs.remote())
-
-        if not self.wait_until(ready, 45):
+        if not self.wait_until(
+            lambda: self.joined_pair(
+                since=started, previous_session=previous_session, fresh_remote=True
+            ),
+            45,
+        ):
             raise StopRun("fail", "players did not join the call")
         self.log("players joined")
 

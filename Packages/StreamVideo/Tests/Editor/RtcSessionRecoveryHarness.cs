@@ -826,6 +826,20 @@ namespace StreamVideo.Tests.Editor
             }
         }
 
+        public void FailNextGetCallRequests(int count, int code = 500, string message = "GetCall error")
+        {
+            for (var i = 0; i < count; i++)
+            {
+                _getCallFailures.Enqueue(new APIErrorInternalDTO
+                {
+                    Code = code,
+                    StatusCode = 500,
+                    Unrecoverable = false,
+                    Message = message
+                });
+            }
+        }
+
         public void FailNextRequestWithExpiredToken() => FailNextRequestsWithExpiredToken(1);
 
         public void FailNextRequestsWithExpiredToken(int count) => _expiredTokenFailuresLeft = count;
@@ -1005,6 +1019,12 @@ namespace StreamVideo.Tests.Editor
             if (path.Contains("/call/"))
             {
                 GetCallRequestCount++;
+                if (_getCallFailures.Count > 0)
+                {
+                    var error = _getCallFailures.Dequeue();
+                    return new HttpResponse(false, error.StatusCode, _serializer.Serialize(error));
+                }
+
                 var (callType, callId) = ExtractCallIdentity(path);
                 var getResponse = new GetCallResponseInternalDTO
                 {
@@ -1115,6 +1135,7 @@ namespace StreamVideo.Tests.Editor
         private readonly Action _schedulePump;
         private readonly Queue<byte[]> _wsInbound = new Queue<byte[]>();
         private readonly Queue<APIErrorInternalDTO> _joinFailures = new Queue<APIErrorInternalDTO>();
+        private readonly Queue<APIErrorInternalDTO> _getCallFailures = new Queue<APIErrorInternalDTO>();
         private TaskCompletionSource<bool> _blockedJoinGate;
         private int _expiredTokenFailuresLeft;
         private int _connectionCount;

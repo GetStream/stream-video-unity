@@ -22,6 +22,14 @@ With background audio enabled, iOS keeps a running audio device open on unlock. 
 
 Fixed Android microphone service startup failing with `NoSuchMethodError` and moved the service declaration into the library manifest Gradle merges.
 
+While joining or in a call, the SDK retries the latest mute or unmute after a timeout or transient failure. A permanent SFU rejection stops retries for that update. Previously a resume unmute could fail after a pause mute had already reached the SFU, and `SetPublisher` did not clear that mute.
+
+If the first subscriber negotiation fails, the SDK now rejoins the call to restore remote audio and video without waiting for the peer connection to fail.
+
 A fast reconnect, returning from background on Android and iOS, or `SetEnabled(true)` on a camera or microphone that is already enabled in a joined call, now creates the video or audio track when the publisher has none. Previously the local user could show the camera as on while other participants received no video, until the camera was turned off and on or the call was joined again. `SetEnabled(true)` with a published track still does nothing.
 
 Fixed a native crash when two WebRTC stats requests on the same peer connection overlapped and one `RTCStatsReport` was disposed while the other was still being read. Each request now gets its own `RTCStatsReport`, and the shared native report is freed after the last one is disposed.
+
+The Windows native plugin is rebuilt from WebRTC M145 (`b47e68e696`), so video publishing no longer stops when a frame's pixels cannot be read; unreadable frames are dropped and software encoders verify readback. Android, iOS, and macOS already matched. Linux remains the M116 binary.
+
+The Android native plugin smooths echo delay estimates, ignores invalid timestamps, and reuses 10 ms capture and echo-reference buffers. Android audio processing keeps the mobile echo canceller and gain profile when settings change. Mobile audio routing and volume controls are unchanged.

@@ -16,6 +16,8 @@ namespace StreamVideo.DevTools
     /// and it lives outside <c>Packages/StreamVideo</c>, so it never ships to customers.
     /// The host sends a command by appending one line, <c>&lt;id&gt; &lt;cmd&gt; [0|1]</c>, to <see cref="CommandFileName"/>
     /// in <see cref="Application.persistentDataPath"/>. Every new line is applied once, in order.
+    /// <c>join</c> may also take a call id and an optional create flag: <c>&lt;id&gt; join &lt;callId&gt; [0|1]</c>.
+    /// iOS cannot append, so the host writes one whole line to <c>adbtest-action</c> instead.
     /// Every <c>ADBTEST</c> line is also appended to <see cref="EventsFileName"/> so the host can
     /// copy a small probe file instead of the Unity session log.
     /// </summary>
@@ -60,6 +62,7 @@ namespace StreamVideo.DevTools
         private bool _joinBusy;
         private bool _leaveBusy;
         private bool _leaveDuringJoin;
+        private int _pendingAction;
         private bool _loggedHeartbeatFailure;
         private bool _loggedReadFailure;
 
@@ -197,19 +200,36 @@ namespace StreamVideo.DevTools
                 line = File.ReadAllText(_actionPath);
                 if (!line.EndsWith("\n", StringComparison.Ordinal))
                     return;
+            }
+            catch (IOException) { return; }
+            catch (UnauthorizedAccessException) { return; }
+
+            if (!TryParseCommand(line, out var cmd, out var hasEnabled, out var enabled, out var callId, out var create) ||
+                !int.TryParse(line.Split(' ')[0], out var action) || action <= 0 ||
+                !(cmd is "status" or "flip-camera" or "audio" or "video" or "join" or "leave"))
+            {
+                try { File.Delete(_actionPath); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                return;
+            }
+
+            // Keep the file until join or leave can start, so a busy player does not drop the command.
+            if ((cmd is "join" or "leave") && (_joinBusy || _leaveBusy))
+                return;
+
+            try
+            {
                 File.Delete(_actionPath);
             }
             catch (IOException) { return; }
             catch (UnauthorizedAccessException) { return; }
 
-            if (!TryParseCommand(line, out var cmd, out var hasEnabled, out var enabled) ||
-                !int.TryParse(line.Split(' ')[0], out var action) || action <= 0 ||
-                !(cmd is "status" or "flip-camera" or "audio" or "video"))
-                return;
-
             _commandFailed = false;
-            Apply(cmd, hasEnabled, enabled);
-            _probe.Acknowledge(action, _commandFailed);
+            _pendingAction = action;
+            Apply(cmd, hasEnabled, enabled, callId, create);
+            if (cmd is not "join" and not "leave")
+                FinishAction();
         }
 
         private void PollCommandFile()
@@ -247,13 +267,16 @@ namespace StreamVideo.DevTools
                 string cmd;
                 bool hasEnabled;
                 bool enabled;
-                if (line.Length > MaxCommandLineLength || !TryParseCommand(line, out cmd, out hasEnabled, out enabled))
+                string callId;
+                bool create;
+                if (line.Length > MaxCommandLineLength ||
+                    !TryParseCommand(line, out cmd, out hasEnabled, out enabled, out callId, out create))
                 {
                     CommandFailed("file", "bad-format");
                     continue;
                 }
 
-                Apply(cmd, hasEnabled, enabled);
+                Apply(cmd, hasEnabled, enabled, callId, create);
             }
         }
 
@@ -332,7 +355,7 @@ namespace StreamVideo.DevTools
             }
         }
 
-        private void Apply(string cmd, bool hasEnabled, bool enabled)
+        private void Apply(string cmd, bool hasEnabled, bool enabled, string callId = null, bool create = false)
         {
             switch (cmd)
             {
@@ -351,7 +374,7 @@ namespace StreamVideo.DevTools
                     Leave();
                     break;
                 case "join":
-                    Join();
+                    Join(callId, create);
                     break;
                 case "flip-camera":
                     FlipCamera();
@@ -401,6 +424,7 @@ namespace StreamVideo.DevTools
             if (client == null)
             {
                 CommandFailed("leave", "no-client");
+                FinishAction();
                 return;
             }
 
@@ -419,6 +443,7 @@ namespace StreamVideo.DevTools
                     CommandFailed("leave", exception.GetType().Name);
                 }
 
+                FinishAction();
                 return;
             }
 
@@ -441,31 +466,36 @@ namespace StreamVideo.DevTools
             finally
             {
                 _leaveBusy = false;
+                FinishAction();
             }
         }
 
-        private async void Join()
+        private async void Join(string requestedId, bool create)
         {
             var client = _app.Client;
             if (client == null)
             {
                 CommandFailed("join", "no-client");
+                FinishAction();
                 return;
             }
 
-            if (string.IsNullOrEmpty(_lastCallId))
+            var callId = string.IsNullOrEmpty(requestedId) ? _lastCallId : requestedId;
+            if (string.IsNullOrEmpty(callId))
             {
                 CommandFailed("join", "no-call-id");
+                FinishAction();
                 return;
             }
 
             if (_joinBusy)
             {
                 CommandFailed("join", "busy");
+                FinishAction();
                 return;
             }
 
-            var callId = _lastCallId;
+            _lastCallId = callId;
             ProbeLog("ADBTEST event name=command cmd=join enabled=na");
             _joinBusy = true;
             _leaveDuringJoin = false;
@@ -492,7 +522,7 @@ namespace StreamVideo.DevTools
                 }
 
                 // A UI join still in flight can make this join fail. That is reported as not-joined.
-                await _app.JoinCallAsync(callId, false);
+                await _app.JoinCallAsync(callId, create);
                 var joinedCall = _call;
                 if (!_leaveDuringJoin && (joinedCall == null || joinedCall.Id != callId))
                 {
@@ -506,7 +536,19 @@ namespace StreamVideo.DevTools
             finally
             {
                 _joinBusy = false;
+                FinishAction();
             }
+        }
+
+        private void FinishAction()
+        {
+            if (_pendingAction <= 0 || _probe == null)
+            {
+                return;
+            }
+
+            _probe.Acknowledge(_pendingAction, _commandFailed);
+            _pendingAction = 0;
         }
 
         private void FlipCamera()
@@ -709,19 +751,54 @@ namespace StreamVideo.DevTools
             ProbeLog(line);
         }
 
-        private static bool TryParseCommand(string content, out string cmd, out bool hasEnabled, out bool enabled)
+        private static bool TryParseCommand(string content, out string cmd, out bool hasEnabled, out bool enabled,
+            out string callId, out bool create)
         {
             cmd = null;
             hasEnabled = false;
             enabled = false;
+            callId = null;
+            create = false;
 
             var parts = content.Trim().Split(' ');
-            if (parts.Length < 2 || parts.Length > 3 || parts[0].Length == 0 || !IsCommandWord(parts[1]))
+            if (parts.Length < 2 || parts.Length > 4 || parts[0].Length == 0 || !IsCommandWord(parts[1]))
             {
                 return false;
             }
 
             cmd = parts[1];
+            if (cmd == "join")
+            {
+                if (parts.Length == 2)
+                {
+                    return true;
+                }
+
+                if (!IsCallId(parts[2]))
+                {
+                    return false;
+                }
+
+                callId = parts[2];
+                if (parts.Length == 3)
+                {
+                    return true;
+                }
+
+                if (parts[3] != "0" && parts[3] != "1")
+                {
+                    return false;
+                }
+
+                create = parts[3] == "1";
+                return true;
+            }
+
+            if (parts.Length == 4)
+            {
+                return false;
+            }
+
             if (parts.Length == 3)
             {
                 if (parts[2] != "0" && parts[2] != "1")
@@ -731,6 +808,27 @@ namespace StreamVideo.DevTools
 
                 hasEnabled = true;
                 enabled = parts[2] == "1";
+            }
+
+            return true;
+        }
+
+        private static bool IsCallId(string value)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length > 64)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < value.Length; i++)
+            {
+                var character = value[i];
+                var letter = (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z');
+                var digit = character >= '0' && character <= '9';
+                if (!letter && !digit && character != '-' && character != '_')
+                {
+                    return false;
+                }
             }
 
             return true;

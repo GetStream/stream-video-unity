@@ -392,6 +392,36 @@ namespace StreamVideo.Tests.Editor
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
+        public IEnumerator When_first_join_send_answer_times_out_expect_rejoin()
+            => When_first_join_send_answer_times_out_expect_rejoin_Async().RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_first_join_send_answer_exhausts_rpc_retries_expect_rejoin()
+            => When_first_join_send_answer_exhausts_rpc_retries_expect_rejoin_Async().RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_first_subscriber_negotiation_fails_while_joining_expect_rejoin_after_joined()
+            => When_first_subscriber_negotiation_fails_while_joining_expect_rejoin_after_joined_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_first_answer_succeeds_after_an_early_failure_expect_no_rejoin()
+            => When_first_answer_succeeds_after_an_early_failure_expect_no_rejoin_Async().RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_fast_is_queued_before_first_offer_fails_expect_one_rejoin()
+            => When_fast_is_queued_before_first_offer_fails_expect_one_rejoin_Async().RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_new_subscriber_fails_during_rejoin_expect_another_rejoin_after_guard_releases()
+            => When_new_subscriber_fails_during_rejoin_expect_another_rejoin_after_guard_releases_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_leaving_during_first_subscriber_answer_expect_no_rejoin()
+            => When_leaving_during_first_subscriber_answer_expect_no_rejoin_Async().RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
         public IEnumerator When_fast_send_answer_exhausts_rpc_retries_expect_rejoin()
             => When_fast_send_answer_exhausts_rpc_retries_expect_rejoin_Async().RunAsIEnumerator(ignoreFailingMessages: true);
 
@@ -1945,6 +1975,122 @@ namespace StreamVideo.Tests.Editor
             await _harness.SettleAsync();
             AssertNegotiated(before, 1);
             AssertFast(before);
+        }
+
+        private async Task When_first_join_send_answer_times_out_expect_rejoin_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var before = new Media(_harness);
+            var answer = _harness.Sfu.StallNextSendAnswer();
+            _harness.Sfu.SendSubscriberOffer();
+            await _harness.SettleAsync();
+            AssertNegotiated(before, 1);
+            AssertStrategies(before);
+
+            await _harness.AdvanceSecondsAsync(_harness.Session.SfuRpcTimeoutSeconds - 0.5);
+            Assert.That(answer.Task.IsCompleted, Is.False, "Do not abandon an answer before its deadline.");
+            AssertStrategies(before);
+            await _harness.AdvanceSecondsAsync(1);
+            Assert.That(answer.Task.IsCanceled, Is.True, "The RPC deadline must cancel the original request.");
+            Assert.That(_harness.Sfu.SendAnswerRequests.Count, Is.EqualTo(1), "Never retry an ambiguous answer timeout.");
+            AssertRejoined(before);
+
+            var replacement = new Media(_harness);
+            _harness.Sfu.SendSubscriberOffer();
+            await _harness.SettleAsync();
+            AssertNegotiated(replacement, 1);
+            AssertStrategies(replacement);
+        }
+
+        private async Task When_first_join_send_answer_exhausts_rpc_retries_expect_rejoin_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var before = new Media(_harness);
+            _harness.Sfu.RetryableAnswerErrorsLeft = RtcSession.SfuRpcMaxAttempts;
+            _harness.Sfu.SendSubscriberOffer();
+            await _harness.SettleAsync();
+
+            Assert.That(_harness.Sfu.SendAnswerRequests.Count(r => r.SessionId == before.SessionId),
+                Is.EqualTo(RtcSession.SfuRpcMaxAttempts), "Exhaust retryable errors on the original session.");
+            Assert.That(before.Subscriber.SetLocalDescriptionCount, Is.EqualTo(1), "Retry only the RPC.");
+            AssertRejoined(before);
+        }
+
+        private async Task When_first_subscriber_negotiation_fails_while_joining_expect_rejoin_after_joined_Async()
+        {
+            Media before = default;
+            _harness.PeerConnections.PublisherInitTracksHook = () => before = FailFirstOffer();
+            await _harness.ConnectAndJoinAsync();
+
+            Assert.That(before.Subscriber.SetRemoteDescriptionCount, Is.EqualTo(1), "Fail the offer during publisher setup.");
+            Assert.That(_harness.StateTransitions, Does.Contain((CallingState.Joined, CallingState.Reconnecting)),
+                "The first join must finish before recovery starts.");
+            AssertRejoined(before);
+        }
+
+        private async Task When_first_answer_succeeds_after_an_early_failure_expect_no_rejoin_Async()
+        {
+            Media before = default;
+            _harness.PeerConnections.PublisherInitTracksHook = () =>
+            {
+                before = FailFirstOffer();
+                before.Subscriber.RemoteDescriptionGate = null;
+                CaptureSocketHandler<SubscriberOffer>(nameof(SfuWebSocket.SubscriberOffer))(new SubscriberOffer());
+            };
+            await _harness.ConnectAndJoinAsync();
+
+            Assert.That(before.Subscriber.SetRemoteDescriptionCount, Is.EqualTo(2), "Both offers must reach the same peer.");
+            Assert.That(_harness.Sfu.SendAnswerRequests.Count, Is.EqualTo(1), "Only the second offer should be answered.");
+            AssertStrategies(before);
+            AssertRecovered();
+        }
+
+        private async Task When_fast_is_queued_before_first_offer_fails_expect_one_rejoin_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            _harness.Session.QueuePendingReconnectRequest(WebsocketReconnectStrategy.Fast, "Signal lost");
+            var before = FailFirstOffer();
+            await _harness.SettleAsync();
+
+            AssertRejoined(before);
+        }
+
+        private async Task When_new_subscriber_fails_during_rejoin_expect_another_rejoin_after_guard_releases_Async()
+        {
+            var first = await JoinNegotiatedAsync();
+            Media second = default;
+            _harness.PeerConnections.PublisherInitTracksHook = () => second = FailFirstOffer();
+            _harness.Sfu.SendError(ErrorCode.ParticipantSignalLost, WebsocketReconnectStrategy.Rejoin);
+            await _harness.SettleAsync();
+
+            AssertStrategies(first, WebsocketReconnectStrategy.Rejoin, WebsocketReconnectStrategy.Rejoin);
+            AssertRejoined(second);
+        }
+
+        private Media FailFirstOffer()
+        {
+            _harness.PeerConnections.PublisherInitTracksHook = null;
+            var before = new Media(_harness);
+            var gate = before.Subscriber.RemoteDescriptionGate = new TaskCompletionSource<bool>();
+            gate.SetException(new InvalidOperationException("Failed to apply the first offer"));
+            CaptureSocketHandler<SubscriberOffer>(nameof(SfuWebSocket.SubscriberOffer))(new SubscriberOffer());
+            return before;
+        }
+
+        private async Task When_leaving_during_first_subscriber_answer_expect_no_rejoin_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var before = new Media(_harness);
+            var answer = _harness.Sfu.StallNextSendAnswer();
+            _harness.Sfu.SendSubscriberOffer();
+            await _harness.SettleAsync();
+            AssertNegotiated(before, 1);
+
+            await _harness.Session.StopAsync("Leave during first answer");
+            await _harness.SettleAsync();
+            Assert.That(answer.Task.IsCanceled, Is.True, "Leave must cancel the outstanding answer.");
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Left), "Leave must win over recovery.");
+            AssertStrategies(before);
         }
 
         private async Task When_fast_send_answer_exhausts_rpc_retries_expect_rejoin_Async()

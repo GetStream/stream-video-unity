@@ -7,6 +7,7 @@
         "StreamVideo.EditorTools",
         "StreamVideo.Libs",
         "StreamVideo.Tests.Shared",
+        "StreamVideo.ExampleProject.UIToolkit",
         "Stream.Unity.WebRTC",
         "TNRD.NSubstitute"
     ],

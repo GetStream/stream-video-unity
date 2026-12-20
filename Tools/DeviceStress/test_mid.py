@@ -582,7 +582,8 @@ class MidRunTests(unittest.TestCase):
         seen_remote = {"ok": False}
 
         def copy_ios(dest):
-            if seen_remote["ok"]:
+            # Keep copies alive through join and P2. P3 is the first stale-remote check.
+            if "status" in phone.commands:
                 raise CalledProcessError(7000, ["copy"], "", "CoreDeviceError 7000")
             result = phone.copy_ios(dest)
             text = Path(dest).read_text(encoding="utf-8")

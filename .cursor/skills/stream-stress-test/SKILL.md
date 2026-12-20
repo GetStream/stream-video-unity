@@ -10,7 +10,8 @@ disable-model-invocation: true
 
 # Run one stress-test mode
 
-Drive Android over `adb`. Watch iOS. Run exactly one mode, then stop.
+Drive the actor Android over `adb`. Watch iOS or a second Android. Run exactly
+one mode, then stop.
 
 Each mode is one committed command. Do not write a runner, do not copy it
 under `Builds/AdbTest/logs/`, and do not re-read the spec to reconstruct the
@@ -38,7 +39,8 @@ full. Do not start mid to confirm a failure short already showed.
 Confirm the devices and the hook, then start the command for that one mode.
 Do not append to `adbtest-cmd` yourself during the run.
 
-- One Android device in `adb devices -l`. If several are attached, ask which serial.
+- Actor Android in `adb devices -l`. If several Androids are attached, pass
+  `--android` and, for an Android observer, `--observer-android`.
 - Both players are development builds with the hook. If `hook-ready` is
   missing, the command launches the apps once, then force-stops and launches
   again. If it is still missing, stop.
@@ -47,9 +49,14 @@ Do not append to `adbtest-cmd` yourself during the run.
   fallback after that file wraps or is missing. For an iOS observer,
   `Documents/adbtest-events` does too. Older builds may only have that line
   in `Documents/unity_session_logs_43534.txt`.
-- Both phones are unlocked, in the same call, with mic and camera on. iOS
-  stays in the foreground. Airplane mode starts off.
-- Python 3.9+, `adb`, and `xcrun devicectl`. See `Tools/DeviceStress/README.md`.
+- Both phones are unlocked. Mic and camera permission dialogs are already
+  accepted. The observer stays in the foreground. Airplane mode starts off.
+- If the phones are not already in a call, the command joins a fresh call.
+  `--call-id` forces leave and join of that id. `--leave-after` leaves both
+  players at the end. `--join-only` and `--leave-only` are available without
+  a spec `--mode`.
+- Python 3.9+ and `adb`. iOS also needs `xcrun devicectl`. See
+  `Tools/DeviceStress/README.md`.
 - Do not edit product code, the hook, or the spec during the run. Do not
   start a Unity build.
 - Android is the only driven phone. Do not toggle iOS radios or send iOS
@@ -61,6 +68,13 @@ Do not append to `adbtest-cmd` yourself during the run.
 python3 -B Tools/DeviceStress/run.py --mode short \
   --android <serial> --package <package> \
   --ios <devicectl-id> --bundle <bundle> \
+  --stimulus <speech-clip>
+```
+
+```sh
+python3 -B Tools/DeviceStress/run.py --mode short \
+  --android <actor-serial> --package <package> \
+  --observer-android <observer-serial> \
   --stimulus <speech-clip>
 ```
 
@@ -108,6 +122,18 @@ Do not commit the logs.
 The command calls this check itself at every foreground in-call settle.
 Do not run the separate full sequence in the Python tool during a mode.
 `--check-only` remains available for a single read-only check.
+
+```sh
+python3 -B Tools/DeviceStress/run.py --check-only --android <serial> --package <package> \
+  --ios <device> --bundle <bundle> --settle-seconds <remaining>
+```
+
+For an Android observer, replace `--ios` and `--bundle` with `--observer-android <serial>`.
+
+```sh
+python3 -B Tools/DeviceStress/run.py --check-only --android <serial> --package <package> \
+  --observer-android <observer-serial> --settle-seconds <remaining>
+```
 
 Require exit 0 **and** the expected track flags. Exit 1 is failure; exit 2
 or missing counters is inconclusive. Stop on either.

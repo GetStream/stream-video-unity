@@ -257,7 +257,10 @@ namespace StreamVideo.Tests.Editor
         public int FastReconnectDeadlineSeconds { get; set; } = 30;
         public ErrorCode? NextIceRestartErrorCode { get; set; }
         public int RetryableAnswerErrorsLeft { get; set; }
+        public Queue<SfuError> MuteStateErrors { get; } = new Queue<SfuError>();
         public List<SfuParticipant> InitialParticipants { get; } = new List<SfuParticipant>();
+        public int LocalParticipantIndex { get; set; }
+        public HashSet<string> BrokenEdges { get; } = new HashSet<string>(StringComparer.Ordinal);
 
         public FakeSfu(Action schedulePump)
         {
@@ -281,6 +284,9 @@ namespace StreamVideo.Tests.Editor
         }
 
         public void StallNextJoinResponses(int count = 1) => _stalledJoinCount += count;
+
+        public TaskCompletionSource<bool> StallNextSendAnswer()
+            => _sendAnswerGate = new TaskCompletionSource<bool>();
 
         public void ReleaseStalledJoinResponse()
         {
@@ -312,11 +318,28 @@ namespace StreamVideo.Tests.Editor
         public void RespondNextJoinWithReconnectedFalse() => _respondNextWithReconnectedFalse = true;
 
         /// <summary>
-        /// The next <paramref name="count"/> UpdateMuteStates calls are recorded and answered with HTTP 503.
+        /// The next <paramref name="count"/> UpdateMuteStates calls return a Twirp error.
         /// </summary>
-        public void FailNextUpdateMuteStates(int count) => _updateMuteStatesFailuresLeft += count;
+        public void FailNextUpdateMuteStates(int count, HttpStatusCode status = HttpStatusCode.ServiceUnavailable,
+            string code = "unavailable")
+        {
+            for (var i = 0; i < count; i++)
+            {
+                _muteHttpFailures.Enqueue((status, code));
+            }
+        }
 
-        public int UpdateMuteStatesFailuresLeft => _updateMuteStatesFailuresLeft;
+        public int UpdateMuteStatesFailuresLeft => _muteHttpFailures.Count;
+
+        /// <summary>
+        /// The next <paramref name="count"/> UpdateMuteStates calls hang until cancelled.
+        /// </summary>
+        public void StallNextUpdateMuteStates(int count = 1) => _stalledUpdateMuteStatesLeft += count;
+
+        /// <summary>
+        /// The next <paramref name="count"/> SetPublisher calls hang until cancelled.
+        /// </summary>
+        public void StallNextSetPublisher(int count = 1) => _stalledSetPublisherLeft += count;
 
         public void SimulateUnexpectedDisconnect()
         {
@@ -433,16 +456,16 @@ namespace StreamVideo.Tests.Editor
                             Total = (uint)(1 + InitialParticipants.Count)
                         }
                     };
-                    callState.Participants.Add(new SfuParticipant
+                    foreach (var remote in InitialParticipants)
+                    {
+                        callState.Participants.Add(remote.Clone());
+                    }
+                    callState.Participants.Insert(LocalParticipantIndex, new SfuParticipant
                     {
                         UserId = "user-1",
                         SessionId = request.JoinRequest.SessionId,
                         TrackLookupPrefix = "local-prefix"
                     });
-                    foreach (var remote in InitialParticipants)
-                    {
-                        callState.Participants.Add(remote.Clone());
-                    }
 
                     var response = new SfuEvent
                     {
@@ -486,9 +509,42 @@ namespace StreamVideo.Tests.Editor
         private readonly Queue<(ErrorCode code, WebsocketReconnectStrategy strategy, string message)> _joinRejections
             = new Queue<(ErrorCode, WebsocketReconnectStrategy, string)>();
         private int _stalledJoinCount;
+        private TaskCompletionSource<bool> _sendAnswerGate;
         private Action _sendStalledResponse;
-        private int _updateMuteStatesFailuresLeft;
+        private readonly Queue<(HttpStatusCode status, string code)> _muteHttpFailures
+            = new Queue<(HttpStatusCode, string)>();
+        private int _stalledUpdateMuteStatesLeft;
+        private int _stalledSetPublisherLeft;
         private bool _respondNextWithReconnectedFalse;
+
+        private bool IsBrokenEdge(Uri uri)
+        {
+            if (uri == null || BrokenEdges.Count == 0)
+            {
+                return false;
+            }
+
+            var host = uri.Host ?? string.Empty;
+            foreach (var edge in BrokenEdges)
+            {
+                if (string.Equals(host, edge, StringComparison.Ordinal) ||
+                    host.StartsWith(edge + ".", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static async Task WaitUntilCancelledAsync(CancellationToken cancellationToken)
+        {
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using (cancellationToken.Register(() => tcs.TrySetCanceled(cancellationToken)))
+            {
+                await tcs.Task;
+            }
+        }
 
         internal sealed class FakeSfuSocketClient : IWebsocketClient
         {
@@ -519,6 +575,13 @@ namespace StreamVideo.Tests.Editor
                     IsConnected = false;
                     ConnectionFailed?.Invoke();
                     return Task.FromException(ex);
+                }
+
+                if (_owner.IsBrokenEdge(uri))
+                {
+                    IsConnected = false;
+                    ConnectionFailed?.Invoke();
+                    return Task.FromException(new WebSocketException("Simulated unreachable SFU edge: " + uri.Host));
                 }
 
                 IsConnected = true;
@@ -620,11 +683,25 @@ namespace StreamVideo.Tests.Editor
                 if (path.EndsWith("/SetPublisher", StringComparison.Ordinal))
                 {
                     _owner.SetPublisherRequests.Add(SetPublisherRequest.Parser.ParseFrom(payload));
+                    if (_owner._stalledSetPublisherLeft > 0)
+                    {
+                        _owner._stalledSetPublisherLeft--;
+                        await WaitUntilCancelledAsync(cancellationToken);
+                    }
+
                     responseMessage = new SetPublisherResponse { Sdp = "v=0\r\ns=pub-answer\r\n" };
                 }
                 else if (path.EndsWith("/SendAnswer", StringComparison.Ordinal))
                 {
                     _owner.SendAnswerRequests.Add(SendAnswerRequest.Parser.ParseFrom(payload));
+                    var gate = _owner._sendAnswerGate;
+                    if (gate != null)
+                    {
+                        _owner._sendAnswerGate = null;
+                        using var registration = cancellationToken.Register(() => gate.TrySetCanceled(cancellationToken));
+                        await gate.Task;
+                    }
+
                     var answer = new SendAnswerResponse();
                     if (_owner.RetryableAnswerErrorsLeft > 0)
                     {
@@ -659,16 +736,25 @@ namespace StreamVideo.Tests.Editor
                 else if (path.EndsWith("/UpdateMuteStates", StringComparison.Ordinal))
                 {
                     _owner.UpdateMuteStatesRequests.Add(UpdateMuteStatesRequest.Parser.ParseFrom(payload));
-                    if (_owner._updateMuteStatesFailuresLeft > 0)
+                    if (_owner._stalledUpdateMuteStatesLeft > 0)
                     {
-                        _owner._updateMuteStatesFailuresLeft--;
-                        return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                        _owner._stalledUpdateMuteStatesLeft--;
+                        await WaitUntilCancelledAsync(cancellationToken);
+                    }
+
+                    if (_owner._muteHttpFailures.Count > 0)
+                    {
+                        var (status, code) = _owner._muteHttpFailures.Dequeue();
+                        return new HttpResponseMessage(status)
                         {
-                            Content = new StringContent("{\"code\":\"unavailable\",\"msg\":\"Simulated failure\"}")
+                            Content = new StringContent($"{{\"code\":\"{code}\",\"msg\":\"Simulated rejection\"}}")
                         };
                     }
 
-                    responseMessage = new UpdateMuteStatesResponse();
+                    responseMessage = new UpdateMuteStatesResponse
+                    {
+                        Error = _owner.MuteStateErrors.Count > 0 ? _owner.MuteStateErrors.Dequeue() : null
+                    };
                 }
                 else if (path.EndsWith("/IceTrickle", StringComparison.Ordinal))
                 {
@@ -735,6 +821,20 @@ namespace StreamVideo.Tests.Editor
                     Code = code,
                     StatusCode = unrecoverable ? 400 : 500,
                     Unrecoverable = unrecoverable,
+                    Message = message
+                });
+            }
+        }
+
+        public void FailNextGetCallRequests(int count, int code = 500, string message = "GetCall error")
+        {
+            for (var i = 0; i < count; i++)
+            {
+                _getCallFailures.Enqueue(new APIErrorInternalDTO
+                {
+                    Code = code,
+                    StatusCode = 500,
+                    Unrecoverable = false,
                     Message = message
                 });
             }
@@ -919,6 +1019,12 @@ namespace StreamVideo.Tests.Editor
             if (path.Contains("/call/"))
             {
                 GetCallRequestCount++;
+                if (_getCallFailures.Count > 0)
+                {
+                    var error = _getCallFailures.Dequeue();
+                    return new HttpResponse(false, error.StatusCode, _serializer.Serialize(error));
+                }
+
                 var (callType, callId) = ExtractCallIdentity(path);
                 var getResponse = new GetCallResponseInternalDTO
                 {
@@ -1029,6 +1135,7 @@ namespace StreamVideo.Tests.Editor
         private readonly Action _schedulePump;
         private readonly Queue<byte[]> _wsInbound = new Queue<byte[]>();
         private readonly Queue<APIErrorInternalDTO> _joinFailures = new Queue<APIErrorInternalDTO>();
+        private readonly Queue<APIErrorInternalDTO> _getCallFailures = new Queue<APIErrorInternalDTO>();
         private TaskCompletionSource<bool> _blockedJoinGate;
         private int _expiredTokenFailuresLeft;
         private int _connectionCount;
@@ -1051,6 +1158,11 @@ namespace StreamVideo.Tests.Editor
         /// </summary>
         public Action PublisherInitTracksHook { get; set; }
 
+        /// <summary>
+        /// Awaited inside <see cref="PublisherPeerConnection.InitPublisherTracksAsync"/> of every publisher created afterwards.
+        /// </summary>
+        public Func<ISfuClient, Task> PublisherInitTracksAsyncHook { get; set; }
+
         public PublisherPeerConnection CreatePublisher(
             ILogs logs,
             IEnumerable<ICEServer> iceServers,
@@ -1072,7 +1184,8 @@ namespace StreamVideo.Tests.Editor
                 serializer,
                 backgroundFilterController)
             {
-                InitTracksHook = PublisherInitTracksHook
+                InitTracksHook = PublisherInitTracksHook,
+                InitTracksAsyncHook = PublisherInitTracksAsyncHook
             };
             CreatedPublishers.Add(publisher);
             return publisher;
@@ -1110,6 +1223,7 @@ namespace StreamVideo.Tests.Editor
         public Exception NextRestartIceException { get; set; }
         public Action CreateOfferHook { get; set; }
         public Action InitTracksHook { get; set; }
+        public Func<ISfuClient, Task> InitTracksAsyncHook { get; set; }
         public List<RTCIceCandidateInit> AddedIceCandidates { get; } = new List<RTCIceCandidateInit>();
         public List<TrackInfo> AnnouncedTracks { get; } = new List<TrackInfo>
         {
@@ -1144,13 +1258,16 @@ namespace StreamVideo.Tests.Editor
             });
         }
 
-        public override Task InitPublisherTracksAsync()
+        public override async Task InitPublisherTracksAsync()
         {
             InitTracksCount++;
             SavePublishedTrackOrder(SfuTrackType.Audio);
             SavePublishedTrackOrder(SfuTrackType.Video);
             InitTracksHook?.Invoke();
-            return Task.CompletedTask;
+            if (InitTracksAsyncHook != null)
+            {
+                await InitTracksAsyncHook(SfuClient);
+            }
         }
 
         // A new PublisherPeerConnection has no transceivers or local SDP until InitPublisherTracksAsync runs

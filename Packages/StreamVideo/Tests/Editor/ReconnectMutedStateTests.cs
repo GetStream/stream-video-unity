@@ -1,6 +1,7 @@
 #if STREAM_TESTS_ENABLED
 using System.Collections;
 using System.Linq;
+using System.Net;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using StreamVideo.Core.LowLevelClient;
@@ -56,6 +57,51 @@ namespace StreamVideo.Tests.Editor
         [UnityTest]
         public IEnumerator When_mute_state_requests_fail_during_join_expect_join_completes()
             => When_mute_state_requests_fail_during_join_expect_join_completes_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_mutes_are_rejected_permanently_expect_no_retry_until_reconnect()
+            => When_mutes_are_rejected_permanently_expect_no_retry_until_reconnect_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_mute_retry_is_rejected_permanently_expect_retry_loop_stops()
+            => When_mute_retry_is_rejected_permanently_expect_retry_loop_stops_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_audio_is_forbidden_and_video_unavailable_expect_only_video_retried()
+            => When_audio_is_forbidden_and_video_unavailable_expect_only_video_retried_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_mute_fails_with_unrecognized_twirp_code_expect_retried()
+            => When_mute_fails_with_unrecognized_twirp_code_expect_retried_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_fast_reuses_healthy_socket_expect_pending_mute_retry_preserved()
+            => When_fast_reuses_healthy_socket_expect_pending_mute_retry_preserved_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_pending_mute_retry_wakes_during_reconnecting_before_fast_reuse_expect_retried_after_joined()
+            => When_pending_mute_retry_wakes_during_reconnecting_before_fast_reuse_expect_retried_after_joined_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_pending_mute_retry_wakes_during_migrating_expect_retried_after_migration_completes()
+            => When_pending_mute_retry_wakes_during_migrating_expect_retried_after_migration_completes_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_video_unmute_resend_fails_during_fast_reconnect_expect_unmute_retried()
+            => When_video_unmute_resend_fails_during_fast_reconnect_expect_unmute_retried_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_video_unmute_resend_times_out_during_rejoin_expect_unmute_retried()
+            => When_video_unmute_resend_times_out_during_rejoin_expect_unmute_retried_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
@@ -120,6 +166,202 @@ namespace StreamVideo.Tests.Editor
                 "A join with the microphone off must try to send audio as muted.");
             AssertMutedSentAfter(0, SfuTrackType.Video,
                 "A failed audio mute state request must not skip the video one.");
+        }
+
+        private async Task When_mutes_are_rejected_permanently_expect_no_retry_until_reconnect_Async()
+        {
+            _harness.Sfu.MuteStateErrors.Enqueue(new Error { Code = ErrorCode.InternalServerError, ShouldRetry = false });
+            _harness.Sfu.MuteStateErrors.Enqueue(new Error { Code = ErrorCode.ParticipantNotFound, ShouldRetry = true });
+
+            await _harness.ConnectAndJoinAsync();
+            await _harness.AdvanceSecondsAsync(3);
+
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
+                "Permanent mute rejections must not fail the join.");
+            Assert.That(_harness.Sfu.UpdateMuteStatesRequests.Count, Is.EqualTo(2),
+                "Neither an explicit rejection nor a missing participant should trigger another send.");
+
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+            AssertMutedSentAfter(2, SfuTrackType.Audio, "Reconnect must still resend audio.");
+            AssertMutedSentAfter(2, SfuTrackType.Video, "Reconnect must still resend video.");
+        }
+
+        private async Task When_mute_retry_is_rejected_permanently_expect_retry_loop_stops_Async()
+        {
+            for (var i = 0; i < RtcSession.SfuRpcMaxAttempts; i++)
+            {
+                _harness.Sfu.MuteStateErrors.Enqueue(new Error { Code = ErrorCode.InternalServerError, ShouldRetry = true });
+            }
+            _harness.Sfu.MuteStateErrors.Enqueue(null); // Video succeeds before the delayed audio retry.
+            _harness.Sfu.MuteStateErrors.Enqueue(new Error { Code = ErrorCode.CallNotFound, ShouldRetry = true });
+
+            await _harness.ConnectAndJoinAsync();
+            await _harness.AdvanceSecondsAsync(3);
+
+            var audioRequests = _harness.Sfu.UpdateMuteStatesRequests.Count(request =>
+                request.MuteStates.Any(state => state.TrackType == SfuTrackType.Audio));
+            Assert.That(audioRequests, Is.EqualTo(RtcSession.SfuRpcMaxAttempts + 1),
+                "Retry after transient errors exhaust the RPC budget, then stop when the call is gone.");
+        }
+
+        private async Task When_audio_is_forbidden_and_video_unavailable_expect_only_video_retried_Async()
+        {
+            _harness.Sfu.FailNextUpdateMuteStates(1, HttpStatusCode.Forbidden, "permission_denied");
+            _harness.Sfu.FailNextUpdateMuteStates(1);
+
+            await _harness.ConnectAndJoinAsync();
+            await _harness.AdvanceSecondsAsync(3);
+
+            Assert.That(_harness.Sfu.UpdateMuteStatesRequests.Count, Is.EqualTo(3),
+                "The two join requests should be followed by just one transient retry.");
+            AssertMutedSentAfter(2, SfuTrackType.Video, "Only the unavailable video request should retry.");
+        }
+
+        private async Task When_mute_fails_with_unrecognized_twirp_code_expect_retried_Async()
+        {
+            _harness.Sfu.FailNextUpdateMuteStates(1, HttpStatusCode.BadGateway, "gateway_timeout");
+
+            await _harness.ConnectAndJoinAsync();
+            await _harness.AdvanceSecondsAsync(2);
+
+            Assert.That(_harness.Sfu.UpdateMuteStatesRequests.Count, Is.EqualTo(3),
+                "An unrecognized Twirp error code must be treated as retryable, not permanent.");
+            AssertMutedSentAfter(2, SfuTrackType.Audio, "The failed audio mute must be retried.");
+        }
+
+        private async Task When_fast_reuses_healthy_socket_expect_pending_mute_retry_preserved_Async()
+        {
+            _harness.Clock.AutoAdvanceShortDelays = false;
+            _harness.Sfu.FailNextUpdateMuteStates(1);
+            await _harness.ConnectAndJoinAsync();
+            Assert.That(_harness.Sfu.UpdateMuteStatesRequests.Count, Is.EqualTo(2),
+                "The initial audio retry must still be waiting.");
+
+            _harness.Session.QueuePendingReconnectRequest(WebsocketReconnectStrategy.Fast, "Reuse healthy signaling");
+            await _harness.SettleAsync();
+            await _harness.AdvanceSecondsAsync(2);
+
+            Assert.That(_harness.PeerConnections.CurrentPublisher.RestartIceCount, Is.EqualTo(1),
+                "FAST must restart ICE.");
+            Assert.That(_harness.Sfu.JoinRequests.Count, Is.EqualTo(1),
+                "FAST must reuse the existing signaling socket.");
+            Assert.That(_harness.Sfu.UpdateMuteStatesRequests.Count, Is.EqualTo(3),
+                "Only the pending audio mute should be retried.");
+            AssertMutedSentAfter(2, SfuTrackType.Audio, "Reusing signaling must not lose the pending mute.");
+        }
+
+        private async Task When_pending_mute_retry_wakes_during_reconnecting_before_fast_reuse_expect_retried_after_joined_Async()
+        {
+            _harness.Clock.AutoAdvanceShortDelays = false;
+            _harness.Sfu.FailNextUpdateMuteStates(1);
+            await _harness.ConnectAndJoinAsync();
+            Assert.That(_harness.Sfu.UpdateMuteStatesRequests.Count, Is.EqualTo(2),
+                "The initial audio retry must still be waiting.");
+
+            _harness.Coordinator.FailNextGetCallRequests(3);
+            _harness.Session.QueuePendingReconnectRequest(WebsocketReconnectStrategy.Fast, "Reuse healthy signaling");
+            await _harness.SettleAsync();
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Reconnecting),
+                "Precondition: failed FAST GetCall must put the session in Reconnecting.");
+
+            // Let the 500ms mute retry timer fire while the session is Reconnecting.
+            await _harness.AdvanceSecondsAsync(1.0);
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Reconnecting),
+                "Precondition: session must still be Reconnecting after the mute timer wakes.");
+            Assert.That(_harness.Sfu.UpdateMuteStatesRequests.Count, Is.EqualTo(2),
+                "Mute retry must not send while Reconnecting.");
+
+            // Complete FAST reconnect reusing the healthy socket, then let the resumed retry run.
+            await _harness.AdvanceSecondsAsync(10.0);
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
+                "FAST reconnect must return to Joined.");
+            Assert.That(_harness.Sfu.JoinRequests.Count, Is.EqualTo(1),
+                "FAST must reuse the existing signaling socket.");
+            Assert.That(_harness.Sfu.UpdateMuteStatesRequests.Count, Is.EqualTo(3),
+                "The pending audio mute retry must resume after returning to Joined.");
+            AssertMutedSentAfter(2, SfuTrackType.Audio,
+                "A pending mute retry woken during Reconnecting must still be sent after FAST socket reuse.");
+        }
+
+        private async Task When_pending_mute_retry_wakes_during_migrating_expect_retried_after_migration_completes_Async()
+        {
+            _harness.Clock.AutoAdvanceShortDelays = false;
+            await _harness.ConnectAndJoinAsync();
+
+            var muteCountBeforeMigration = _harness.Sfu.UpdateMuteStatesRequests.Count;
+            _harness.Sfu.FailNextUpdateMuteStates(1);
+            _harness.Sfu.SendGoAway();
+            await _harness.SettleAsync();
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Migrating),
+                "Precondition: session must be Migrating while waiting for ParticipantMigrationComplete.");
+
+            // Let the 500ms mute retry timer wake during Migrating.
+            await _harness.AdvanceSecondsAsync(1.0);
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Migrating),
+                "Precondition: session must still be Migrating.");
+            Assert.That(_harness.Sfu.UpdateMuteStatesRequests.Count, Is.EqualTo(muteCountBeforeMigration + 2),
+                "Mute retry must not send while Migrating.");
+
+            _harness.Sfu.SendParticipantMigrationComplete();
+            await _harness.SettleAsync();
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
+                "Migration completion must return to Joined.");
+
+            await _harness.AdvanceSecondsAsync(1.0);
+            Assert.That(_harness.Sfu.UpdateMuteStatesRequests.Count, Is.EqualTo(muteCountBeforeMigration + 3),
+                "The pending audio mute retry must resume once migration completes.");
+            AssertMutedSentAfter(muteCountBeforeMigration + 2, SfuTrackType.Audio,
+                "A pending mute retry woken during Migrating must be sent after Joined.");
+        }
+
+        private async Task When_video_unmute_resend_fails_during_fast_reconnect_expect_unmute_retried_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            await EnableAudioAndVideoAsync();
+
+            var muteCountBeforeDisconnect = _harness.Sfu.UpdateMuteStatesRequests.Count;
+            // FAST resends audio first, then video. Fail both so the video unmute is the one left unsynced.
+            _harness.Sfu.FailNextUpdateMuteStates(2);
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
+                "A failed mute resend must not fail FAST reconnect.");
+            Assert.That(CountUnmutedAfter(muteCountBeforeDisconnect, SfuTrackType.Video), Is.GreaterThanOrEqualTo(2),
+                "A failed video unmute resend must be retried after FAST reconnect.");
+        }
+
+        private async Task When_video_unmute_resend_times_out_during_rejoin_expect_unmute_retried_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            await EnableAudioAndVideoAsync();
+
+            var muteCountBeforeDisconnect = _harness.Sfu.UpdateMuteStatesRequests.Count;
+
+            _harness.Network.SetOnline(false);
+            _harness.Sfu.FailNextSocketConnects(1);
+            await _harness.AdvanceSecondsAsync(20);
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+
+            await _harness.AdvanceSecondsAsync(40);
+            // Rejoin resends audio first, then video. Stall both so video hits SfuRpcTimeoutSeconds.
+            _harness.Sfu.StallNextUpdateMuteStates(2);
+            _harness.Network.SetOnline(true);
+            await _harness.SettleAsync(4);
+
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joining),
+                "Precondition: rejoin must be awaiting the stalled mute resend.");
+
+            await _harness.AdvanceSecondsAsync(_harness.Session.SfuRpcTimeoutSeconds + 1);
+            await _harness.AdvanceSecondsAsync(_harness.Session.SfuRpcTimeoutSeconds + 1);
+            await _harness.SettleAsync();
+
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
+                "A timed-out video unmute resend must not fail the rejoin.");
+            Assert.That(CountUnmutedAfter(muteCountBeforeDisconnect, SfuTrackType.Video), Is.GreaterThanOrEqualTo(2),
+                "A timed-out video unmute resend must be retried after the rejoin.");
         }
 
         private async Task When_fast_reconnect_with_audio_and_video_disabled_expect_muted_states_resent_Async()
@@ -206,11 +448,16 @@ namespace StreamVideo.Tests.Editor
                 "The microphone must stay off after an online mute.");
         }
 
-        private async Task EnableThenDisableAudioAndVideoAsync()
+        private async Task EnableAudioAndVideoAsync()
         {
             _harness.Session.TrySetPublisherAudioTrackEnabled(true);
             _harness.Session.TrySetPublisherVideoTrackEnabled(true);
             await _harness.SettleAsync();
+        }
+
+        private async Task EnableThenDisableAudioAndVideoAsync()
+        {
+            await EnableAudioAndVideoAsync();
 
             _harness.Session.TrySetPublisherAudioTrackEnabled(false);
             _harness.Session.TrySetPublisherVideoTrackEnabled(false);
@@ -224,6 +471,14 @@ namespace StreamVideo.Tests.Editor
                 request.SessionId == sessionId &&
                 request.MuteStates.Any(state => state.TrackType == trackType && state.Muted));
             Assert.That(muted, Is.True, message + " The request must carry the current session id.");
+        }
+
+        private int CountUnmutedAfter(int requestIndex, SfuTrackType trackType)
+        {
+            var sessionId = _harness.Session.SessionId.ToString();
+            return _harness.Sfu.UpdateMuteStatesRequests.Skip(requestIndex).Count(request =>
+                request.SessionId == sessionId &&
+                request.MuteStates.Any(state => state.TrackType == trackType && !state.Muted));
         }
 
         private void AssertCaptureStaysOff()

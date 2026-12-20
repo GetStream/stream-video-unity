@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 
 namespace Unity.WebRTC
 {
@@ -1180,7 +1181,7 @@ namespace Unity.WebRTC
             get
             {
                 // M116 reports uint64. M145 reports uint32. The native getter aborts on a type mismatch
-                // in binaries built before that check was removed.
+                // in binaries built before the non-aborting type guard was added.
                 RTCStatsMember member = m_members["interruptionCount"];
                 if (!NativeMethods.StatsMemberIsDefined(member.self))
                     return default;
@@ -1716,7 +1717,7 @@ namespace Unity.WebRTC
     {
         private readonly SharedStatsReport m_shared;
 
-        private bool disposed;
+        private int m_disposed;
 
         internal RTCStatsReport(SharedStatsReport shared)
         {
@@ -1736,14 +1737,12 @@ namespace Unity.WebRTC
         /// </summary>
         public void Dispose()
         {
-            if (this.disposed)
+            if (Interlocked.Exchange(ref m_disposed, 1) != 0)
             {
                 return;
             }
 
             m_shared.Release();
-
-            this.disposed = true;
             GC.SuppressFinalize(this);
         }
 
@@ -1812,6 +1811,31 @@ namespace Unity.WebRTC
                 shared.m_nativeEntries++;
                 shared.m_readers++;
                 return new RTCStatsReport(shared);
+            }
+        }
+
+        internal static void Discard(IntPtr ptr)
+        {
+            if (ptr == IntPtr.Zero)
+            {
+                return;
+            }
+
+            lock (s_live)
+            {
+                if (s_live.TryGetValue(ptr, out var shared))
+                {
+                    // Another RTCStatsReport is still reading this report. Deleting a native entry now would clear
+                    // the cached stats attributes for that reader, so release this entry with the last reader.
+                    shared.m_nativeEntries++;
+                    return;
+                }
+
+                var context = WebRTC.Context;
+                if (context != null && !context.IsNull)
+                {
+                    context.DeleteStatsReport(ptr);
+                }
             }
         }
 

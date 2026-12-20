@@ -1212,11 +1212,13 @@ namespace Unity.WebRTC
         {
             public readonly IntPtr ptr;
             public readonly Action callback;
+            public readonly Action onDropped;
 
-            public CallbackObject(IntPtr ptr, Action callback)
+            public CallbackObject(IntPtr ptr, Action callback, Action onDropped = null)
             {
                 this.ptr = ptr;
                 this.callback = callback;
+                this.onDropped = onDropped;
             }
         }
 
@@ -1247,9 +1249,9 @@ namespace Unity.WebRTC
             s_syncContext.Post(DelayAction, Tuple.Create(callback, delay));
         }
 
-        internal static void Sync(IntPtr ptr, Action callback)
+        internal static void Sync(IntPtr ptr, Action callback, Action onDropped = null)
         {
-            s_syncContext.Post(SendOrPostCallback, new CallbackObject(ptr, callback));
+            s_syncContext.Post(SendOrPostCallback, new CallbackObject(ptr, callback, onDropped));
         }
         internal static string GetModuleName()
         {
@@ -1261,6 +1263,10 @@ namespace Unity.WebRTC
             var obj = state as CallbackObject;
             if (s_context == null || !Table.ContainsKey(obj.ptr))
             {
+                if (s_context != null)
+                {
+                    obj.onDropped?.Invoke();
+                }
                 return;
             }
             obj.callback();
@@ -1411,24 +1417,36 @@ namespace Unity.WebRTC
         [AOT.MonoPInvokeCallback(typeof(DelegateCollectStats))]
         static void OnCollectStatsCallback(IntPtr ptr, IntPtr ptrCallback, IntPtr ptrReport)
         {
+            Context context = s_context;
             Sync(ptr, () =>
             {
-                RTCStatsReport report = SharedStatsReport.Acquire(ptrReport);
+                if (s_context != context)
+                {
+                    return;
+                }
+
                 if (Table[ptr] is RTCPeerConnection connection)
                 {
                     RTCStatsCollectorCallback callback = connection.FindCollectStatsCallback(ptrCallback);
                     if (callback == null)
                     {
-                        report.Dispose();
+                        SharedStatsReport.Discard(ptrReport);
                         return;
                     }
+                    RTCStatsReport report = SharedStatsReport.Acquire(ptrReport);
                     connection.RemoveCollectStatsCallback(callback);
                     callback.Invoke(report);
                     callback.Dispose();
                 }
                 else
                 {
-                    report.Dispose();
+                    SharedStatsReport.Discard(ptrReport);
+                }
+            }, () =>
+            {
+                if (s_context == context)
+                {
+                    SharedStatsReport.Discard(ptrReport);
                 }
             });
         }

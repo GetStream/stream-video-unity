@@ -22,7 +22,7 @@ With background audio enabled, iOS keeps a running audio device open on unlock. 
 
 Fixed Android microphone service startup failing with `NoSuchMethodError` and moved the service declaration into the library manifest Gradle merges.
 
-A failed mute or unmute is retried until the SFU applies the latest local state while the call is joining or joined. Previously a resume unmute could fail after a pause mute had already reached the SFU, and `SetPublisher` did not clear that mute.
+While joining or in a call, the SDK retries the latest mute or unmute after a timeout or transient failure. A permanent SFU rejection stops retries for that update. Previously a resume unmute could fail after a pause mute had already reached the SFU, and `SetPublisher` did not clear that mute.
 
 If the first subscriber negotiation fails, the SDK now rejoins the call to restore remote audio and video without waiting for the peer connection to fail.
 

@@ -257,7 +257,9 @@ namespace StreamVideo.Tests.Editor
         public int FastReconnectDeadlineSeconds { get; set; } = 30;
         public ErrorCode? NextIceRestartErrorCode { get; set; }
         public int RetryableAnswerErrorsLeft { get; set; }
+        public Queue<SfuError> MuteStateErrors { get; } = new Queue<SfuError>();
         public List<SfuParticipant> InitialParticipants { get; } = new List<SfuParticipant>();
+        public int LocalParticipantIndex { get; set; }
         public HashSet<string> BrokenEdges { get; } = new HashSet<string>(StringComparer.Ordinal);
 
         public FakeSfu(Action schedulePump)
@@ -316,11 +318,18 @@ namespace StreamVideo.Tests.Editor
         public void RespondNextJoinWithReconnectedFalse() => _respondNextWithReconnectedFalse = true;
 
         /// <summary>
-        /// The next <paramref name="count"/> UpdateMuteStates calls are recorded and answered with HTTP 503.
+        /// The next <paramref name="count"/> UpdateMuteStates calls return a Twirp error.
         /// </summary>
-        public void FailNextUpdateMuteStates(int count) => _updateMuteStatesFailuresLeft += count;
+        public void FailNextUpdateMuteStates(int count, HttpStatusCode status = HttpStatusCode.ServiceUnavailable,
+            string code = "unavailable")
+        {
+            for (var i = 0; i < count; i++)
+            {
+                _muteHttpFailures.Enqueue((status, code));
+            }
+        }
 
-        public int UpdateMuteStatesFailuresLeft => _updateMuteStatesFailuresLeft;
+        public int UpdateMuteStatesFailuresLeft => _muteHttpFailures.Count;
 
         /// <summary>
         /// The next <paramref name="count"/> UpdateMuteStates calls hang until cancelled.
@@ -447,16 +456,16 @@ namespace StreamVideo.Tests.Editor
                             Total = (uint)(1 + InitialParticipants.Count)
                         }
                     };
-                    callState.Participants.Add(new SfuParticipant
+                    foreach (var remote in InitialParticipants)
+                    {
+                        callState.Participants.Add(remote.Clone());
+                    }
+                    callState.Participants.Insert(LocalParticipantIndex, new SfuParticipant
                     {
                         UserId = "user-1",
                         SessionId = request.JoinRequest.SessionId,
                         TrackLookupPrefix = "local-prefix"
                     });
-                    foreach (var remote in InitialParticipants)
-                    {
-                        callState.Participants.Add(remote.Clone());
-                    }
 
                     var response = new SfuEvent
                     {
@@ -502,7 +511,8 @@ namespace StreamVideo.Tests.Editor
         private int _stalledJoinCount;
         private TaskCompletionSource<bool> _sendAnswerGate;
         private Action _sendStalledResponse;
-        private int _updateMuteStatesFailuresLeft;
+        private readonly Queue<(HttpStatusCode status, string code)> _muteHttpFailures
+            = new Queue<(HttpStatusCode, string)>();
         private int _stalledUpdateMuteStatesLeft;
         private int _stalledSetPublisherLeft;
         private bool _respondNextWithReconnectedFalse;
@@ -732,16 +742,19 @@ namespace StreamVideo.Tests.Editor
                         await WaitUntilCancelledAsync(cancellationToken);
                     }
 
-                    if (_owner._updateMuteStatesFailuresLeft > 0)
+                    if (_owner._muteHttpFailures.Count > 0)
                     {
-                        _owner._updateMuteStatesFailuresLeft--;
-                        return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                        var (status, code) = _owner._muteHttpFailures.Dequeue();
+                        return new HttpResponseMessage(status)
                         {
-                            Content = new StringContent("{\"code\":\"unavailable\",\"msg\":\"Simulated failure\"}")
+                            Content = new StringContent($"{{\"code\":\"{code}\",\"msg\":\"Simulated rejection\"}}")
                         };
                     }
 
-                    responseMessage = new UpdateMuteStatesResponse();
+                    responseMessage = new UpdateMuteStatesResponse
+                    {
+                        Error = _owner.MuteStateErrors.Count > 0 ? _owner.MuteStateErrors.Dequeue() : null
+                    };
                 }
                 else if (path.EndsWith("/IceTrickle", StringComparison.Ordinal))
                 {

@@ -54,6 +54,11 @@ namespace StreamVideo.Tests.Editor
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
+        public IEnumerator When_local_video_publish_echo_arrives_expect_participants_resorted()
+            => When_local_video_publish_echo_arrives_expect_participants_resorted_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
         public IEnumerator When_local_track_unpublished_by_moderation_or_revoked_permission_expect_local_tracks_disabled()
             => When_local_track_unpublished_by_moderation_or_revoked_permission_expect_local_tracks_disabled_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
@@ -153,6 +158,28 @@ namespace StreamVideo.Tests.Editor
                 "Wanted-on resume must restore IsPublisherVideoPublished to true.");
             Assert.That(_harness.Client.VideoDeviceManager.IsEnabled, Is.True,
                 "Wanted-on resume must keep VideoDeviceManager.IsEnabled true.");
+        }
+
+        private async Task When_local_video_publish_echo_arrives_expect_participants_resorted_Async()
+        {
+            _harness.Sfu.InitialParticipants.Add(new SfuParticipant
+            {
+                UserId = "remote-user",
+                SessionId = "remote-session",
+                TrackLookupPrefix = "remote-prefix"
+            });
+            _harness.Sfu.LocalParticipantIndex = 1;
+            var call = await _harness.ConnectAndJoinAsync();
+            _harness.Client.VideoDeviceManager.SetEnabled(true);
+            await _harness.SettleAsync();
+            Assert.That(call.SortedParticipants.First().SessionId, Is.EqualTo("remote-session"),
+                "Before the echo the cached order should still reflect the original muted roster.");
+
+            EnqueueLocalTrackPublished(SfuTrackType.Video);
+            await _harness.SettleAsync();
+
+            Assert.That(call.SortedParticipants.First(), Is.SameAs(GetLocalParticipant()),
+                "The publish echo must refresh sorting so the participant with video comes first.");
         }
 
         private async Task When_local_track_unpublished_by_moderation_or_revoked_permission_expect_local_tracks_disabled_Async()

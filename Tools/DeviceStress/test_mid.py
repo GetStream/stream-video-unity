@@ -146,13 +146,17 @@ class MidRunTests(unittest.TestCase):
         hung = HungProc()
         dest = directory.name + "/ios-poll.txt"
         with patch("run.subprocess.Popen", return_value=hung) as popen, \
-                patch("run.os.killpg") as killpg:
+                patch("run.os.killpg") as killpg, \
+                patch("run.time.sleep"):
             with self.assertRaises(TimeoutExpired):
                 runner.copy_session_log(dest)
-        self.assertEqual(hung.timeout, 20)
+        self.assertEqual(hung.timeout, 32)
         self.assertTrue(popen.call_args.kwargs.get("start_new_session"))
         self.assertIn("Documents/adbtest-events", popen.call_args.args[0])
-        killpg.assert_called_once_with(4242, signal.SIGKILL)
+        self.assertIn("--timeout", popen.call_args.args[0])
+        self.assertEqual(popen.call_count, 3)
+        self.assertEqual(killpg.call_count, 3)
+        killpg.assert_called_with(4242, signal.SIGKILL)
 
     def test_missing_events_file_falls_back_to_the_session_log(self):
         clock = Clock()
@@ -183,7 +187,6 @@ class MidRunTests(unittest.TestCase):
         self.assertEqual(
             calls,
             [
-                "Documents/adbtest-events",
                 "Documents/adbtest-events",
                 "Documents/unity_session_logs_43534.txt",
                 "Documents/unity_session_logs_43534.txt",
@@ -251,7 +254,7 @@ class MidRunTests(unittest.TestCase):
         with patch("run.copy_ios_container", side_effect=fake_copy):
             with self.assertRaises(CalledProcessError):
                 runner.copy_session_log(dest)
-        self.assertEqual(calls, ["Documents/adbtest-events", "Documents/adbtest-events"])
+        self.assertEqual(calls, ["Documents/adbtest-events"])
         self.assertEqual(runner.ios_log_name, "adbtest-events")
         self.assertEqual(runner.ios_seen, 12)
 

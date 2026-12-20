@@ -514,14 +514,9 @@ class ShortRun:
 
     def copy_ios_file(self, name, dest):
         from run import copy_ios_container
-        try:
-            return copy_ios_container(
-                self.args.ios, self.args.bundle, "Documents/" + name, dest, timeout=20,
-            )
-        except subprocess.CalledProcessError:
-            return copy_ios_container(
-                self.args.ios, self.args.bundle, "Documents/" + name, dest, timeout=20,
-            )
+        return copy_ios_container(
+            self.args.ios, self.args.bundle, "Documents/" + name, dest,
+        )
 
     def copy_session_log(self, dest):
         if self.copy_ios_fn:

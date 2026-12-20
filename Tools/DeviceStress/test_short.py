@@ -625,16 +625,29 @@ class RuleTests(unittest.TestCase):
         self.assertTrue(runner.logs.offline_since(t0))
         self.assertEqual(runner.logs.local()["fields"].get("state"), "Offline")
 
-    def test_short_ios_poll_skips_a_copy_under_five_seconds(self):
+    def test_short_ios_poll_skips_under_half_second_and_polls_under_five(self):
         _, _, runner = self.make_runner()
+        copied = []
 
         def copy_ios(dest):
-            del dest
-            raise AssertionError("iOS copy started with less than 5 seconds")
+            copied.append(dest)
+            dest.write_text("", encoding="utf-8")
+            return CompletedProcess(["copy"], 0, "", "")
 
         runner.copy_ios_fn = copy_ios
-        self.assertTrue(runner.poll_ios(force=True, budget=1))
+        self.assertTrue(runner.poll_ios(force=True, budget=0.4))
+        self.assertEqual(copied, [])
+        self.assertTrue(runner.poll_ios(force=True, budget=4))
+        self.assertEqual(len(copied), 1)
         self.assertEqual(runner.copy_failures, 0)
+
+    def test_finish_gate_polls_android_events(self):
+        _, _, runner = self.make_runner()
+        calls = []
+        runner.poll_android = lambda: calls.append("android") or True
+        runner.poll_ios = lambda force=False, budget=None: calls.append(("ios", force)) or True
+        runner.finish_gate("P6", "s1", 0, 1, 1)
+        self.assertEqual(calls, ["android", ("ios", True)])
 
     def test_missing_android_hook_force_stops_then_fails(self):
         clock = Clock()

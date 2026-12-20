@@ -36,6 +36,9 @@ IOS_COPY_TIMEOUT = 30
 IOS_COPY_ATTEMPTS = 3
 IOS_COPY_BUDGET = IOS_COPY_TIMEOUT + 2
 DEVICECTL_TIMEOUT_MIN = 5
+IOS_COPY_MIN_REMAINING = 0.5
+IOS_COREDEVICE_FALLBACK_TIMEOUT = 10
+IOS_AFC_RESERVE = 4.0
 IOS_UDID = re.compile(r"^(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16})$")
 IOS_COREDEVICE_ID = re.compile(
     r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
@@ -83,6 +86,13 @@ def configure_ios_copy(device=None, udid=None):
     return _ios_copy_udid
 
 
+def ensure_ios_copy_configured(device=None, udid=None):
+    """Configure AFC fallback if it has not been initialized yet."""
+    if _ios_copy_udid is None and (device or udid):
+        configure_ios_copy(device, udid)
+    return _ios_copy_udid
+
+
 def _resolve_ios_udid(device, given=None):
     if given and IOS_UDID.fullmatch(str(given)):
         return str(given)
@@ -91,9 +101,9 @@ def _resolve_ios_udid(device, given=None):
     if device and IOS_COREDEVICE_ID.fullmatch(str(device)):
         try:
             proc = subprocess.run(
-                ["xcrun", "devicectl", "--timeout", "10", "device", "info", "details",
+                ["xcrun", "devicectl", "--timeout", "5", "device", "info", "details",
                  "--device", str(device)],
-                capture_output=True, text=True, timeout=12,
+                capture_output=True, text=True, timeout=7,
             )
             match = re.search(r"\budid:\s*([0-9A-Fa-f-]+)", proc.stdout or "", re.I)
             if match and IOS_UDID.fullmatch(match.group(1)):
@@ -124,16 +134,19 @@ def copy_ios_container(device, bundle, source, dest, write=False, timeout=IOS_CO
     deadline = None if budget is None else time.monotonic() + max(0.0, float(budget))
     for attempt in range(1, max(1, attempts) + 1):
         attempt_timeout = timeout
+        remaining = None
         if deadline is not None:
             remaining = deadline - time.monotonic()
-            min_remaining = 0.1 if (_ios_copy_prefer_afc and _afc_ready()) else DEVICECTL_TIMEOUT_MIN
+            min_remaining = 0.1 if (_ios_copy_prefer_afc and _afc_ready()) else IOS_COPY_MIN_REMAINING
             if remaining < min_remaining:
                 if last is not None:
                     raise last
                 raise subprocess.TimeoutExpired(["devicectl"], timeout)
             attempt_timeout = min(timeout, remaining)
+        afc_tried = False
         try:
             if _ios_copy_prefer_afc and _afc_ready():
+                afc_tried = True
                 try:
                     return _copy_ios_container_afc(
                         bundle, source, dest, write, attempt_timeout, deadline=deadline,
@@ -142,12 +155,25 @@ def copy_ios_container(device, bundle, source, dest, write=False, timeout=IOS_CO
                     last = afc_exc
                 except OSError as afc_exc:
                     last = subprocess.CalledProcessError(1, ["afcclient"], "", str(afc_exc))
+            core_timeout = attempt_timeout
+            core_deadline = deadline
+            if _afc_ready() and not afc_tried:
+                # Cap CoreDevice when AFC fallback is available so a hung CoreDevice
+                # copy still leaves budget for AFC to run and take over.
+                core_timeout = min(attempt_timeout, IOS_COREDEVICE_FALLBACK_TIMEOUT)
+                if deadline is not None and remaining is not None:
+                    if remaining > IOS_AFC_RESERVE + IOS_COPY_MIN_REMAINING:
+                        core_budget = min(core_timeout, remaining - IOS_AFC_RESERVE)
+                        core_deadline = min(deadline, time.monotonic() + core_budget)
+                    elif remaining > 2.5:
+                        core_budget = max(IOS_COPY_MIN_REMAINING, remaining - 2.0)
+                        core_deadline = min(deadline, time.monotonic() + core_budget)
             return _copy_ios_container_once(
-                device, bundle, source, dest, write, attempt_timeout, deadline=deadline,
+                device, bundle, source, dest, write, core_timeout, deadline=core_deadline,
             )
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
             last = exc
-            if _afc_ready():
+            if _afc_ready() and not afc_tried:
                 try:
                     result = _copy_ios_container_afc(
                         bundle, source, dest, write, attempt_timeout, deadline=deadline,
@@ -177,7 +203,7 @@ def _copy_ios_container_once(device, bundle, source, dest, write, timeout, deadl
     wait_timeout = 3
     if deadline is not None:
         remaining = deadline - time.monotonic()
-        if remaining < DEVICECTL_TIMEOUT_MIN:
+        if remaining < IOS_COPY_MIN_REMAINING:
             raise subprocess.TimeoutExpired(["devicectl"], timeout)
         ctl_timeout = max(DEVICECTL_TIMEOUT_MIN, min(ctl_timeout, int(remaining)))
         comm_timeout = min(comm_timeout, remaining)
@@ -279,11 +305,25 @@ class Device:
     def read(self, budget=None):
         if budget is None:
             budget = IOS_COPY_BUDGET
-        try:
-            return json.loads(self.copy("adbtest-media", budget=budget).read_text(encoding="utf-8-sig"))
-        except (ValueError, subprocess.SubprocessError, OSError):
-            # A snapshot can be mid-write. Never reuse a previous file on a failed copy.
-            return None
+        deadline = time.monotonic() + max(0.0, float(budget))
+        for attempt in range(2):
+            remaining = deadline - time.monotonic()
+            if attempt > 0 and remaining < IOS_COPY_MIN_REMAINING:
+                return None
+            try:
+                return json.loads(
+                    self.copy("adbtest-media", budget=remaining).read_text(encoding="utf-8-sig")
+                )
+            except ValueError:
+                # A snapshot can be mid-write. Retry once briefly before dropping the sample.
+                if attempt == 0 and deadline - time.monotonic() > 0.1:
+                    time.sleep(0.05)
+                    continue
+                return None
+            except (subprocess.SubprocessError, OSError):
+                # Never reuse a previous file on a failed copy.
+                return None
+        return None
 
     def wait(self, predicate, seconds, reason):
         end = time.monotonic() + seconds
@@ -419,14 +459,19 @@ class Stress:
         sound = None
         baseline = None
         try:
-            while time.monotonic() < end:
+            while True:
+                remaining = end - time.monotonic()
+                if remaining < IOS_COPY_MIN_REMAINING:
+                    break
                 if self.args.stimulus and (sound is None or sound.poll() is not None):
                     if sound and sound.returncode:
                         raise Stop("stimulus playback failed")
                     sound = subprocess.Popen(["afplay", "-v", "0.3", self.args.stimulus],
                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                started = time.monotonic()
                 pair = [device.read(budget=end - time.monotonic()) for device in self.devices]
-                if all(pair) and time.monotonic() <= end:
+                now = time.monotonic()
+                if all(pair) and now <= end:
                     # Either file may predate the action. Require both to refresh before sampling.
                     if baseline is None:
                         baseline = [s["sequence"] for s in pair]
@@ -434,9 +479,14 @@ class Stress:
                         self.pair = pair
                         print(f"pass {step}: {window.reason}", flush=True)
                         return
+                elif now >= end and baseline is not None:
+                    # Deadline elapsed during the final read; keep the real Window verdict/reason.
+                    break
                 else:
                     window.reset("device snapshot unavailable")
-                time.sleep(0.5)
+                pause = min(0.5, max(0.0, 0.5 - (now - started)))
+                if pause > 0:
+                    time.sleep(pause)
             raise Stop(window.reason, window.verdict)
         finally:
             if sound and sound.poll() is None:
@@ -577,6 +627,7 @@ def main():
     if args.observer_android and args.ios_network:
         parser.error("--ios-network needs an iOS observer")
     if args.mode == "short":
+        sys.modules.setdefault("run", sys.modules[__name__])
         from short_mode import execute
         try:
             return execute(args)
@@ -584,6 +635,7 @@ def main():
             print("inconclusive: device transport, stimulus or sample format error", file=sys.stderr)
             return 2
     if args.mode in ("mid", "full", "long"):
+        sys.modules.setdefault("run", sys.modules[__name__])
         from short_mode import execute_spec
         try:
             return execute_spec(args)
@@ -612,4 +664,6 @@ def main():
 
 
 if __name__ == "__main__":
+    # Register this script as `run` so `short_mode` imports share iOS copy state and lock.
+    sys.modules.setdefault("run", sys.modules[__name__])
     sys.exit(main())

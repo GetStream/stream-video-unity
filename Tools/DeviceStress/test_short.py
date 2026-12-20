@@ -67,6 +67,7 @@ class Phone:
             "paused": False, "offline": False, "session": "sessA", "join_at": None,
         }
         self.last_pause_emit = None
+        self.fail_commands = set()
         self.base = datetime.datetime(2026, 12, 18, 16, 0, 0)
 
     def stamp(self, when=None):
@@ -175,6 +176,13 @@ class Phone:
                 if parts[0] in ("audio", "video"):
                     self.state[parts[0]] = parts[1]
                     self.state[parts[0] + "_wanted"] = parts[1]
+                if parts[0] in self.fail_commands:
+                    self.run.logs.add(
+                        "android",
+                        "ADBTEST event name=command-failed cmd=%s error=not-joined" % parts[0],
+                        self.clock.now(),
+                    )
+                    return CompletedProcess(args, 0, "", "")
                 if parts[0] == "leave":
                     self.add_ios("%s ADBTEST event name=participant-left user=android-user session=%s"
                                  % (self.stamp(), self.state["session"]))

@@ -360,6 +360,7 @@ class ShortRun:
         self.copy_failures = 0
         self.ios_log_name = getattr(args, "ios_log", None) or "adbtest-events"
         self.ios_log_fallback_done = self.ios_log_name != "adbtest-events"
+        self.ios_events_copied = False
         self.copy_lock = threading.Lock()
         self.syslog_lock = threading.Lock()
         self.reader_threads = []
@@ -485,10 +486,10 @@ class ShortRun:
                 self.log("ios-read-failed")
                 return False
             self.copy_failures = 0
-            head = data[:80]
-            rewritten = bool(self.file_head) and head != self.file_head
+            same_prefix = (not self.file_head) or data.startswith(self.file_head)
+            rewritten = bool(self.file_head) and not same_prefix
             if rewritten or len(data) < self.ios_seen:
-                if not rewritten and head == self.file_head:
+                if not rewritten and same_prefix:
                     return True
                 self.log("ios events file truncated; reading from the start")
                 self.ios_seen = 0
@@ -527,11 +528,16 @@ class ShortRun:
             return self.copy_ios_fn(dest)
         from run import IOS_SESSION_LOG
         try:
-            return self.copy_ios_file(self.ios_log_name, dest)
+            result = self.copy_ios_file(self.ios_log_name, dest)
         except subprocess.CalledProcessError:
-            # Fall back only before any events were ingested. A later copy error
-            # must not replay the Unity session log as fresh ADBTEST lines.
-            if self.ios_seen or self.ios_log_fallback_done or self.ios_log_name == IOS_SESSION_LOG:
+            # Fall back only before the events file has been copied once. An
+            # empty successful read still counts, so a later copy error must
+            # not replay the Unity session log as fresh ADBTEST lines.
+            if (
+                self.ios_events_copied
+                or self.ios_log_fallback_done
+                or self.ios_log_name == IOS_SESSION_LOG
+            ):
                 raise
             self.ios_log_fallback_done = True
             result = self.copy_ios_file(IOS_SESSION_LOG, dest)
@@ -540,6 +546,9 @@ class ShortRun:
             self.file_head = ""
             self.log("ios-log-fallback session log")
             return result
+        if self.ios_log_name != IOS_SESSION_LOG:
+            self.ios_events_copied = True
+        return result
 
     def wait_until(self, pred, timeout, poll=0.4):
         end = self.now() + timeout
@@ -577,6 +586,26 @@ class ShortRun:
         if self.copy_failures:
             self.inconclusive(step, session_before, "ios copy stayed down")
         self.fail(step, session_before, detail)
+
+    def fail_if_command_failed(self, step, session_before, t0):
+        failed = self.logs.command_failed(t0)
+        if failed:
+            self.fail(step, session_before, failed["raw"])
+        return failed
+
+    def finish_gate(self, step, session_before, rc, want_audio, want_video):
+        if rc == 0:
+            return
+        self.poll_ios(force=True)
+        if rc == 1:
+            reason = hard_fail_reason(self.logs.remote(), want_audio, want_video)
+            self.fail(step, session_before, reason or "media gate failed")
+        if self.copy_failures:
+            self.inconclusive(step, session_before, "ios copy stayed down")
+        reason = hard_fail_reason(self.logs.remote(), want_audio, want_video)
+        if reason:
+            self.fail(step, session_before, reason)
+        self.inconclusive(step, session_before, "media gate inconclusive rc=%s" % rc)
 
     def verdict_row(self, step, verdict, session_before, strategy, detail=""):
         self.counts[verdict] = self.counts.get(verdict, 0) + 1
@@ -697,11 +726,7 @@ class ShortRun:
                 else:
                     media_rc = self.gate(step, want_audio, want_video, remaining)
                     self.poll_ios(force=True)
-                if media_rc != 0:
-                    reason = hard_fail_reason(self.logs.remote(), want_audio, want_video)
-                    if media_rc == 1 or reason:
-                        self.fail(step, session_before, reason or "media gate failed")
-                    self.inconclusive(step, session_before, "media gate inconclusive rc=%s" % media_rc)
+                self.finish_gate(step, session_before, media_rc, want_audio, want_video)
                 now = self.now()
                 local = self.logs.local()
                 remote = self.logs.remote()
@@ -909,7 +934,7 @@ class ShortRun:
             self.wait_until(lambda: False, 1)
             saw = paused_sample()
         if not saw:
-            self.fail("P5", session_before, "no ios audio=1 video=0 during pause")
+            self.fail_or_copy_down("P5", session_before, "no ios audio=1 video=0 during pause")
         self.settle("P5", 1, 1, "background", t_fg, session_before, marker)
 
     def run_track_pair(self, step, which):
@@ -933,11 +958,9 @@ class ShortRun:
         t0 = self.now()
         self.adbtest("leave")
         if not self.wait_until(lambda: len(self.logs.event_since(t0, "participant-left", self.logs.user)) > 0, 30):
-            failed = self.logs.command_failed(t0)
-            self.fail_or_copy_down("P8", session_before, "no participant-left " + (failed["raw"] if failed else ""))
-        failed = self.logs.command_failed(t0)
-        if failed:
-            self.fail("P8", session_before, failed["raw"])
+            self.fail_if_command_failed("P8", session_before, t0)
+            self.fail_or_copy_down("P8", session_before, "no participant-left")
+        self.fail_if_command_failed("P8", session_before, t0)
         marker = self.mark_remote()
         t1 = self.now()
         self.adbtest("join")
@@ -966,20 +989,11 @@ class ShortRun:
 
         if not self.wait_until(accepted, 8):
             self.fail("P9", session_before, "flip command not accepted")
-        failed = self.logs.command_failed(t0)
-        if failed:
-            self.fail("P9", session_before, failed["raw"])
+        self.fail_if_command_failed("P9", session_before, t0)
         rc = self.gate("P9", 1, 1, 10)
-        if rc != 0:
-            self.poll_ios(force=True)
-            reason = hard_fail_reason(self.logs.remote(), 1, 1)
-            if rc == 1 or reason:
-                self.fail("P9", session_before, reason or "media gate failed")
-            self.inconclusive("P9", session_before, "media gate inconclusive rc=%s" % rc)
+        self.finish_gate("P9", session_before, rc, 1, 1)
         self.hold(10)
-        failed = self.logs.command_failed(t0)
-        if failed:
-            self.fail("P9", session_before, failed["raw"])
+        self.fail_if_command_failed("P9", session_before, t0)
         remote = self.wait_fresh_remote(marker)
         if not flags_ok(remote, 1, 1):
             self.fail_or_copy_down(
@@ -1071,7 +1085,9 @@ class ShortRun:
         if samples == "audio-dropped":
             self.fail("S4", session_before, "audio=0 while paused with audio wanted")
         if samples != "ok":
-            self.fail("S4", session_before, "did not get two ios audio=1 video=0 samples 2s apart during pause")
+            self.fail_or_copy_down(
+                "S4", session_before, "did not get two ios audio=1 video=0 samples 2s apart during pause"
+            )
         self.settle("S4", 1, 1, "background", t_fg, session_before, marker)
 
     def run_s5(self):
@@ -1189,11 +1205,7 @@ class ShortRun:
             self.fail(step, session_before, "not healthy Joined")
         marker = self.mark_remote()
         rc = self.gate(step, want_audio, want_video, 30)
-        if rc != 0:
-            reason = hard_fail_reason(self.logs.remote(), want_audio, want_video)
-            if rc == 1 or reason:
-                self.fail(step, session_before, reason or "media gate failed")
-            self.inconclusive(step, session_before, "media gate inconclusive rc=%s" % rc)
+        self.finish_gate(step, session_before, rc, want_audio, want_video)
         remote = self.wait_fresh_remote(marker)
         if not flags_ok(remote, want_audio, want_video):
             self.fail_or_copy_down(
@@ -1238,7 +1250,7 @@ class ShortRun:
         if expect_audio == 0 and expect_video == 0:
             remote = self.logs.remote()
             if not remote:
-                self.fail(step, session_before, "participant missing after both tracks off")
+                self.fail_or_copy_down(step, session_before, "participant missing after both tracks off")
 
     def run_m2(self):
         rows = (
@@ -1306,7 +1318,9 @@ class ShortRun:
             if samples == "audio-dropped":
                 self.fail(step, session_before, "audio=0 while paused with audio wanted")
             if samples != "ok":
-                self.fail(step, session_before, "did not get two ios audio=1 video=0 samples 2s apart during pause")
+                self.fail_or_copy_down(
+                    step, session_before, "did not get two ios audio=1 video=0 samples 2s apart during pause"
+                )
         elif remote and fresher(remote, marker) and remote["fields"].get("video") != "0":
             self.fail(step, session_before, "video not suspended during pause")
         self.settle(step, want_audio, want_video, "background", t_fg, session_before, marker)
@@ -1403,9 +1417,7 @@ class ShortRun:
 
         if not self.wait_until(accepted, 8):
             self.fail(step, session_before, "flip command not accepted")
-        failed = self.logs.command_failed(t0)
-        if failed:
-            self.fail(step, session_before, failed["raw"])
+        self.fail_if_command_failed(step, session_before, t0)
         return t0
 
     def run_m5e(self):
@@ -1421,15 +1433,8 @@ class ShortRun:
         marker = self.mark_remote()
         t_flip = self.run_flip("M5e")
         rc = self.gate("M5e", 1, 1, 10)
-        if rc != 0:
-            self.poll_ios(force=True)
-            reason = hard_fail_reason(self.logs.remote(), 1, 1)
-            if rc == 1 or reason:
-                self.fail("M5e", session_before, reason or "media gate failed")
-            self.inconclusive("M5e", session_before, "media gate inconclusive rc=%s" % rc)
-        failed = self.logs.command_failed(t_flip)
-        if failed:
-            self.fail("M5e", session_before, failed["raw"])
+        self.finish_gate("M5e", session_before, rc, 1, 1)
+        self.fail_if_command_failed("M5e", session_before, t_flip)
         remote = self.wait_fresh_remote(marker)
         if not flags_ok(remote, 1, 1):
             self.fail_or_copy_down(
@@ -1456,13 +1461,14 @@ class ShortRun:
         self.adbtest("leave")
         self.radio_set(False)
         if not self.wait_until(lambda: len(self.logs.event_since(t_leave, "participant-left", self.logs.user)) > 0, 30):
-            failed = self.logs.command_failed(t_leave)
-            self.fail_or_copy_down("M6a", session_before, "no participant-left " + (failed["raw"] if failed else ""))
+            self.fail_if_command_failed("M6a", session_before, t_leave)
+            self.fail_or_copy_down("M6a", session_before, "no participant-left")
         marker = self.mark_remote()
         t_join = self.now()
         self.adbtest("join")
         self.settle("M6a", 1, 1, "radio", t_join, session_before, marker)
         if not self.logs.event_since(t_join, "participant-joined", self.logs.user):
+            self.fail_if_command_failed("M6a", session_before, t_join)
             self.fail_or_copy_down("M6a", session_before, "no participant-joined")
 
     def run_m6b(self):
@@ -1472,8 +1478,8 @@ class ShortRun:
         t0 = self.now()
         self.adbtest("leave")
         if not self.wait_until(lambda: len(self.logs.event_since(t0, "participant-left", self.logs.user)) > 0, 30):
-            failed = self.logs.command_failed(t0)
-            self.fail_or_copy_down("M6b", session_before, "no participant-left " + (failed["raw"] if failed else ""))
+            self.fail_if_command_failed("M6b", session_before, t0)
+            self.fail_or_copy_down("M6b", session_before, "no participant-left")
         marker = self.mark_remote()
         t1 = self.now()
         self.adbtest("join")
@@ -1514,9 +1520,7 @@ class ShortRun:
             self.sleep(1)
         self.adbtest("audio", "1")
         self.adbtest("video", "1")
-        failed = self.logs.command_failed(t0)
-        if failed:
-            self.fail("M7", session_before, failed["raw"])
+        self.fail_if_command_failed("M7", session_before, t0)
         marker = self.mark_remote()
         self.settle("M7", 1, 1, "track", self.now(), session_before, marker)
 
@@ -1589,22 +1593,16 @@ class ShortRun:
         t0 = self.run_flip("L4")
         self.adbtest("leave")
         if not self.wait_until(lambda: len(self.logs.event_since(t0, "participant-left", self.logs.user)) > 0, 30):
-            failed = self.logs.command_failed(t0)
-            self.fail_or_copy_down("L4", session_before, "no participant-left " + (failed["raw"] if failed else ""))
+            self.fail_if_command_failed("L4", session_before, t0)
+            self.fail_or_copy_down("L4", session_before, "no participant-left")
         marker = self.mark_remote()
         self.adbtest("join")
         if not self.wait_until(lambda: len(self.logs.event_since(t0, "participant-joined", self.logs.user)) > 0, 45):
+            self.fail_if_command_failed("L4", session_before, t0)
             self.fail_or_copy_down("L4", session_before, "no participant-joined")
-        failed = self.logs.command_failed(t0)
-        if failed:
-            self.fail("L4", session_before, failed["raw"])
+        self.fail_if_command_failed("L4", session_before, t0)
         rc = self.gate("L4", 1, 1, 45)
-        if rc != 0:
-            self.poll_ios(force=True)
-            reason = hard_fail_reason(self.logs.remote(), 1, 1)
-            if rc == 1 or reason:
-                self.fail("L4", session_before, reason or "media gate failed")
-            self.inconclusive("L4", session_before, "media gate inconclusive rc=%s" % rc)
+        self.finish_gate("L4", session_before, rc, 1, 1)
         remote = self.wait_fresh_remote(marker)
         if not remote or remote["fields"].get("videoTrack") != "1":
             self.fail_or_copy_down("L4", session_before, "videoTrack not 1 " + (remote["raw"] if remote else "no-remote"))
@@ -1630,18 +1628,16 @@ class ShortRun:
         marker = self.mark_remote()
         t_flip = self.run_flip(prefix + "-9")
         remote = self.wait_fresh_remote(marker)
+        self.fail_if_command_failed(prefix + "-9", session_before, t_flip)
         if not flags_ok(remote, 1, 1):
             self.fail_or_copy_down(prefix + "-9", session_before, "tracks not 1 after flip")
-        failed = self.logs.command_failed(t_flip)
-        if failed:
-            self.fail(prefix + "-9", session_before, failed["raw"])
         self.verdict_row(prefix + "-9", "pass", session_before, "na")
         session_before = self.current_session()
         t_leave = self.now()
         self.adbtest("leave")
         if not self.wait_until(lambda: len(self.logs.event_since(t_leave, "participant-left", self.logs.user)) > 0, 30):
-            failed = self.logs.command_failed(t_leave)
-            self.fail_or_copy_down(prefix + "-10", session_before, "no participant-left " + (failed["raw"] if failed else ""))
+            self.fail_if_command_failed(prefix + "-10", session_before, t_leave)
+            self.fail_or_copy_down(prefix + "-10", session_before, "no participant-left")
         marker = self.mark_remote()
         t_join = self.now()
         self.adbtest("join")
@@ -1853,12 +1849,7 @@ class ShortRun:
             self.fail("P3", self.current_session(), "ios remote is not audio=1 video=1 with both tracks")
         self.log("P3 ios remote has audio=1 video=1 and both tracks")
         rc = self.gate("P3", 1, 1, 20)
-        self.poll_ios(force=True)
-        if rc != 0:
-            reason = hard_fail_reason(self.logs.remote(), 1, 1)
-            if rc == 1 or reason:
-                self.fail("P3", self.current_session(), reason or "media gate failed")
-            self.inconclusive("P3", self.current_session(), "media gate inconclusive rc=%s" % rc)
+        self.finish_gate("P3", self.current_session(), rc, 1, 1)
         remote = self.logs.remote()
         if not flags_ok(remote, 1, 1):
             self.fail_or_copy_down("P3", self.current_session(), "ios remote is not audio=1 video=1 with both tracks")

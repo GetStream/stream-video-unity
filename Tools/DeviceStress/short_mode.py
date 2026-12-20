@@ -736,9 +736,9 @@ class ShortRun:
             now = self.now()
             if deadline is None or media_rc is not None:
                 self.poll_ios(budget=end_safety - self.now())
-                deadline, local, changed = settle_window()
+                settled, local, changed = settle_window()
                 if pending_deadline is None:
-                    pending_deadline = deadline
+                    deadline = pending_deadline = settled
                 remote = self.logs.remote()
                 now = self.now()
             if deadline is not None and media_rc is None:

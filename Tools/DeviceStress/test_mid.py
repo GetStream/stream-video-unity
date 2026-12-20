@@ -520,6 +520,37 @@ class MidRunTests(unittest.TestCase):
         self.assertTrue(seen)
         self.assertGreaterEqual(seen[0], 9)
 
+    def test_rejoin_settle_keeps_the_android_window_after_the_gate(self):
+        def media(step, want_audio, want_video, seconds):
+            del step, want_audio, want_video, seconds
+            return 0
+
+        clock, phone, runner = self.seeded_runner(media=media)
+        session_before = runner.current_session()
+        marker = runner.mark_remote()
+        t0 = runner.now()
+        phone.state["session"] = "sessB"
+
+        def copy_ios(dest):
+            phone.push_local()
+            remote = phone.remote_line().replace("videoTrack=1", "videoTrack=0")
+            dest.write_text(
+                "[12/18/2026 4:00:01 PM] ADBTEST event name=hook-ready\n" + remote + "\n",
+                encoding="utf-8",
+            )
+            from subprocess import CompletedProcess
+            return CompletedProcess(["copy"], 0, "", "")
+
+        runner.copy_ios_fn = copy_ios
+        from short_mode import StopRun
+        start = clock.now()
+        with self.assertRaises(StopRun) as raised:
+            runner.settle("S-rejoin", 1, 1, "radio", t0, session_before, marker)
+        self.assertEqual(raised.exception.verdict, "fail")
+        self.assertIn("deadline", raised.exception.detail)
+        self.assertNotIn("safety-timeout", raised.exception.detail)
+        self.assertLess(clock.now() - start, 90)
+
     def test_failing_settle_gate_polls_ios_once(self):
         def media(step, want_audio, want_video, seconds):
             del step, want_audio, want_video, seconds

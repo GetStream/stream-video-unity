@@ -38,6 +38,10 @@ def run(*args):
 
 def copy_ios_container(device, bundle, source, dest, write=False, timeout=10):
     """Copy one file to or from the iOS app container. Serialized and timed out."""
+    dest_path = Path(dest)
+    if not write:
+        dest_path.unlink(missing_ok=True)
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
     args = [
         "xcrun", "devicectl", "device", "copy", "to" if write else "from",
         "--device", device, "--domain-type", "appDataContainer",

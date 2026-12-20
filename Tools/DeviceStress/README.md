@@ -37,8 +37,10 @@ command appends `adbtest-cmd`, cuts the Android radio, applies the spec settle
 windows, writes filtered logs under `Builds/AdbTest/logs/`, and calls the media
 check above for each foreground settle. iOS `ADBTEST` lines are read from the
 hook file `Documents/adbtest-events`. Older builds fall back to
-`Documents/unity_session_logs_43534.txt`, because that phone's syslog does not
-carry Unity `Debug.Log`. Do not write a runner under `Builds/AdbTest/logs/`.
+`Documents/unity_session_logs_43534.txt` only if that events file cannot be
+read at the start, because that phone's syslog does not carry Unity
+`Debug.Log`. A later copy error stays on the current file. Do not write a
+runner under `Builds/AdbTest/logs/`.
 A lost iOS file copy is inconclusive, not a track failure. Rebuild both players
 after a hook change so `adbtest-events` exists.
 

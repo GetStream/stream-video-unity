@@ -109,10 +109,13 @@ class MidRunTests(unittest.TestCase):
         self.assertIn("L4", steps_in(host))
 
     def test_mid_cap_finishes_the_open_settle_and_stops(self):
-        code, _, host, _, _ = self.run_mode("mid", cap=20)
+        code, phone, host, _, _ = self.run_mode("mid", cap=20)
         self.assertEqual(code, 0, host[-2000:])
         self.assertIn("mode-cap stop before", host)
         self.assertIn("mid run stopped at the 30 minute cap", host)
+        self.assertIn("step=cap verdict=pass", host)
+        self.assertIn("audio 1", phone.commands)
+        self.assertIn("video 1", phone.commands)
         self.assertNotIn("M8-final", steps_in(host))
 
     def test_copy_session_log_times_out_and_kills_the_process_group(self):
@@ -171,12 +174,23 @@ class MidRunTests(unittest.TestCase):
             if source.endswith("adbtest-events"):
                 raise CalledProcessError(1, ["copy"], "", "missing")
             Path(dest_path).write_text("[12/18/2026 4:00:01 PM] ADBTEST event name=hook-ready\n", encoding="utf-8")
-            return None
+            from subprocess import CompletedProcess
+            return CompletedProcess(["copy"], 0, "", "")
 
         with patch("run.copy_ios_container", side_effect=fake_copy):
             runner.copy_session_log(dest)
-        self.assertEqual(calls, ["Documents/adbtest-events", "Documents/unity_session_logs_43534.txt"])
+            self.assertTrue(runner.poll_ios())
+        self.assertEqual(
+            calls,
+            [
+                "Documents/adbtest-events",
+                "Documents/adbtest-events",
+                "Documents/unity_session_logs_43534.txt",
+                "Documents/unity_session_logs_43534.txt",
+            ],
+        )
         self.assertEqual(runner.ios_log_name, "unity_session_logs_43534.txt")
+        self.assertTrue(any(item["fields"].get("name") == "hook-ready" for item in runner.logs.snapshot()))
 
     def test_m5d_radio_cut_is_eight_seconds_from_offline(self):
         code, phone, host, _, _ = self.run_mode("mid", pause_delay=3)
@@ -212,6 +226,95 @@ class MidRunTests(unittest.TestCase):
         self.assertIn(("M2-r2", 0, 1), seen)
         self.assertIn(("M2-r3", 1, 0), seen)
         self.assertIn(("M2-r5", 0, 0), seen)
+
+    def test_later_events_copy_error_does_not_replay_the_session_log(self):
+        clock = Clock()
+        phone = Phone(clock)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        runner = ShortRun(
+            namespace(), directory.name, "6000.0.0f1",
+            now=clock.now, sleep=clock.sleep, adb=phone.adb, follow_logcat=False,
+            poll_interval=0, echo=False, mode="mid",
+        )
+        self.addCleanup(runner.cleanup)
+        runner.ios_seen = 12
+        dest = Path(directory.name) / "ios-poll.txt"
+        calls = []
+
+        def fake_copy(device, bundle, source, dest_path, write=False, timeout=10):
+            del device, bundle, dest_path, write, timeout
+            calls.append(source)
+            raise CalledProcessError(1, ["copy"], "", "transient")
+
+        with patch("run.copy_ios_container", side_effect=fake_copy):
+            with self.assertRaises(CalledProcessError):
+                runner.copy_session_log(dest)
+        self.assertEqual(calls, ["Documents/adbtest-events", "Documents/adbtest-events"])
+        self.assertEqual(runner.ios_log_name, "adbtest-events")
+        self.assertEqual(runner.ios_seen, 12)
+
+    def test_rewritten_events_file_is_reread_after_it_regrows(self):
+        clock = Clock()
+        phone = Phone(clock)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        snapshots = [
+            "[12/18/2026 4:00:01 PM] ADBTEST event name=hook-ready\n"
+            "[12/18/2026 4:00:02 PM] ADBTEST remote user=android-user session=sessA audio=1 "
+            "video=1 audioTrack=1 videoTrack=1 audioEnabled=1 videoEnabled=1 videoPausedByServer=0\n",
+            "[12/18/2026 4:10:01 PM] ADBTEST event name=hook-ready\n"
+            "[12/18/2026 4:10:02 PM] ADBTEST event name=participant-joined user=android-user session=sessB\n"
+            "[12/18/2026 4:10:03 PM] ADBTEST remote user=android-user session=sessB audio=1 "
+            "video=1 audioTrack=1 videoTrack=1 audioEnabled=1 videoEnabled=1 videoPausedByServer=0\n",
+        ]
+        index = [0]
+
+        def copy_ios(dest):
+            dest.write_text(snapshots[min(index[0], len(snapshots) - 1)], encoding="utf-8")
+            index[0] += 1
+            from subprocess import CompletedProcess
+            return CompletedProcess(["copy"], 0, "", "")
+
+        runner = ShortRun(
+            namespace(), directory.name, "6000.0.0f1",
+            now=clock.now, sleep=clock.sleep, adb=phone.adb, copy_ios=copy_ios,
+            follow_logcat=False, poll_interval=0, echo=False, mode="mid",
+        )
+        self.addCleanup(runner.cleanup)
+        self.assertTrue(runner.poll_ios())
+        self.assertEqual(runner.logs.latest("ios", "remote")["fields"].get("session"), "sessA")
+        self.assertTrue(runner.poll_ios())
+        names = [item["fields"].get("name") for item in runner.logs.snapshot() if item["kind"] == "event"]
+        self.assertIn("participant-joined", names)
+        self.assertEqual(runner.logs.latest("ios", "remote")["fields"].get("session"), "sessB")
+
+    def test_leave_wait_copy_outage_is_inconclusive(self):
+        clock = Clock()
+        phone = Phone(clock)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        runner = ShortRun(
+            namespace(), directory.name, "6000.0.0f1",
+            now=clock.now, sleep=clock.sleep, adb=phone.adb, copy_ios=phone.copy_ios,
+            follow_logcat=False, seed_android=phone.seed, poll_interval=0, echo=False, mode="mid",
+        )
+        self.addCleanup(runner.cleanup)
+        phone.run = runner
+        phone.seed()
+        self.assertTrue(runner.poll_ios())
+        runner.logs.lock_user()
+
+        def failing_copy(dest):
+            del dest
+            raise CalledProcessError(7000, ["copy"], "", "CoreDeviceError 7000")
+
+        runner.copy_ios_fn = failing_copy
+        from short_mode import StopRun
+        with self.assertRaises(StopRun) as raised:
+            runner.run_p8()
+        self.assertEqual(raised.exception.verdict, "inconclusive")
+        self.assertIn("ios copy stayed down", raised.exception.detail)
 
 
 class CliTests(unittest.TestCase):

@@ -66,12 +66,13 @@ class Phone:
             "audio": "1", "video": "1", "audio_wanted": "1", "video_wanted": "1",
             "paused": False, "offline": False, "session": "sessA", "join_at": None,
         }
-        self.stamp_at = 0
+        self.last_pause_emit = None
         self.base = datetime.datetime(2026, 12, 18, 16, 0, 0)
 
-    def stamp(self):
-        self.stamp_at += 3
-        moment = self.base + datetime.timedelta(seconds=self.stamp_at)
+    def stamp(self, when=None):
+        moment_t = self.clock.now() if when is None else when
+        elapsed = max(0, int(moment_t - 10000.0))
+        moment = self.base + datetime.timedelta(seconds=elapsed)
         hour = moment.hour
         ap = "AM" if hour < 12 else "PM"
         h12 = hour % 12 or 12
@@ -91,13 +92,13 @@ class Phone:
                self.state["audio"], self.state["video"], paused)
         )
 
-    def remote_line(self):
+    def remote_line(self, when=None):
         audio = "1" if self.state["paused"] else self.state["audio"]
         video = "0" if self.state["paused"] else self.state["video"]
         return (
             "%s ADBTEST remote user=android-user session=%s audio=%s video=%s "
             "audioTrack=1 videoTrack=1 audioEnabled=1 videoEnabled=1 videoPausedByServer=0"
-            % (self.stamp(), self.state["session"], audio, video)
+            % (self.stamp(when), self.state["session"], audio, video)
         )
 
     def push_local(self):
@@ -203,9 +204,17 @@ class Phone:
         self.flush_pause()
         self.flush_joined()
         self.push_local()
-        self.add_ios(self.remote_line())
+        now = self.clock.now()
         if self.state["paused"]:
-            self.add_ios(self.remote_line())
+            if self.last_pause_emit is None:
+                self.last_pause_emit = now
+                self.add_ios(self.remote_line(now))
+            while self.last_pause_emit + 2 <= now:
+                self.last_pause_emit += 2
+                self.add_ios(self.remote_line(self.last_pause_emit))
+        else:
+            self.last_pause_emit = None
+            self.add_ios(self.remote_line(now))
         dest.write_text("".join(self.blob), encoding="utf-8")
         return CompletedProcess(["copy"], 0, "", "")
 

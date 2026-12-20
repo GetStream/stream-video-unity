@@ -446,12 +446,16 @@ class ShortRun:
             return local["fields"].get("session", "")
         return ""
 
-    def poll_ios(self):
+    def copy_detail(self, text):
+        detail = ((text or "").strip().replace("\n", " "))
+        return "file=%s dest=ios-poll.txt %s" % (self.ios_log_name, detail[:140])
+
+    def poll_ios(self, force=False):
         now = self.now()
         interval = self.poll_interval
         if self.copy_failures:
             interval = max(interval, min(8.0, 2.0 * self.copy_failures))
-        if now - self.ios_poll_at < interval:
+        if not force and now - self.ios_poll_at < interval:
             return True
         if not self.copy_lock.acquire(blocking=False):
             return False
@@ -462,17 +466,18 @@ class ShortRun:
                 result = self.copy_session_log(dest)
             except subprocess.TimeoutExpired:
                 self.copy_failures += 1
-                self.log("ios-copy-timeout")
+                self.log("ios-copy-timeout " + self.copy_detail(""))
+                self.sleep(1)
                 return False
             except subprocess.CalledProcessError as exc:
                 self.copy_failures += 1
-                detail = ((exc.stderr or exc.stdout or "").strip().replace("\n", " "))[:180]
-                self.log("ios-copy-failed " + detail)
+                self.log("ios-copy-failed " + self.copy_detail(exc.stderr or exc.stdout or ""))
+                self.sleep(1)
                 return False
             if result.returncode != 0:
                 self.copy_failures += 1
-                detail = ((result.stderr or result.stdout or "").strip().replace("\n", " "))[:180]
-                self.log("ios-copy-failed " + detail)
+                self.log("ios-copy-failed " + self.copy_detail(result.stderr or result.stdout or ""))
+                self.sleep(1)
                 return False
             try:
                 data = dest.read_text(encoding="utf-8", errors="replace")
@@ -480,9 +485,10 @@ class ShortRun:
                 self.log("ios-read-failed")
                 return False
             self.copy_failures = 0
-            if len(data) < self.ios_seen:
-                head = data[:80]
-                if head == self.file_head:
+            head = data[:80]
+            rewritten = bool(self.file_head) and head != self.file_head
+            if rewritten or len(data) < self.ios_seen:
+                if not rewritten and head == self.file_head:
                     return True
                 self.log("ios events file truncated; reading from the start")
                 self.ios_seen = 0
@@ -505,26 +511,35 @@ class ShortRun:
                 pass
             self.copy_lock.release()
 
+    def copy_ios_file(self, name, dest):
+        from run import copy_ios_container
+        try:
+            return copy_ios_container(
+                self.args.ios, self.args.bundle, "Documents/" + name, dest, timeout=20,
+            )
+        except subprocess.CalledProcessError:
+            return copy_ios_container(
+                self.args.ios, self.args.bundle, "Documents/" + name, dest, timeout=20,
+            )
+
     def copy_session_log(self, dest):
         if self.copy_ios_fn:
             return self.copy_ios_fn(dest)
-        from run import IOS_SESSION_LOG, copy_ios_container
+        from run import IOS_SESSION_LOG
         try:
-            result = copy_ios_container(
-                self.args.ios, self.args.bundle, "Documents/" + self.ios_log_name, dest, timeout=20,
-            )
+            return self.copy_ios_file(self.ios_log_name, dest)
         except subprocess.CalledProcessError:
-            if self.ios_log_fallback_done or self.ios_log_name == IOS_SESSION_LOG:
+            # Fall back only before any events were ingested. A later copy error
+            # must not replay the Unity session log as fresh ADBTEST lines.
+            if self.ios_seen or self.ios_log_fallback_done or self.ios_log_name == IOS_SESSION_LOG:
                 raise
             self.ios_log_fallback_done = True
-            result = copy_ios_container(
-                self.args.ios, self.args.bundle, "Documents/" + IOS_SESSION_LOG, dest, timeout=20,
-            )
+            result = self.copy_ios_file(IOS_SESSION_LOG, dest)
             self.ios_log_name = IOS_SESSION_LOG
             self.ios_seen = 0
             self.file_head = ""
             self.log("ios-log-fallback session log")
-        return result
+            return result
 
     def wait_until(self, pred, timeout, poll=0.4):
         end = self.now() + timeout
@@ -543,19 +558,38 @@ class ShortRun:
             self.sleep(0.4)
 
     def mark_remote(self):
-        self.poll_ios()
+        self.poll_ios(force=True)
         return self.logs.remote()
+
+    def wait_fresh_remote(self, marker, timeout=8):
+        end = self.now() + timeout
+        while self.now() < end:
+            self.poll_ios(force=True)
+            remote = self.logs.remote()
+            if fresher(remote, marker):
+                return remote
+            self.sleep(0.4)
+        self.poll_ios(force=True)
+        remote = self.logs.remote()
+        return remote if fresher(remote, marker) else None
+
+    def fail_or_copy_down(self, step, session_before, detail):
+        if self.copy_failures:
+            self.inconclusive(step, session_before, "ios copy stayed down")
+        self.fail(step, session_before, detail)
 
     def verdict_row(self, step, verdict, session_before, strategy, detail=""):
         self.counts[verdict] = self.counts.get(verdict, 0) + 1
         local = self.logs.local()
         remote = self.logs.remote()
-        if remote:
-            session_after = remote["fields"].get("session", "")
-        elif local:
-            session_after = local["fields"].get("session", "")
+        local_session = local["fields"].get("session", "") if local else ""
+        remote_session = remote["fields"].get("session", "") if remote else ""
+        if local_session and (self.copy_failures or (remote_session and remote_session != local_session)):
+            session_after = local_session
+        elif remote_session:
+            session_after = remote_session
         else:
-            session_after = ""
+            session_after = local_session
         android = local["raw"] if local else ""
         ios = remote["raw"] if remote else ""
         self.log(
@@ -610,8 +644,12 @@ class ShortRun:
         end_safety = self.now() + 120
         joined_same_at = None
         media_rc = None
+        pending_deadline = None
         while self.now() < end_safety:
-            self.poll_ios()
+            # Once the settle window is known, sample RTP before another iOS
+            # events copy. A hung copy must not eat the remaining gate time.
+            if pending_deadline is None or media_rc is not None:
+                self.poll_ios()
             failed = self.logs.command_failed(t0)
             if failed and not (failed["fields"].get("error") == "not-joined" and "cold" in step):
                 self.fail(step, session_before, "command-failed " + failed["raw"])
@@ -622,24 +660,35 @@ class ShortRun:
             session_now = local["fields"].get("session", "") if local else ""
             changed = bool(session_now and session_before and session_now != session_before) or bool(left)
             now = self.now()
-            deadline = None
-            if kind == "track":
-                deadline = t0 + 10
-            elif changed:
-                if joined:
-                    deadline = joined[0]["t"] + 45
-            else:
-                if (
-                    local
-                    and local["fields"].get("state") == "Joined"
-                    and local["fields"].get("paused", "0") == "0"
-                    and local["t"] >= t0
-                ):
-                    if joined_same_at is None:
-                        joined_same_at = local["t"]
-                if joined_same_at is not None:
-                    extra = 20 if kind == "background" else 15
-                    deadline = joined_same_at + extra
+            deadline = pending_deadline
+            if deadline is None:
+                if kind == "track":
+                    deadline = t0 + 10
+                elif changed:
+                    if joined:
+                        deadline = joined[0]["t"] + 45
+                    elif (
+                        local
+                        and local["fields"].get("state") == "Joined"
+                        and session_now
+                        and session_now != session_before
+                    ):
+                        # Android already rejoined. Start the window even if the
+                        # iOS events copy is down so the media gate still runs.
+                        deadline = local["t"] + 45
+                else:
+                    if (
+                        local
+                        and local["fields"].get("state") == "Joined"
+                        and local["fields"].get("paused", "0") == "0"
+                        and local["t"] >= t0
+                    ):
+                        if joined_same_at is None:
+                            joined_same_at = local["t"]
+                    if joined_same_at is not None:
+                        extra = 20 if kind == "background" else 15
+                        deadline = joined_same_at + extra
+                pending_deadline = deadline
             if deadline is not None and media_rc is None:
                 remaining = deadline - self.now()
                 if remaining < 1:
@@ -647,7 +696,7 @@ class ShortRun:
                     self.log("media-verdict step=%s rc=2 window already closed" % step)
                 else:
                     media_rc = self.gate(step, want_audio, want_video, remaining)
-                    self.poll_ios()
+                    self.poll_ios(force=True)
                 if media_rc != 0:
                     reason = hard_fail_reason(self.logs.remote(), want_audio, want_video)
                     if media_rc == 1 or reason:
@@ -885,7 +934,7 @@ class ShortRun:
         self.adbtest("leave")
         if not self.wait_until(lambda: len(self.logs.event_since(t0, "participant-left", self.logs.user)) > 0, 30):
             failed = self.logs.command_failed(t0)
-            self.fail("P8", session_before, "no participant-left " + (failed["raw"] if failed else ""))
+            self.fail_or_copy_down("P8", session_before, "no participant-left " + (failed["raw"] if failed else ""))
         failed = self.logs.command_failed(t0)
         if failed:
             self.fail("P8", session_before, failed["raw"])
@@ -905,6 +954,7 @@ class ShortRun:
     def run_p9(self):
         self.ensure_time("P9")
         session_before = self.current_session()
+        marker = self.mark_remote()
         t0 = self.now()
         self.adbtest("flip-camera")
 
@@ -921,6 +971,7 @@ class ShortRun:
             self.fail("P9", session_before, failed["raw"])
         rc = self.gate("P9", 1, 1, 10)
         if rc != 0:
+            self.poll_ios(force=True)
             reason = hard_fail_reason(self.logs.remote(), 1, 1)
             if rc == 1 or reason:
                 self.fail("P9", session_before, reason or "media gate failed")
@@ -929,9 +980,11 @@ class ShortRun:
         failed = self.logs.command_failed(t0)
         if failed:
             self.fail("P9", session_before, failed["raw"])
-        remote = self.logs.remote()
+        remote = self.wait_fresh_remote(marker)
         if not flags_ok(remote, 1, 1):
-            self.fail("P9", session_before, "tracks not 1 after 10s " + (remote["raw"] if remote else "no-remote"))
+            self.fail_or_copy_down(
+                "P9", session_before, "tracks not 1 after 10s " + (remote["raw"] if remote else "no-remote")
+            )
         self.verdict_row("P9", "pass", session_before, "na")
 
     def run_s1(self):
@@ -1134,15 +1187,18 @@ class ShortRun:
         local = self.logs.local()
         if not local or local["fields"].get("state") != "Joined" or local["fields"].get("paused", "0") != "0":
             self.fail(step, session_before, "not healthy Joined")
+        marker = self.mark_remote()
         rc = self.gate(step, want_audio, want_video, 30)
         if rc != 0:
             reason = hard_fail_reason(self.logs.remote(), want_audio, want_video)
             if rc == 1 or reason:
                 self.fail(step, session_before, reason or "media gate failed")
             self.inconclusive(step, session_before, "media gate inconclusive rc=%s" % rc)
-        remote = self.logs.remote()
+        remote = self.wait_fresh_remote(marker)
         if not flags_ok(remote, want_audio, want_video):
-            self.fail(step, session_before, "flags not healthy " + (remote["raw"] if remote else "no-remote"))
+            self.fail_or_copy_down(
+                step, session_before, "flags not healthy " + (remote["raw"] if remote else "no-remote")
+            )
         self.verdict_row(step, "pass", session_before, "na")
 
     def record_long_cut(self, seconds, strategy):
@@ -1362,9 +1418,11 @@ class ShortRun:
             self.inconclusive("M5e", session_before, "radio never dropped")
         marker = self.mark_remote()
         self.settle("M5e-cut", 1, 1, "radio", t_on, session_before, marker)
+        marker = self.mark_remote()
         t_flip = self.run_flip("M5e")
         rc = self.gate("M5e", 1, 1, 10)
         if rc != 0:
+            self.poll_ios(force=True)
             reason = hard_fail_reason(self.logs.remote(), 1, 1)
             if rc == 1 or reason:
                 self.fail("M5e", session_before, reason or "media gate failed")
@@ -1372,9 +1430,11 @@ class ShortRun:
         failed = self.logs.command_failed(t_flip)
         if failed:
             self.fail("M5e", session_before, failed["raw"])
-        remote = self.logs.remote()
+        remote = self.wait_fresh_remote(marker)
         if not flags_ok(remote, 1, 1):
-            self.fail("M5e", session_before, "tracks not 1 after flip " + (remote["raw"] if remote else "no-remote"))
+            self.fail_or_copy_down(
+                "M5e", session_before, "tracks not 1 after flip " + (remote["raw"] if remote else "no-remote")
+            )
         self.verdict_row("M5e", "pass", session_before, "na")
 
     def run_m5(self):
@@ -1397,13 +1457,13 @@ class ShortRun:
         self.radio_set(False)
         if not self.wait_until(lambda: len(self.logs.event_since(t_leave, "participant-left", self.logs.user)) > 0, 30):
             failed = self.logs.command_failed(t_leave)
-            self.fail("M6a", session_before, "no participant-left " + (failed["raw"] if failed else ""))
+            self.fail_or_copy_down("M6a", session_before, "no participant-left " + (failed["raw"] if failed else ""))
         marker = self.mark_remote()
         t_join = self.now()
         self.adbtest("join")
         self.settle("M6a", 1, 1, "radio", t_join, session_before, marker)
         if not self.logs.event_since(t_join, "participant-joined", self.logs.user):
-            self.fail("M6a", session_before, "no participant-joined")
+            self.fail_or_copy_down("M6a", session_before, "no participant-joined")
 
     def run_m6b(self):
         self.ensure_time("M6b")
@@ -1413,7 +1473,7 @@ class ShortRun:
         self.adbtest("leave")
         if not self.wait_until(lambda: len(self.logs.event_since(t0, "participant-left", self.logs.user)) > 0, 30):
             failed = self.logs.command_failed(t0)
-            self.fail("M6b", session_before, "no participant-left " + (failed["raw"] if failed else ""))
+            self.fail_or_copy_down("M6b", session_before, "no participant-left " + (failed["raw"] if failed else ""))
         marker = self.mark_remote()
         t1 = self.now()
         self.adbtest("join")
@@ -1433,7 +1493,7 @@ class ShortRun:
         self.set_tracks("M6c", 1, 1)
         remote = self.logs.remote()
         if not remote or remote["fields"].get("video") != "1" or remote["fields"].get("videoTrack") != "1":
-            self.fail("M6c", session_before, "videoTrack not 1 " + (remote["raw"] if remote else "no-remote"))
+            self.fail_or_copy_down("M6c", session_before, "videoTrack not 1 " + (remote["raw"] if remote else "no-remote"))
 
     def run_m6(self):
         self.run_m6a()
@@ -1530,22 +1590,24 @@ class ShortRun:
         self.adbtest("leave")
         if not self.wait_until(lambda: len(self.logs.event_since(t0, "participant-left", self.logs.user)) > 0, 30):
             failed = self.logs.command_failed(t0)
-            self.fail("L4", session_before, "no participant-left " + (failed["raw"] if failed else ""))
+            self.fail_or_copy_down("L4", session_before, "no participant-left " + (failed["raw"] if failed else ""))
+        marker = self.mark_remote()
         self.adbtest("join")
         if not self.wait_until(lambda: len(self.logs.event_since(t0, "participant-joined", self.logs.user)) > 0, 45):
-            self.fail("L4", session_before, "no participant-joined")
+            self.fail_or_copy_down("L4", session_before, "no participant-joined")
         failed = self.logs.command_failed(t0)
         if failed:
             self.fail("L4", session_before, failed["raw"])
         rc = self.gate("L4", 1, 1, 45)
         if rc != 0:
+            self.poll_ios(force=True)
             reason = hard_fail_reason(self.logs.remote(), 1, 1)
             if rc == 1 or reason:
                 self.fail("L4", session_before, reason or "media gate failed")
             self.inconclusive("L4", session_before, "media gate inconclusive rc=%s" % rc)
-        remote = self.logs.remote()
+        remote = self.wait_fresh_remote(marker)
         if not remote or remote["fields"].get("videoTrack") != "1":
-            self.fail("L4", session_before, "videoTrack not 1 " + (remote["raw"] if remote else "no-remote"))
+            self.fail_or_copy_down("L4", session_before, "videoTrack not 1 " + (remote["raw"] if remote else "no-remote"))
         self.verdict_row("L4", "pass", session_before, "na")
 
     def run_l5_loop(self, index):
@@ -1565,10 +1627,11 @@ class ShortRun:
         self.run_track_pair(prefix + "-7", "audio")
         self.run_track_pair(prefix + "-8", "video")
         session_before = self.current_session()
+        marker = self.mark_remote()
         t_flip = self.run_flip(prefix + "-9")
-        remote = self.logs.remote()
+        remote = self.wait_fresh_remote(marker)
         if not flags_ok(remote, 1, 1):
-            self.fail(prefix + "-9", session_before, "tracks not 1 after flip")
+            self.fail_or_copy_down(prefix + "-9", session_before, "tracks not 1 after flip")
         failed = self.logs.command_failed(t_flip)
         if failed:
             self.fail(prefix + "-9", session_before, failed["raw"])
@@ -1578,7 +1641,7 @@ class ShortRun:
         self.adbtest("leave")
         if not self.wait_until(lambda: len(self.logs.event_since(t_leave, "participant-left", self.logs.user)) > 0, 30):
             failed = self.logs.command_failed(t_leave)
-            self.fail(prefix + "-10", session_before, "no participant-left " + (failed["raw"] if failed else ""))
+            self.fail_or_copy_down(prefix + "-10", session_before, "no participant-left " + (failed["raw"] if failed else ""))
         marker = self.mark_remote()
         t_join = self.now()
         self.adbtest("join")
@@ -1790,11 +1853,15 @@ class ShortRun:
             self.fail("P3", self.current_session(), "ios remote is not audio=1 video=1 with both tracks")
         self.log("P3 ios remote has audio=1 video=1 and both tracks")
         rc = self.gate("P3", 1, 1, 20)
+        self.poll_ios(force=True)
         if rc != 0:
             reason = hard_fail_reason(self.logs.remote(), 1, 1)
             if rc == 1 or reason:
                 self.fail("P3", self.current_session(), reason or "media gate failed")
             self.inconclusive("P3", self.current_session(), "media gate inconclusive rc=%s" % rc)
+        remote = self.logs.remote()
+        if not flags_ok(remote, 1, 1):
+            self.fail_or_copy_down("P3", self.current_session(), "ios remote is not audio=1 video=1 with both tracks")
         self.verdict_row("P3", "pass", self.current_session(), "na")
 
         self.choose_radio()

@@ -59,6 +59,16 @@ namespace StreamVideo.Tests.Editor
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
+        public IEnumerator When_video_unmute_resend_fails_during_fast_reconnect_expect_unmute_retried()
+            => When_video_unmute_resend_fails_during_fast_reconnect_expect_unmute_retried_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_video_unmute_resend_times_out_during_rejoin_expect_unmute_retried()
+            => When_video_unmute_resend_times_out_during_rejoin_expect_unmute_retried_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
         public IEnumerator When_audio_disabled_while_joined_expect_no_mute_resend_and_no_reconnect()
             => When_audio_disabled_while_joined_expect_no_mute_resend_and_no_reconnect_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
@@ -120,6 +130,55 @@ namespace StreamVideo.Tests.Editor
                 "A join with the microphone off must try to send audio as muted.");
             AssertMutedSentAfter(0, SfuTrackType.Video,
                 "A failed audio mute state request must not skip the video one.");
+        }
+
+        private async Task When_video_unmute_resend_fails_during_fast_reconnect_expect_unmute_retried_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            await EnableAudioAndVideoAsync();
+
+            var muteCountBeforeDisconnect = _harness.Sfu.UpdateMuteStatesRequests.Count;
+            // FAST resends audio first, then video. Fail both so the video unmute is the one left unsynced.
+            _harness.Sfu.FailNextUpdateMuteStates(2);
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
+                "A failed mute resend must not fail FAST reconnect.");
+            Assert.That(CountUnmutedAfter(muteCountBeforeDisconnect, SfuTrackType.Video), Is.GreaterThanOrEqualTo(2),
+                "A failed video unmute resend must be retried after FAST reconnect.");
+        }
+
+        private async Task When_video_unmute_resend_times_out_during_rejoin_expect_unmute_retried_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            await EnableAudioAndVideoAsync();
+
+            var muteCountBeforeDisconnect = _harness.Sfu.UpdateMuteStatesRequests.Count;
+
+            _harness.Network.SetOnline(false);
+            _harness.Sfu.FailNextSocketConnects(1);
+            await _harness.AdvanceSecondsAsync(20);
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+
+            await _harness.AdvanceSecondsAsync(40);
+            // Rejoin resends audio first, then video. Stall both so video hits SfuRpcTimeoutSeconds.
+            _harness.Sfu.StallNextUpdateMuteStates(2);
+            _harness.Network.SetOnline(true);
+            await _harness.SettleAsync(4);
+
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joining),
+                "Precondition: rejoin must be awaiting the stalled mute resend.");
+
+            await _harness.AdvanceSecondsAsync(_harness.Session.SfuRpcTimeoutSeconds + 1);
+            await _harness.AdvanceSecondsAsync(_harness.Session.SfuRpcTimeoutSeconds + 1);
+            await _harness.SettleAsync();
+
+            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
+                "A timed-out video unmute resend must not fail the rejoin.");
+            Assert.That(CountUnmutedAfter(muteCountBeforeDisconnect, SfuTrackType.Video), Is.GreaterThanOrEqualTo(2),
+                "A timed-out video unmute resend must be retried after the rejoin.");
         }
 
         private async Task When_fast_reconnect_with_audio_and_video_disabled_expect_muted_states_resent_Async()
@@ -206,11 +265,16 @@ namespace StreamVideo.Tests.Editor
                 "The microphone must stay off after an online mute.");
         }
 
-        private async Task EnableThenDisableAudioAndVideoAsync()
+        private async Task EnableAudioAndVideoAsync()
         {
             _harness.Session.TrySetPublisherAudioTrackEnabled(true);
             _harness.Session.TrySetPublisherVideoTrackEnabled(true);
             await _harness.SettleAsync();
+        }
+
+        private async Task EnableThenDisableAudioAndVideoAsync()
+        {
+            await EnableAudioAndVideoAsync();
 
             _harness.Session.TrySetPublisherAudioTrackEnabled(false);
             _harness.Session.TrySetPublisherVideoTrackEnabled(false);
@@ -224,6 +288,14 @@ namespace StreamVideo.Tests.Editor
                 request.SessionId == sessionId &&
                 request.MuteStates.Any(state => state.TrackType == trackType && state.Muted));
             Assert.That(muted, Is.True, message + " The request must carry the current session id.");
+        }
+
+        private int CountUnmutedAfter(int requestIndex, SfuTrackType trackType)
+        {
+            var sessionId = _harness.Session.SessionId.ToString();
+            return _harness.Sfu.UpdateMuteStatesRequests.Skip(requestIndex).Count(request =>
+                request.SessionId == sessionId &&
+                request.MuteStates.Any(state => state.TrackType == trackType && !state.Muted));
         }
 
         private void AssertCaptureStaysOff()

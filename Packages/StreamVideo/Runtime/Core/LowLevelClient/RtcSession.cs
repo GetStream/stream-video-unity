@@ -730,6 +730,8 @@ namespace StreamVideo.Core.LowLevelClient
                 _activeCallCts = null;
             }
 
+            CancelMuteStateRetry();
+
             var joinCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _joinCallCts = joinCts;
             var joinCallToken = joinCts.Token;
@@ -1426,6 +1428,7 @@ namespace StreamVideo.Core.LowLevelClient
                     _activeCallCts.Cancel();
                 }
 
+                CancelMuteStateRetry();
                 _migrationCompleteTcs?.TrySetCanceled();
 
                 if (ActiveCall != null)
@@ -2187,6 +2190,13 @@ namespace StreamVideo.Core.LowLevelClient
 
         private int _audioMuteGeneration;
         private int _videoMuteGeneration;
+        private bool _audioMuteStateSynced = true;
+        private bool _videoMuteStateSynced = true;
+        private bool _audioMuteRetryRunning;
+        private bool _videoMuteRetryRunning;
+        private int _audioMuteRetryRunId;
+        private int _videoMuteRetryRunId;
+        private CancellationTokenSource _muteRetryCts;
         private bool _wasApplicationFocused;
 
         private AudioSource _audioInput;
@@ -2296,6 +2306,12 @@ namespace StreamVideo.Core.LowLevelClient
                 _activeCallCts.Dispose();
                 _activeCallCts = null;
             }
+
+            CancelMuteStateRetry();
+            _audioMuteStateSynced = true;
+            _videoMuteStateSynced = true;
+            _audioMuteRetryRunning = false;
+            _videoMuteRetryRunning = false;
 
             _trackSubscriptionRequested = false;
             _trackSubscriptionRequestInProgress = false;
@@ -3200,12 +3216,15 @@ namespace StreamVideo.Core.LowLevelClient
         private void SendLatestMuteState(TrackType trackType, bool isEnabled)
         {
             var generation = trackType == TrackType.Video ? ++_videoMuteGeneration : ++_audioMuteGeneration;
+            SetMuteStateSynced(trackType, false);
             SendMuteStateIfLatestAsync(trackType, isEnabled, generation).LogIfFailed();
         }
 
         /// <summary>
         /// A background mute can complete after the foreground unmute. Only the newest
         /// generation is sent, and a stale response re-sends the current state.
+        /// A failed send is retried while the call is joining or joined, because the SFU
+        /// keeps the last mute it applied and SetPublisher does not clear it.
         /// </summary>
         private async Task SendMuteStateIfLatestAsync(TrackType trackType, bool isEnabled, int generation,
             CancellationToken cancellationToken = default)
@@ -3217,7 +3236,21 @@ namespace StreamVideo.Core.LowLevelClient
 
             _logs.InfoIfDebug("[Mute] Sending " + trackType + " muted=" + !isEnabled + " generation="
                               + generation);
-            var applied = await UpdateMuteStateAsync(trackType, isEnabled, cancellationToken);
+            bool applied;
+            try
+            {
+                applied = await UpdateMuteStateAsync(trackType, isEnabled, cancellationToken);
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                if (IsLatestMuteGeneration(trackType, generation))
+                {
+                    SetMuteStateSynced(trackType, false);
+                    ScheduleMuteStateRetry(trackType);
+                }
+
+                throw;
+            }
 
             if (!IsLatestMuteGeneration(trackType, generation))
             {
@@ -3235,9 +3268,12 @@ namespace StreamVideo.Core.LowLevelClient
             if (!applied)
             {
                 _logs.Warning("[Mute] " + trackType + " mute was not applied, generation " + generation);
+                SetMuteStateSynced(trackType, false);
+                ScheduleMuteStateRetry(trackType);
                 return;
             }
 
+            SetMuteStateSynced(trackType, true);
             _logs.InfoIfDebug("[Mute] Sent " + trackType + " muted=" + !isEnabled + " generation="
                               + generation);
         }
@@ -3291,14 +3327,17 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             //StreamTODO: combine into single API call
+            SetMuteStateSynced(TrackType.Audio, false);
             await TryResendMuteStateAsync(TrackType.Audio, IsPublisherAudioPublished, ++_audioMuteGeneration,
                 joinCallToken);
+            SetMuteStateSynced(TrackType.Video, false);
             await TryResendMuteStateAsync(TrackType.Video, IsPublisherVideoPublished, ++_videoMuteGeneration,
                 joinCallToken);
         }
 
         /// <summary>
         /// A failed resend must not fail the join or skip the other track. Only a cancelled join propagates.
+        /// The current state is retried after the join if this send did not apply.
         /// </summary>
         private async Task TryResendMuteStateAsync(TrackType trackType, bool isEnabled, int generation,
             CancellationToken joinCallToken)
@@ -3310,7 +3349,145 @@ namespace StreamVideo.Core.LowLevelClient
             catch (Exception e) when (!joinCallToken.IsCancellationRequested)
             {
                 _logs.Warning("[Mute] Resending " + trackType + " mute state failed: " + e.Message);
+                SetMuteStateSynced(trackType, false);
+                ScheduleMuteStateRetry(trackType);
             }
+        }
+
+        private static readonly TimeSpan MuteStateRetryDelay = TimeSpan.FromMilliseconds(500);
+
+        private bool CanSyncMuteState
+            => ActiveCall != null && !_stopRequestedDuringJoin &&
+               (CallState == CallingState.Joined || CallState == CallingState.Joining);
+
+        private bool IsMuteStateSynced(TrackType trackType)
+            => trackType == TrackType.Video ? _videoMuteStateSynced : _audioMuteStateSynced;
+
+        private void SetMuteStateSynced(TrackType trackType, bool synced)
+        {
+            if (trackType == TrackType.Video)
+            {
+                _videoMuteStateSynced = synced;
+            }
+            else
+            {
+                _audioMuteStateSynced = synced;
+            }
+        }
+
+        private void ScheduleMuteStateRetry(TrackType trackType)
+        {
+            if (!CanSyncMuteState || IsMuteStateSynced(trackType))
+            {
+                return;
+            }
+
+            int runId;
+            if (trackType == TrackType.Video)
+            {
+                if (_videoMuteRetryRunning)
+                {
+                    return;
+                }
+
+                _videoMuteRetryRunning = true;
+                runId = ++_videoMuteRetryRunId;
+            }
+            else
+            {
+                if (_audioMuteRetryRunning)
+                {
+                    return;
+                }
+
+                _audioMuteRetryRunning = true;
+                runId = ++_audioMuteRetryRunId;
+            }
+
+            RetryMuteStateAsync(trackType, runId).LogIfFailed();
+        }
+
+        private async Task RetryMuteStateAsync(TrackType trackType, int runId)
+        {
+            var retryToken = EnsureMuteRetryToken();
+            try
+            {
+                while (CanSyncMuteState && !IsMuteStateSynced(trackType))
+                {
+                    try
+                    {
+                        await DelayAsync(MuteStateRetryDelay, retryToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+
+                    if (!CanSyncMuteState || IsMuteStateSynced(trackType) || retryToken.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
+                    var enabled = trackType == TrackType.Video
+                        ? IsPublisherVideoPublished
+                        : IsPublisherAudioPublished;
+                    var generation = trackType == TrackType.Video ? _videoMuteGeneration : _audioMuteGeneration;
+                    _logs.Warning("[Mute] Retrying " + trackType + " muted=" + !enabled + " generation="
+                                  + generation);
+                    try
+                    {
+                        await SendMuteStateIfLatestAsync(trackType, enabled, generation, retryToken);
+                    }
+                    catch (Exception e) when (!retryToken.IsCancellationRequested)
+                    {
+                        _logs.Warning("[Mute] Retrying " + trackType + " mute state failed: " + e.Message);
+                    }
+                }
+            }
+            finally
+            {
+                var isCurrentRun = trackType == TrackType.Video
+                    ? runId == _videoMuteRetryRunId
+                    : runId == _audioMuteRetryRunId;
+                if (isCurrentRun)
+                {
+                    if (trackType == TrackType.Video)
+                    {
+                        _videoMuteRetryRunning = false;
+                    }
+                    else
+                    {
+                        _audioMuteRetryRunning = false;
+                    }
+
+                    if (!retryToken.IsCancellationRequested && CanSyncMuteState && !IsMuteStateSynced(trackType))
+                    {
+                        ScheduleMuteStateRetry(trackType);
+                    }
+                }
+            }
+        }
+
+        private CancellationToken EnsureMuteRetryToken()
+        {
+            if (_muteRetryCts == null)
+            {
+                _muteRetryCts = new CancellationTokenSource();
+            }
+
+            return _muteRetryCts.Token;
+        }
+
+        private void CancelMuteStateRetry()
+        {
+            if (_muteRetryCts == null)
+            {
+                return;
+            }
+
+            // Keep the source alive until the retry loop observes cancellation.
+            _muteRetryCts.Cancel();
+            _muteRetryCts = null;
         }
 
         /// <summary>

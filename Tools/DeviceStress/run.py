@@ -54,7 +54,9 @@ def copy_ios_container(device, bundle, source, dest, write=False, timeout=IOS_CO
                 raise subprocess.TimeoutExpired(["devicectl"], timeout)
             attempt_timeout = min(timeout, remaining)
         try:
-            return _copy_ios_container_once(device, bundle, source, dest, write, attempt_timeout)
+            return _copy_ios_container_once(
+                device, bundle, source, dest, write, attempt_timeout, deadline=deadline,
+            )
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
             last = exc
             if attempt >= attempts:
@@ -66,12 +68,21 @@ def copy_ios_container(device, bundle, source, dest, write=False, timeout=IOS_CO
     raise last
 
 
-def _copy_ios_container_once(device, bundle, source, dest, write, timeout):
+def _copy_ios_container_once(device, bundle, source, dest, write, timeout, deadline=None):
     dest_path = Path(dest)
     if not write:
         dest_path.unlink(missing_ok=True)
         dest_path.parent.mkdir(parents=True, exist_ok=True)
     ctl_timeout = max(1, int(timeout))
+    comm_timeout = ctl_timeout + 2
+    wait_timeout = 3
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining < 0.1:
+            raise subprocess.TimeoutExpired(["devicectl"], timeout)
+        ctl_timeout = max(1, min(ctl_timeout, int(remaining)))
+        comm_timeout = min(comm_timeout, remaining)
+        wait_timeout = min(wait_timeout, max(1.0, remaining))
     args = [
         "xcrun", "devicectl", "--timeout", str(ctl_timeout),
         "device", "copy", "to" if write else "from",
@@ -84,10 +95,10 @@ def _copy_ios_container_once(device, bundle, source, dest, write, timeout):
             args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
         )
         try:
-            out, err = proc.communicate(timeout=ctl_timeout + 2)
+            out, err = proc.communicate(timeout=comm_timeout)
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=3)
+            proc.wait(timeout=wait_timeout)
             raise
     if proc.returncode != 0:
         raise subprocess.CalledProcessError(proc.returncode, args, out, err)
@@ -219,8 +230,7 @@ class Stress:
                         raise Stop("stimulus playback failed")
                     sound = subprocess.Popen(["afplay", "-v", "0.3", self.args.stimulus],
                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                remaining = end - time.monotonic()
-                pair = [device.read(budget=remaining) for device in self.devices]
+                pair = [device.read(budget=end - time.monotonic()) for device in self.devices]
                 if all(pair) and time.monotonic() <= end:
                     # Either file may predate the action. Require both to refresh before sampling.
                     if baseline is None:

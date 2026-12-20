@@ -365,6 +365,7 @@ class ShortRun:
         self.syslog_lock = threading.Lock()
         self.reader_threads = []
         self.file_head = ""
+        self.ios_text = ""
 
     def log(self, msg):
         line = utc_now() + " " + msg
@@ -451,12 +452,14 @@ class ShortRun:
         detail = ((text or "").strip().replace("\n", " "))
         return "file=%s dest=ios-poll.txt %s" % (self.ios_log_name, detail[:140])
 
-    def poll_ios(self, force=False):
+    def poll_ios(self, force=False, budget=None):
         now = self.now()
         interval = self.poll_interval
         if self.copy_failures:
             interval = max(interval, min(8.0, 2.0 * self.copy_failures))
         if not force and now - self.ios_poll_at < interval:
+            return True
+        if budget is not None and budget < 1:
             return True
         if not self.copy_lock.acquire(blocking=False):
             return False
@@ -464,7 +467,7 @@ class ShortRun:
         dest = self.directory / "ios-poll.txt"
         try:
             try:
-                result = self.copy_session_log(dest)
+                result = self.copy_session_log(dest, budget=budget)
             except subprocess.TimeoutExpired:
                 self.copy_failures += 1
                 self.log("ios-copy-timeout " + self.copy_detail(""))
@@ -486,19 +489,25 @@ class ShortRun:
                 self.log("ios-read-failed")
                 return False
             self.copy_failures = 0
-            same_prefix = (not self.file_head) or data.startswith(self.file_head)
-            rewritten = bool(self.file_head) and not same_prefix
-            if rewritten or len(data) < self.ios_seen:
-                self.log("ios events file truncated; reading from the start")
-                self.ios_seen = 0
-                self.file_head = ""
             end = data.rfind("\n") + 1
+            complete = data[:end]
+            if self.ios_text:
+                if complete == self.ios_text or (self.ios_text.startswith(complete) and complete):
+                    # Same snapshot, or a shorter prefix of what was already
+                    # ingested. A truncated copy must not replay old lines as fresh.
+                    return True
+                if not complete.startswith(self.ios_text):
+                    self.log("ios events file truncated; reading from the start")
+                    self.ios_seen = 0
+                    self.file_head = ""
+                    self.ios_text = ""
             if end <= self.ios_seen:
                 return True
             if not self.file_head:
                 self.file_head = data[:80]
             chunk = data[self.ios_seen:end]
             self.ios_seen = end
+            self.ios_text = complete
             host_t = self.now()
             for line in chunk.splitlines():
                 self.logs.add("ios", line, host_t)
@@ -510,19 +519,23 @@ class ShortRun:
                 pass
             self.copy_lock.release()
 
-    def copy_ios_file(self, name, dest):
+    def copy_ios_file(self, name, dest, budget=None):
         from run import IOS_COPY_BUDGET, copy_ios_container
+        if budget is None:
+            budget = IOS_COPY_BUDGET
+        else:
+            budget = min(float(budget), IOS_COPY_BUDGET)
         return copy_ios_container(
             self.args.ios, self.args.bundle, "Documents/" + name, dest,
-            budget=IOS_COPY_BUDGET,
+            budget=budget,
         )
 
-    def copy_session_log(self, dest):
+    def copy_session_log(self, dest, budget=None):
         if self.copy_ios_fn:
             return self.copy_ios_fn(dest)
         from run import IOS_SESSION_LOG
         try:
-            result = self.copy_ios_file(self.ios_log_name, dest)
+            result = self.copy_ios_file(self.ios_log_name, dest, budget=budget)
         except subprocess.CalledProcessError:
             # Fall back only before the events file has been copied once. An
             # empty successful read still counts, so a later copy error must
@@ -534,10 +547,11 @@ class ShortRun:
             ):
                 raise
             self.ios_log_fallback_done = True
-            result = self.copy_ios_file(IOS_SESSION_LOG, dest)
+            result = self.copy_ios_file(IOS_SESSION_LOG, dest, budget=budget)
             self.ios_log_name = IOS_SESSION_LOG
             self.ios_seen = 0
             self.file_head = ""
+            self.ios_text = ""
             self.log("ios-log-fallback session log")
             return result
         if self.ios_log_name != IOS_SESSION_LOG:
@@ -547,7 +561,7 @@ class ShortRun:
     def wait_until(self, pred, timeout, poll=0.4):
         end = self.now() + timeout
         while self.now() < end:
-            self.poll_ios()
+            self.poll_ios(budget=end - self.now())
             if pred():
                 return True
             self.sleep(poll)
@@ -557,7 +571,7 @@ class ShortRun:
     def hold(self, seconds):
         end = self.now() + seconds
         while self.now() < end:
-            self.poll_ios()
+            self.poll_ios(budget=end - self.now())
             self.sleep(0.4)
 
     def mark_remote(self):
@@ -668,50 +682,65 @@ class ShortRun:
         joined_same_at = None
         media_rc = None
         pending_deadline = None
-        while self.now() < end_safety:
-            # Once the settle window is known, sample RTP before another iOS
-            # events copy. A hung copy must not eat the remaining gate time.
-            if pending_deadline is None or media_rc is not None:
-                self.poll_ios()
-            failed = self.logs.command_failed(t0)
-            if failed and not (failed["fields"].get("error") == "not-joined" and "cold" in step):
-                self.fail(step, session_before, "command-failed " + failed["raw"])
+
+        def settle_window():
+            nonlocal joined_same_at
             local = self.logs.local()
-            remote = self.logs.remote()
             left = self.logs.event_since(t0, "participant-left", self.logs.user)
             joined = self.logs.event_since(t0, "participant-joined", self.logs.user)
             session_now = local["fields"].get("session", "") if local else ""
             changed = bool(session_now and session_before and session_now != session_before) or bool(left)
-            now = self.now()
+            if kind == "track":
+                return t0 + 10, local, changed
+            if changed:
+                if joined:
+                    return joined[0]["t"] + 45, local, changed
+                if (
+                    local
+                    and local["fields"].get("state") == "Joined"
+                    and session_now
+                    and session_now != session_before
+                ):
+                    # Android already rejoined. Start the window even if the
+                    # iOS events copy is down so the media gate still runs.
+                    return local["t"] + 45, local, changed
+                return None, local, changed
+            if (
+                local
+                and local["fields"].get("state") == "Joined"
+                and local["fields"].get("paused", "0") == "0"
+                and local["t"] >= t0
+            ):
+                if joined_same_at is None:
+                    joined_same_at = local["t"]
+            if joined_same_at is None:
+                return None, local, changed
+            extra = 20 if kind == "background" else 15
+            return joined_same_at + extra, local, changed
+
+        while self.now() < end_safety:
+            # Compute the settle window from Android state before another iOS
+            # events copy. A hung copy must not eat the remaining gate time.
+            failed = self.logs.command_failed(t0)
+            if failed and not (failed["fields"].get("error") == "not-joined" and "cold" in step):
+                self.fail(step, session_before, "command-failed " + failed["raw"])
             deadline = pending_deadline
+            local = self.logs.local()
+            remote = self.logs.remote()
+            changed = False
             if deadline is None:
-                if kind == "track":
-                    deadline = t0 + 10
-                elif changed:
-                    if joined:
-                        deadline = joined[0]["t"] + 45
-                    elif (
-                        local
-                        and local["fields"].get("state") == "Joined"
-                        and session_now
-                        and session_now != session_before
-                    ):
-                        # Android already rejoined. Start the window even if the
-                        # iOS events copy is down so the media gate still runs.
-                        deadline = local["t"] + 45
-                else:
-                    if (
-                        local
-                        and local["fields"].get("state") == "Joined"
-                        and local["fields"].get("paused", "0") == "0"
-                        and local["t"] >= t0
-                    ):
-                        if joined_same_at is None:
-                            joined_same_at = local["t"]
-                    if joined_same_at is not None:
-                        extra = 20 if kind == "background" else 15
-                        deadline = joined_same_at + extra
+                deadline, local, changed = settle_window()
                 pending_deadline = deadline
+            else:
+                _, local, changed = settle_window()
+            now = self.now()
+            if deadline is None or media_rc is not None:
+                self.poll_ios(budget=end_safety - self.now())
+                deadline, local, changed = settle_window()
+                if pending_deadline is None:
+                    pending_deadline = deadline
+                remote = self.logs.remote()
+                now = self.now()
             if deadline is not None and media_rc is None:
                 remaining = deadline - self.now()
                 if remaining < 1:
@@ -727,7 +756,7 @@ class ShortRun:
             if deadline and now > deadline and media_rc == 0 and not match:
                 grace = self.now() + 5
                 while self.now() < grace:
-                    self.poll_ios()
+                    self.poll_ios(budget=grace - self.now())
                     remote = self.logs.remote()
                     local = self.logs.local()
                     match = flags_ok(remote, want_audio, want_video) and fresher(remote, marker)
@@ -859,7 +888,7 @@ class ShortRun:
 
         failed = None
         while self.now() < end:
-            self.poll_ios()
+            self.poll_ios(budget=end - self.now())
             failed = self.logs.command_failed(t_join)
             if joined():
                 failed = None
@@ -1016,7 +1045,7 @@ class ShortRun:
         self.adbtest("audio", "0")
         self.adbtest("video", "0")
         while self.now() < offline_at + 3:
-            self.poll_ios()
+            self.poll_ios(budget=offline_at + 3 - self.now())
             self.sleep(0.4)
         self.radio_set(False)
         t_on = self.now()
@@ -1045,7 +1074,7 @@ class ShortRun:
         self.adbtest("audio", "1")
         self.adbtest("video", "1")
         while self.now() < offline_at + 3:
-            self.poll_ios()
+            self.poll_ios(budget=offline_at + 3 - self.now())
             self.sleep(0.4)
         self.radio_set(False)
         t_on = self.now()
@@ -1181,7 +1210,7 @@ class ShortRun:
         for kind, value in offline_cmds:
             self.adbtest(kind, str(value))
         while self.now() < offline_at + seconds:
-            self.poll_ios()
+            self.poll_ios(budget=offline_at + seconds - self.now())
             self.sleep(0.4)
         self.radio_set(False)
         return self.now()
@@ -1797,7 +1826,7 @@ class ShortRun:
             raise StopRun("inconclusive", "P1 ios events copy failed")
         end = self.now() + 15
         while self.now() < end:
-            self.poll_ios()
+            self.poll_ios(budget=end - self.now())
             self.logs.lock_user()
             if self.logs.local() and self.logs.remote():
                 break

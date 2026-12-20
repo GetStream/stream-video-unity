@@ -150,7 +150,8 @@ class MidRunTests(unittest.TestCase):
                 patch("run.time.sleep"):
             with self.assertRaises(TimeoutExpired):
                 runner.copy_session_log(dest)
-        self.assertEqual(hung.timeout, 32)
+        self.assertLessEqual(hung.timeout, 32)
+        self.assertGreater(hung.timeout, 30)
         self.assertTrue(popen.call_args.kwargs.get("start_new_session"))
         self.assertIn("Documents/adbtest-events", popen.call_args.args[0])
         self.assertIn("--timeout", popen.call_args.args[0])
@@ -423,7 +424,7 @@ class MidRunTests(unittest.TestCase):
         self.assertEqual(runner.logs.latest("ios", "remote")["fields"].get("session"), "sessA")
         self.assertFalse(any("truncated" in line for line in runner.preamble))
 
-    def test_shrunk_events_file_with_matching_prefix_is_reread(self):
+    def test_shrunk_events_file_with_matching_prefix_is_not_replayed(self):
         clock = Clock()
         phone = Phone(clock)
         directory = tempfile.TemporaryDirectory()
@@ -435,7 +436,8 @@ class MidRunTests(unittest.TestCase):
             "[12/18/2026 4:00:03 PM] ADBTEST event name=participant-left user=android-user session=sessA\n"
         )
         shrunk = first[:80]
-        snapshots = [first, shrunk]
+        grown = first + "[12/18/2026 4:00:04 PM] ADBTEST event name=participant-joined user=android-user session=sessA\n"
+        snapshots = [first, shrunk, grown]
         index = [0]
 
         def copy_ios(dest):
@@ -451,11 +453,72 @@ class MidRunTests(unittest.TestCase):
         )
         self.addCleanup(runner.cleanup)
         self.assertTrue(runner.poll_ios())
-        self.assertGreater(runner.ios_seen, len(shrunk))
+        seen = runner.ios_seen
+        self.assertGreater(seen, len(shrunk))
+        self.assertTrue(runner.poll_ios())
+        self.assertEqual(runner.ios_seen, seen)
+        self.assertFalse(any("truncated" in line for line in runner.preamble))
+        names = [item["fields"].get("name") for item in runner.logs.snapshot() if item["kind"] == "event"]
+        self.assertEqual(names.count("hook-ready"), 1)
+        self.assertTrue(runner.poll_ios())
+        names = [item["fields"].get("name") for item in runner.logs.snapshot() if item["kind"] == "event"]
+        self.assertEqual(names.count("hook-ready"), 1)
+        self.assertEqual(names.count("participant-joined"), 1)
+
+    def test_empty_events_file_reset_is_reread(self):
+        clock = Clock()
+        phone = Phone(clock)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        snapshots = [
+            "[12/18/2026 4:00:01 PM] ADBTEST event name=hook-ready\n"
+            "[12/18/2026 4:00:02 PM] ADBTEST remote user=android-user session=sessA audio=1 "
+            "video=1 audioTrack=1 videoTrack=1 audioEnabled=1 videoEnabled=1 videoPausedByServer=0\n",
+            "",
+            "[12/18/2026 4:10:01 PM] ADBTEST event name=hook-ready\n"
+            "[12/18/2026 4:10:02 PM] ADBTEST remote user=android-user session=sessB audio=1 "
+            "video=1 audioTrack=1 videoTrack=1 audioEnabled=1 videoEnabled=1 videoPausedByServer=0\n",
+        ]
+        index = [0]
+
+        def copy_ios(dest):
+            dest.write_text(snapshots[min(index[0], len(snapshots) - 1)], encoding="utf-8")
+            index[0] += 1
+            from subprocess import CompletedProcess
+            return CompletedProcess(["copy"], 0, "", "")
+
+        runner = ShortRun(
+            namespace(), directory.name, "6000.0.0f1",
+            now=clock.now, sleep=clock.sleep, adb=phone.adb, copy_ios=copy_ios,
+            follow_logcat=False, poll_interval=0, echo=False, mode="mid",
+        )
+        self.addCleanup(runner.cleanup)
+        self.assertTrue(runner.poll_ios())
+        self.assertEqual(runner.logs.latest("ios", "remote")["fields"].get("session"), "sessA")
         self.assertTrue(runner.poll_ios())
         self.assertTrue(any("truncated" in line for line in runner.preamble))
-        names = [item["fields"].get("name") for item in runner.logs.snapshot() if item["kind"] == "event"]
-        self.assertGreaterEqual(names.count("hook-ready"), 2)
+        self.assertTrue(runner.poll_ios())
+        self.assertEqual(runner.logs.latest("ios", "remote")["fields"].get("session"), "sessB")
+
+    def test_track_settle_runs_the_gate_before_a_slow_ios_copy(self):
+        clock, phone, runner = self.seeded_runner()
+        seen = []
+
+        def media(step, want_audio, want_video, seconds):
+            del step, want_audio, want_video
+            seen.append(seconds)
+            return 0
+
+        def slow_copy(dest):
+            clock.sleep(32)
+            return phone.copy_ios(dest)
+
+        runner.media_fn = media
+        marker = runner.mark_remote()
+        runner.copy_ios_fn = slow_copy
+        runner.settle("S8", 1, 1, "track", runner.now(), runner.current_session(), marker)
+        self.assertTrue(seen)
+        self.assertGreaterEqual(seen[0], 9)
 
     def test_failing_settle_gate_polls_ios_once(self):
         def media(step, want_audio, want_video, seconds):

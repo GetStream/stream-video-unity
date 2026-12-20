@@ -78,11 +78,11 @@ python3 -B Tools/DeviceStress/run.py --mode full \
 `Debug.Log` is not in `idevicesyslog` on the test iPhone; the command reads
 `Documents/adbtest-events`, and falls back to the Unity session log only if
 that events file cannot be read at the start. Each iOS copy uses a
-30-second timeout and retries while time remains. A later copy error is
-inconclusive, not a track failure. The command runs P1–P9 and the mode
-steps, chooses airplane or svc, reuses the media check, and writes filtered
-logs under `Builds/AdbTest/logs/`. When it exits, report from that host log
-and stop.
+30-second timeout and retries a CoreDevice error while time remains.
+A later copy error is inconclusive, not a track failure. The command
+runs P1–P9 and the mode steps, chooses airplane or svc, reuses the media
+check, and writes filtered logs under `Builds/AdbTest/logs/`. When it
+exits, report from that host log and stop.
 
 Exit 0 passed, including a cap that finished the open settle. Exit 1 failed.
 Exit 2 is inconclusive.

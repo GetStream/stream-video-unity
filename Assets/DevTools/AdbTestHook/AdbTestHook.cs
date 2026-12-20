@@ -755,7 +755,7 @@ namespace StreamVideo.DevTools
             return true;
         }
 
-        private static string ReadStoredCallId()
+        private string ReadStoredCallId()
         {
             try
             {
@@ -768,7 +768,7 @@ namespace StreamVideo.DevTools
             }
         }
 
-        private static void RememberCallId(string callId)
+        private void RememberCallId(string callId)
         {
             try
             {

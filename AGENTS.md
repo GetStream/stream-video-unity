@@ -12,3 +12,7 @@ This repository is public. Every commit, and every pull request, even a closed o
 - logs, configs or command output from those systems.
 
 The public API, as the SDK uses it, is fine. Tooling and agent skills that need backend internals, such as running the backend locally, belong in a private repository. If a change needs such details, stop and ask instead of committing them.
+
+## Vendored WebRTC package
+
+`Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc` is a copy of the WebRTC fork. Do not edit that package in this repository first. Follow `.cursor/rules/vendored-webrtc-package.mdc`.

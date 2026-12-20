@@ -2,7 +2,8 @@ import io
 import signal
 import tempfile
 import unittest
-from subprocess import TimeoutExpired
+from pathlib import Path
+from subprocess import CalledProcessError, TimeoutExpired
 from unittest.mock import patch
 
 from run import main
@@ -141,13 +142,41 @@ class MidRunTests(unittest.TestCase):
 
         hung = HungProc()
         dest = directory.name + "/ios-poll.txt"
-        with patch("short_mode.subprocess.Popen", return_value=hung) as popen, \
-                patch("short_mode.os.killpg") as killpg:
+        with patch("run.subprocess.Popen", return_value=hung) as popen, \
+                patch("run.os.killpg") as killpg:
             with self.assertRaises(TimeoutExpired):
                 runner.copy_session_log(dest)
         self.assertEqual(hung.timeout, 20)
         self.assertTrue(popen.call_args.kwargs.get("start_new_session"))
+        self.assertIn("Documents/adbtest-events", popen.call_args.args[0])
         killpg.assert_called_once_with(4242, signal.SIGKILL)
+
+    def test_missing_events_file_falls_back_to_the_session_log(self):
+        clock = Clock()
+        phone = Phone(clock)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        runner = ShortRun(
+            namespace(), directory.name, "6000.0.0f1",
+            now=clock.now, sleep=clock.sleep, adb=phone.adb, follow_logcat=False,
+            poll_interval=0, echo=False, mode="mid",
+        )
+        self.addCleanup(runner.cleanup)
+        dest = Path(directory.name) / "ios-poll.txt"
+        calls = []
+
+        def fake_copy(device, bundle, source, dest_path, write=False, timeout=10):
+            del device, bundle, write, timeout
+            calls.append(source)
+            if source.endswith("adbtest-events"):
+                raise CalledProcessError(1, ["copy"], "", "missing")
+            Path(dest_path).write_text("[12/18/2026 4:00:01 PM] ADBTEST event name=hook-ready\n", encoding="utf-8")
+            return None
+
+        with patch("run.copy_ios_container", side_effect=fake_copy):
+            runner.copy_session_log(dest)
+        self.assertEqual(calls, ["Documents/adbtest-events", "Documents/unity_session_logs_43534.txt"])
+        self.assertEqual(runner.ios_log_name, "unity_session_logs_43534.txt")
 
     def test_m5d_radio_cut_is_eight_seconds_from_offline(self):
         code, phone, host, _, _ = self.run_mode("mid", pause_delay=3)

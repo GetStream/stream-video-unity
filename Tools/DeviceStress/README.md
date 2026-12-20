@@ -36,9 +36,11 @@ Short, mid, and long run on phones that are already in the same call. Each
 command appends `adbtest-cmd`, cuts the Android radio, applies the spec settle
 windows, writes filtered logs under `Builds/AdbTest/logs/`, and calls the media
 check above for each foreground settle. iOS `ADBTEST` lines are read from the
-Unity session log `Documents/unity_session_logs_43534.txt`, because that phone's
-syslog does not carry Unity `Debug.Log`. Do not write a runner under
-`Builds/AdbTest/logs/`.
+hook file `Documents/adbtest-events`. Older builds fall back to
+`Documents/unity_session_logs_43534.txt`, because that phone's syslog does not
+carry Unity `Debug.Log`. Do not write a runner under `Builds/AdbTest/logs/`.
+A lost iOS file copy is inconclusive, not a track failure. Rebuild both players
+after a hook change so `adbtest-events` exists.
 
 ```sh
 python3 -B Tools/DeviceStress/run.py --mode short \

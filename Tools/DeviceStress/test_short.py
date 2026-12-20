@@ -39,7 +39,7 @@ class Clock:
 def namespace():
     return SimpleNamespace(
         android="phone", ios="tablet", package="example.app", bundle="example.app",
-        stimulus=None, ios_udid=None, ios_log="unity_session_logs_43534.txt", unity=None,
+        stimulus=None, ios_udid=None, ios_log="adbtest-events", unity=None,
         check_only=False, muted=[], settle_seconds=60, repeats=10, soak_minutes=15,
         ios_network=None, log_dir=None,
     )

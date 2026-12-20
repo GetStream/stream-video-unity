@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using StreamVideo.Core.StatefulModels;
@@ -15,10 +16,13 @@ namespace StreamVideo.DevTools
     /// and it lives outside <c>Packages/StreamVideo</c>, so it never ships to customers.
     /// The host sends a command by appending one line, <c>&lt;id&gt; &lt;cmd&gt; [0|1]</c>, to <see cref="CommandFileName"/>
     /// in <see cref="Application.persistentDataPath"/>. Every new line is applied once, in order.
+    /// Every <c>ADBTEST</c> line is also appended to <see cref="EventsFileName"/> so the host can
+    /// copy a small probe file instead of the Unity session log.
     /// </summary>
     internal sealed class AdbTestHook : MonoBehaviour
     {
         public const string CommandFileName = "adbtest-cmd";
+        public const string EventsFileName = "adbtest-events";
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void Bootstrap()
@@ -45,7 +49,9 @@ namespace StreamVideo.DevTools
         private string _actionPath;
         private bool _commandFailed;
         private string _commandFilePath;
+        private string _eventsPath;
         private long _commandFileOffset;
+        private bool _loggedEventWriteFailure;
         private string _lastCallId = "";
         private float _nextHeartbeat;
         private float _nextCommandPoll;
@@ -60,6 +66,8 @@ namespace StreamVideo.DevTools
         private void Awake()
         {
             _commandFilePath = Path.Combine(Application.persistentDataPath, CommandFileName);
+            _eventsPath = Path.Combine(Application.persistentDataPath, EventsFileName);
+            ResetEventsFile();
             _actionPath = Path.Combine(Application.persistentDataPath, "adbtest-action");
             try
             {
@@ -96,7 +104,7 @@ namespace StreamVideo.DevTools
         {
             _paused = paused;
             _probe?.Pause(paused);
-            Debug.Log("ADBTEST event name=pause value=" + Bit(paused));
+            ProbeLog("ADBTEST event name=pause value=" + Bit(paused));
         }
 
         private void OnDestroy()
@@ -139,7 +147,7 @@ namespace StreamVideo.DevTools
                 OnCallStarted(_app.Client.ActiveCall);
             }
 
-            Debug.Log("ADBTEST event name=hook-ready");
+            ProbeLog("ADBTEST event name=hook-ready");
         }
 
         private void OnCallStarted(IStreamCall call)
@@ -329,7 +337,7 @@ namespace StreamVideo.DevTools
             switch (cmd)
             {
                 case "status":
-                    Debug.Log("ADBTEST event name=command cmd=status enabled=na");
+                    ProbeLog("ADBTEST event name=command cmd=status enabled=na");
                     LogLocal();
                     LogRemotes();
                     break;
@@ -369,7 +377,7 @@ namespace StreamVideo.DevTools
                 return;
             }
 
-            Debug.Log("ADBTEST event name=command cmd=" + cmd + " enabled=" + Bit(enabled));
+            ProbeLog("ADBTEST event name=command cmd=" + cmd + " enabled=" + Bit(enabled));
             try
             {
                 if (audio)
@@ -396,7 +404,7 @@ namespace StreamVideo.DevTools
                 return;
             }
 
-            Debug.Log("ADBTEST event name=command cmd=leave enabled=na");
+            ProbeLog("ADBTEST event name=command cmd=leave enabled=na");
             _leaveDuringJoin = _joinBusy;
             var activeCall = client.ActiveCall;
             if (activeCall == null)
@@ -458,7 +466,7 @@ namespace StreamVideo.DevTools
             }
 
             var callId = _lastCallId;
-            Debug.Log("ADBTEST event name=command cmd=join enabled=na");
+            ProbeLog("ADBTEST event name=command cmd=join enabled=na");
             _joinBusy = true;
             _leaveDuringJoin = false;
             try
@@ -509,7 +517,7 @@ namespace StreamVideo.DevTools
                 return;
             }
 
-            Debug.Log("ADBTEST event name=command cmd=flip-camera enabled=na");
+            ProbeLog("ADBTEST event name=command cmd=flip-camera enabled=na");
             try
             {
                 var before = _app.Client.VideoDeviceManager.SelectedDevice;
@@ -557,7 +565,7 @@ namespace StreamVideo.DevTools
             var session = local != null && local.SessionId != null ? local.SessionId : "";
             var audioWanted = client != null && client.AudioDeviceManager.IsEnabled;
             var videoWanted = client != null && client.VideoDeviceManager.IsEnabled;
-            Debug.Log(
+            ProbeLog(
                 "ADBTEST local call=" + MediaProbe.Alias(callId)
                 + " state=" + _probe.State
                 + " session=" + MediaProbe.Alias(session)
@@ -586,7 +594,7 @@ namespace StreamVideo.DevTools
 
                 var audioTrack = participant.AudioTrack;
                 var videoTrack = participant.VideoTrack;
-                Debug.Log(
+                ProbeLog(
                     "ADBTEST remote user=" + MediaProbe.Alias(participant.UserId)
                     + " session=" + MediaProbe.Alias(participant.SessionId)
                     + " audio=" + Bit(participant.IsAudioEnabled)
@@ -606,7 +614,7 @@ namespace StreamVideo.DevTools
                 return;
             }
 
-            Debug.Log(
+            ProbeLog(
                 "ADBTEST event name=participant-joined user=" + MediaProbe.Alias(participant.UserId)
                 + " session=" + MediaProbe.Alias(participant.SessionId));
             Watch(participant);
@@ -620,7 +628,7 @@ namespace StreamVideo.DevTools
                 return;
             }
 
-            Debug.Log("ADBTEST event name=participant-left user=" + MediaProbe.Alias(userId)
+            ProbeLog("ADBTEST event name=participant-left user=" + MediaProbe.Alias(userId)
                 + " session=" + MediaProbe.Alias(sessionId));
         }
 
@@ -698,7 +706,7 @@ namespace StreamVideo.DevTools
                 line += " enabled=" + Bit(enabled);
             }
 
-            Debug.Log(line);
+            ProbeLog(line);
         }
 
         private static bool TryParseCommand(string content, out string cmd, out bool hasEnabled, out bool enabled)
@@ -755,7 +763,7 @@ namespace StreamVideo.DevTools
             }
             catch (Exception)
             {
-                Debug.LogWarning("ADBTEST event name=preferences-read-failed");
+                ProbeLogWarning("ADBTEST event name=preferences-read-failed");
                 return "";
             }
         }
@@ -775,7 +783,7 @@ namespace StreamVideo.DevTools
             catch (Exception)
             {
                 // This process still has the id in memory. command-failed would stop the run.
-                Debug.LogWarning("ADBTEST event name=preferences-write-failed");
+                ProbeLogWarning("ADBTEST event name=preferences-write-failed");
             }
         }
 
@@ -822,7 +830,60 @@ namespace StreamVideo.DevTools
         private void CommandFailed(string cmd, string error)
         {
             _commandFailed = true;
-            Debug.Log("ADBTEST event name=command-failed cmd=" + cmd + " error=" + error);
+            ProbeLog("ADBTEST event name=command-failed cmd=" + cmd + " error=" + error);
+        }
+
+        private void ProbeLog(string line)
+        {
+            Debug.Log(line);
+            AppendEvent(line);
+        }
+
+        private void ProbeLogWarning(string line)
+        {
+            Debug.LogWarning(line);
+            AppendEvent(line);
+        }
+
+        private void ResetEventsFile()
+        {
+            try
+            {
+                File.WriteAllText(_eventsPath, "");
+            }
+            catch (IOException)
+            {
+                _eventsPath = null;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                _eventsPath = null;
+            }
+        }
+
+        private void AppendEvent(string line)
+        {
+            if (string.IsNullOrEmpty(_eventsPath) || string.IsNullOrEmpty(line))
+            {
+                return;
+            }
+
+            try
+            {
+                var stamp = DateTime.Now.ToString("M/d/yyyy h:mm:ss tt", CultureInfo.InvariantCulture);
+                File.AppendAllText(_eventsPath, "[" + stamp + "] " + line + "\n");
+                _loggedEventWriteFailure = false;
+            }
+            catch (Exception)
+            {
+                if (_loggedEventWriteFailure)
+                {
+                    return;
+                }
+
+                _loggedEventWriteFailure = true;
+                Debug.LogWarning("ADBTEST event name=events-write-failed");
+            }
         }
 
         private static string Bit(bool value) => value ? "1" : "0";

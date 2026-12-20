@@ -2,18 +2,17 @@
 """Spec short, mid, and long from docs/specs/2026-12-16-android-adb-call-recovery-stress.md.
 
 Android is driven with adb. iOS stays in the foreground. Unity Debug.Log on the
-test iPhone is not in idevicesyslog, so iOS ADBTEST lines come from the app's
-Unity session log. The syslog capture is optional and filtered the same way.
+test iPhone is not in idevicesyslog, so iOS ADBTEST lines come from the hook
+events file `Documents/adbtest-events`. Older builds fall back to the Unity
+session log. The syslog capture is optional and filtered the same way.
 
 Foreground settles call the media check in run.py. This module does not start
 a second copy of the long media sequence.
 """
 
 import datetime
-import os
 import re
 import shutil
-import signal
 import subprocess
 import threading
 import time
@@ -359,6 +358,8 @@ class ShortRun:
         self.ios_seen = 0
         self.ios_poll_at = 0
         self.copy_failures = 0
+        self.ios_log_name = getattr(args, "ios_log", None) or "adbtest-events"
+        self.ios_log_fallback_done = self.ios_log_name != "adbtest-events"
         self.copy_lock = threading.Lock()
         self.syslog_lock = threading.Lock()
         self.reader_threads = []
@@ -447,7 +448,10 @@ class ShortRun:
 
     def poll_ios(self):
         now = self.now()
-        if now - self.ios_poll_at < self.poll_interval:
+        interval = self.poll_interval
+        if self.copy_failures:
+            interval = max(interval, min(8.0, 2.0 * self.copy_failures))
+        if now - self.ios_poll_at < interval:
             return True
         if not self.copy_lock.acquire(blocking=False):
             return False
@@ -459,6 +463,11 @@ class ShortRun:
             except subprocess.TimeoutExpired:
                 self.copy_failures += 1
                 self.log("ios-copy-timeout")
+                return False
+            except subprocess.CalledProcessError as exc:
+                self.copy_failures += 1
+                detail = ((exc.stderr or exc.stdout or "").strip().replace("\n", " "))[:180]
+                self.log("ios-copy-failed " + detail)
                 return False
             if result.returncode != 0:
                 self.copy_failures += 1
@@ -475,7 +484,7 @@ class ShortRun:
                 head = data[:80]
                 if head == self.file_head:
                     return True
-                self.log("ios session log truncated; reading from the start")
+                self.log("ios events file truncated; reading from the start")
                 self.ios_seen = 0
                 self.file_head = ""
             end = data.rfind("\n") + 1
@@ -499,25 +508,23 @@ class ShortRun:
     def copy_session_log(self, dest):
         if self.copy_ios_fn:
             return self.copy_ios_fn(dest)
-        proc = subprocess.Popen(
-            [
-                "xcrun", "devicectl", "device", "copy", "from",
-                "--device", self.args.ios,
-                "--domain-type", "appDataContainer",
-                "--domain-identifier", self.args.bundle,
-                "--source", "Documents/" + self.args.ios_log,
-                "--destination", str(dest),
-                "--quiet",
-            ],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
-        )
+        from run import IOS_SESSION_LOG, copy_ios_container
         try:
-            out, err = proc.communicate(timeout=20)
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=3)
-            raise
-        return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+            result = copy_ios_container(
+                self.args.ios, self.args.bundle, "Documents/" + self.ios_log_name, dest, timeout=20,
+            )
+        except subprocess.CalledProcessError:
+            if self.ios_log_fallback_done or self.ios_log_name == IOS_SESSION_LOG:
+                raise
+            self.ios_log_fallback_done = True
+            result = copy_ios_container(
+                self.args.ios, self.args.bundle, "Documents/" + IOS_SESSION_LOG, dest, timeout=20,
+            )
+            self.ios_log_name = IOS_SESSION_LOG
+            self.ios_seen = 0
+            self.file_head = ""
+            self.log("ios-log-fallback session log")
+        return result
 
     def wait_until(self, pred, timeout, poll=0.4):
         end = self.now() + timeout
@@ -683,8 +690,19 @@ class ShortRun:
                     why += " localState=" + local["fields"].get("state", "")
                 self.fail(step, session_before, why)
             if deadline and now > deadline + 40:
-                self.fail(step, session_before, "deadline and ios copy stayed down")
+                if self.copy_failures:
+                    self.inconclusive(step, session_before, "ios copy stayed down")
+                why = "deadline"
+                if remote:
+                    why += " last=" + remote["raw"]
+                else:
+                    why += " no-ios-remote"
+                if local:
+                    why += " localState=" + local["fields"].get("state", "")
+                self.fail(step, session_before, why)
             self.sleep(0.3)
+        if self.copy_failures:
+            self.inconclusive(step, session_before, "ios copy stayed down")
         self.fail(step, session_before, "safety-timeout")
 
     def radio_cut(self, seconds, paused=False):
@@ -1658,7 +1676,7 @@ class ShortRun:
             return
         binary = shutil.which("idevicesyslog")
         if not binary:
-            self.log("ios syslog skipped; session log is the ADBTEST source")
+            self.log("ios syslog skipped; events file is the ADBTEST source")
             return
         self.logs.syslog = subprocess.Popen(
             [binary, "-u", udid, "--no-colors", "-p", "StreamChatVideoSDK"],
@@ -1724,7 +1742,7 @@ class ShortRun:
         self.start_android()
         self.sleep(1)
         if not self.poll_ios():
-            raise StopRun("fail", "P1 ios session log copy failed")
+            raise StopRun("inconclusive", "P1 ios events copy failed")
         end = self.now() + 15
         while self.now() < end:
             self.poll_ios()
@@ -1735,17 +1753,21 @@ class ShortRun:
         local = self.logs.local()
         remote = self.logs.remote()
         if not local or not remote:
+            if self.copy_failures:
+                raise StopRun("inconclusive", "P1 ios events copy failed")
             raise StopRun("fail", "P1 streams did not show a local line and an ios remote line")
         ios_ready = False
         for item in self.logs.snapshot():
             if item["source"] == "ios" and item["fields"].get("name") == "hook-ready":
                 ios_ready = True
         if not ios_ready:
+            if self.copy_failures:
+                raise StopRun("inconclusive", "P1 ios events copy failed")
             raise StopRun("fail", "ios hook-ready missing")
         self.log("ios hook-ready confirmed")
         if self.follow_logcat and (self.logs.proc is None or self.logs.proc.poll() is not None):
             raise StopRun("fail", "P1 android logcat exited")
-        self.log("P1 android logcat and ios session log are moving")
+        self.log("P1 android logcat and ios events file are moving")
         self.verdict_row("P1", "pass", self.current_session(), "na", "streams live")
 
         t_status = self.now()

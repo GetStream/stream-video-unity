@@ -40,8 +40,9 @@ Do not append to `adbtest-cmd` yourself during the run.
 
 - One Android device in `adb devices -l`. If several are attached, ask which serial.
 - `adb logcat -d -s Unity:V` already contains `ADBTEST event name=hook-ready`,
-  and the iOS app's `Documents/unity_session_logs_43534.txt` does too. If
-  either is missing, stop. The define or the development build is wrong.
+  and the iOS app's `Documents/adbtest-events` does too. Older builds may
+  only have that line in `Documents/unity_session_logs_43534.txt`. If
+  neither iOS file has it, stop. The define or the development build is wrong.
 - Both phones are unlocked, in the same call, with mic and camera on. iOS
   stays in the foreground. Airplane mode starts off.
 - Python 3.9+, `adb`, and `xcrun devicectl`. See `Tools/DeviceStress/README.md`.
@@ -75,9 +76,10 @@ python3 -B Tools/DeviceStress/run.py --mode full \
 
 `--mode long` is the same as `--mode full`. `--ios-udid` is optional. Unity
 `Debug.Log` is not in `idevicesyslog` on the test iPhone; the command reads
-the Unity session log. The command runs P1–P9 and the mode steps, chooses
-airplane or svc, reuses the media check, and writes filtered logs under
-`Builds/AdbTest/logs/`. When it exits, report from that host log and stop.
+`Documents/adbtest-events`, and falls back to the Unity session log on older
+builds. The command runs P1–P9 and the mode steps, chooses airplane or svc,
+reuses the media check, and writes filtered logs under `Builds/AdbTest/logs/`.
+When it exits, report from that host log and stop.
 
 Exit 0 passed, including a cap that finished the open settle. Exit 1 failed.
 Exit 2 is inconclusive.

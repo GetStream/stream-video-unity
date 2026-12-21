@@ -91,7 +91,7 @@ namespace Unity.WebRTC
 
         internal VideoTrackSource m_source;
 
-        UnityVideoRenderer m_renderer;
+        internal UnityVideoRenderer m_renderer;
         VideoStreamTrackData m_data;
         IntPtr m_dataptr = IntPtr.Zero;
 
@@ -169,12 +169,17 @@ namespace Unity.WebRTC
         internal void UpdateTexture()
         {
             var texture = Texture;
-            if (texture == null)
+            if (texture == null && m_renderer?.PendingTexture == null)
                 return;
 
             m_source?.Update();
             if (m_renderer?.customTextureUpload == false)
+            {
                 m_renderer?.Update();
+                texture = Texture;
+                if (texture == null)
+                    return;
+            }
 
             var texturePtr = TexturePtr;
             if (m_data.ptrTexture != texturePtr)
@@ -442,14 +447,29 @@ namespace Unity.WebRTC
 
     internal class UnityVideoRenderer : IDisposable
     {
+        // Matches VideoTrackSource / ReplaceSourceTexture so the render thread finishes
+        // reading or uploading into a retired texture before Unity destroys it.
+        private const float DestroyTextureDelaySeconds = 0.1f;
+
+        // Upload into a replacement texture before publishing it so consumers never see an
+        // empty Texture2D or a resized stale buffer from the previous frame size.
+        internal const int PendingUploadsBeforePublish = 2;
+
         internal IntPtr self;
         private VideoStreamTrack track;
 
         internal uint id => NativeMethods.GetVideoRendererId(self);
         private bool disposed;
 
+        private Texture m_pendingTexture;
+        private IntPtr m_pendingTexturePtr;
+        private int m_pendingUploadCount;
+
+        // Display texture returned by VideoStreamTrack.Texture. During an inbound resize this
+        // keeps pointing at the last live texture while Update() uploads into PendingTexture.
         public Texture Texture { get; private set; }
         public IntPtr TexturePtr { get; private set; }
+        internal Texture PendingTexture => m_pendingTexture;
         public bool customTextureUpload { get; private set; }
 
         public UnityVideoRenderer(VideoStreamTrack track, bool needFlip)
@@ -465,6 +485,27 @@ namespace Unity.WebRTC
 
         public void Update()
         {
+            if (disposed)
+                return;
+
+            if (m_pendingTexture != null)
+            {
+                WebRTC.Context.UpdateRendererTexture(id, m_pendingTexture);
+                m_pendingUploadCount++;
+                if (m_pendingUploadCount >= PendingUploadsBeforePublish)
+                {
+                    PublishPendingTexture();
+                }
+                return;
+            }
+
+            if (!ReferenceEquals(m_pendingTexture, null))
+            {
+                m_pendingTexture = null;
+                m_pendingTexturePtr = IntPtr.Zero;
+                m_pendingUploadCount = 0;
+            }
+
             if (Texture == null)
                 return;
             WebRTC.Context.UpdateRendererTexture(id, Texture);
@@ -482,6 +523,8 @@ namespace Unity.WebRTC
                 return;
             }
 
+            this.disposed = true;
+
             if (self != IntPtr.Zero)
             {
                 IntPtr trackPtr = track.GetSelfOrThrow();
@@ -489,19 +532,57 @@ namespace Unity.WebRTC
                 {
                     NativeMethods.VideoTrackRemoveSink(trackPtr, self);
                 }
-                WebRTC.DestroyOnMainThread(Texture);
-                TexturePtr = IntPtr.Zero;
-                WebRTC.Context.DeleteVideoRenderer(self);
-                WebRTC.Table.Remove(self);
+
+                if (!ReferenceEquals(m_pendingTexture, null))
+                {
+                    WebRTC.DestroyOnMainThread(m_pendingTexture, DestroyTextureDelaySeconds);
+                    m_pendingTexture = null;
+                    m_pendingTexturePtr = IntPtr.Zero;
+                    m_pendingUploadCount = 0;
+                }
+
+                if (!ReferenceEquals(Texture, null))
+                {
+                    WebRTC.DestroyOnMainThread(Texture, DestroyTextureDelaySeconds);
+                    Texture = null;
+                    TexturePtr = IntPtr.Zero;
+                }
+
+                if (WebRTC.Context != null && !WebRTC.Context.IsNull)
+                {
+                    WebRTC.Context.DeleteVideoRenderer(self);
+                    WebRTC.Table.Remove(self);
+                }
                 self = IntPtr.Zero;
             }
 
-            this.disposed = true;
             GC.SuppressFinalize(this);
         }
 
-        private void OnVideoFrameResizeInternal(int width, int height)
+        internal void OnVideoFrameResizeInternal(int width, int height)
         {
+            if (disposed || width <= 0 || height <= 0)
+            {
+                return;
+            }
+
+            if (m_pendingTexture != null)
+            {
+                if (m_pendingTexture.width == width && m_pendingTexture.height == height)
+                {
+                    return;
+                }
+
+                // Rapid resize superseded the pending texture before it was published.
+                DiscardPendingTexture();
+            }
+            else if (!ReferenceEquals(m_pendingTexture, null))
+            {
+                m_pendingTexture = null;
+                m_pendingTexturePtr = IntPtr.Zero;
+                m_pendingUploadCount = 0;
+            }
+
             if (Texture != null &&
                 Texture.width == width &&
                 Texture.height == height)
@@ -509,17 +590,57 @@ namespace Unity.WebRTC
                 return;
             }
 
-            if (Texture != null)
+            var format = WebRTC.GetSupportedGraphicsFormat(SystemInfo.graphicsDeviceType);
+            var nextTexture = new Texture2D(width, height, format, TextureCreationFlags.None);
+            var nextTexturePtr = nextTexture.GetNativeTexturePtr();
+
+            if (Texture == null || customTextureUpload)
             {
-                WebRTC.DestroyOnMainThread(Texture);
-                Texture = null;
-                TexturePtr = IntPtr.Zero;
+                var previousTexture = Texture;
+                Texture = nextTexture;
+                TexturePtr = nextTexturePtr;
+                if (!ReferenceEquals(previousTexture, null))
+                {
+                    WebRTC.DestroyOnMainThread(previousTexture, DestroyTextureDelaySeconds);
+                }
+                track.OnVideoFrameResize(Texture);
+                return;
             }
 
-            var format = WebRTC.GetSupportedGraphicsFormat(SystemInfo.graphicsDeviceType);
-            Texture = new Texture2D(width, height, format, TextureCreationFlags.None);
-            TexturePtr = Texture.GetNativeTexturePtr();
+            m_pendingTexture = nextTexture;
+            m_pendingTexturePtr = nextTexturePtr;
+            m_pendingUploadCount = 0;
+        }
+
+        private void PublishPendingTexture()
+        {
+            var previousTexture = Texture;
+            Texture = m_pendingTexture;
+            TexturePtr = m_pendingTexturePtr;
+            m_pendingTexture = null;
+            m_pendingTexturePtr = IntPtr.Zero;
+            m_pendingUploadCount = 0;
+
+            if (!ReferenceEquals(previousTexture, null))
+            {
+                WebRTC.DestroyOnMainThread(previousTexture, DestroyTextureDelaySeconds);
+            }
+
             track.OnVideoFrameResize(Texture);
+        }
+
+        private void DiscardPendingTexture()
+        {
+            var discarded = m_pendingTexture;
+            var wasUploaded = m_pendingUploadCount > 0;
+            m_pendingTexture = null;
+            m_pendingTexturePtr = IntPtr.Zero;
+            m_pendingUploadCount = 0;
+
+            if (!ReferenceEquals(discarded, null))
+            {
+                WebRTC.DestroyOnMainThread(discarded, wasUploaded ? DestroyTextureDelaySeconds : 0f);
+            }
         }
 
         [AOT.MonoPInvokeCallback(typeof(DelegateVideoFrameResize))]

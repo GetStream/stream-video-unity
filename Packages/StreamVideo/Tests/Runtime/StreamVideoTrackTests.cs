@@ -36,6 +36,11 @@ namespace StreamVideo.Tests.Runtime
             => ConnectAndExecute(When_render_target_null_or_disposed_expect_exception_and_cleared_image_Async,
                 ignoreFailingMessages: true);
 
+        [UnityTest, ConditionalIgnore(IgnoreConditionNoCameraKey, IgnoreConditionNoCameraReason)]
+        public IEnumerator When_requested_resolution_changes_expect_render_targets_keep_live_texture()
+            => ConnectAndExecute(When_requested_resolution_changes_expect_render_targets_keep_live_texture_Async,
+                ignoreFailingMessages: true);
+
         private async Task When_ui_toolkit_render_target_set_expect_image_receives_texture_Async(
             ITestClient clientA, ITestClient clientB)
         {
@@ -116,6 +121,52 @@ namespace StreamVideo.Tests.Runtime
 
             Assert.That(image.image, Is.Null,
                 "Dispose should clear the UI Toolkit image when it still shows this track's texture.");
+        }
+
+        private async Task When_requested_resolution_changes_expect_render_targets_keep_live_texture_Async(
+            ITestClient clientA, ITestClient clientB)
+        {
+            var participant = await ReceiveRemoteParticipantAsync(clientA, clientB);
+            var streamTrack = await WaitForVideoTrackAsync(participant);
+            var image = new UiImage();
+            streamTrack.SetRenderTarget(image);
+
+            var (received, elapsed) = await WaitForConditionAsync(
+                () => image.image != null && image.image.width > 0, timeoutMs: 15000);
+            AssertImageShowsTrackTexture(received, elapsed, streamTrack, image,
+                "Precondition: UI Toolkit image should receive a live remote video texture.");
+
+            var rawHost = new GameObject("StreamVideoTrackTests.ResizeRawImage");
+            var rawImage = rawHost.AddComponent<RawImage>();
+            try
+            {
+                // Verify UI Toolkit image continuity across requested resolution changes
+                participant.UpdateRequestedVideoResolution(new VideoResolution(320, 240));
+                var (uiBlanked, _) = await WaitForConditionAsync(
+                    () => image.image == null || image.image.width <= 0 || image.image.height <= 0,
+                    timeoutMs: 2000);
+                Assert.That(uiBlanked, Is.False,
+                    "UI Toolkit image should never become null or destroyed after a requested resolution change.");
+
+                // Switch to RawImage and verify continuity when requesting back up to 720p
+                streamTrack.SetRenderTarget(rawImage);
+                var (rawReceived, rawElapsed) = await WaitForConditionAsync(
+                    () => rawImage.texture != null && rawImage.texture.width > 0, timeoutMs: 5000);
+                Assert.That(rawReceived, Is.True,
+                    "RawImage should receive the live track texture before resolution change. Waited " +
+                    rawElapsed.TotalSeconds + "s.");
+
+                participant.UpdateRequestedVideoResolution(VideoResolution.Res_720p);
+                var (rawBlanked, _) = await WaitForConditionAsync(
+                    () => rawImage.texture == null || rawImage.texture.width <= 0 || rawImage.texture.height <= 0,
+                    timeoutMs: 2000);
+                Assert.That(rawBlanked, Is.False,
+                    "RawImage should never become null or destroyed after a requested resolution change.");
+            }
+            finally
+            {
+                Object.Destroy(rawHost);
+            }
         }
 
         private static async Task<StreamVideoTrack> ReceiveRemoteVideoTrackAsync(ITestClient clientA, ITestClient clientB)

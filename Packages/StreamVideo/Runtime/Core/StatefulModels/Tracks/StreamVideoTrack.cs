@@ -20,7 +20,8 @@ namespace StreamVideo.Core.StatefulModels.Tracks
         /// <remarks>
         /// Only one render target is active. The last <c>SetRenderTarget</c> call wins and clears the other target.
         /// Call from the main thread. The target is updated when the incoming resolution changes and the texture
-        /// instance is replaced. After a reconnect the participant receives a new track
+        /// instance is replaced; the previous frame stays visible until the replacement texture is ready. After a
+        /// reconnect the participant receives a new track
         /// (<see cref="StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant.TrackAdded"/>), so call <c>SetRenderTarget</c> again.
         /// </remarks>
         /// <param name="targetImage">Image that receives the video. Must not be null.</param>
@@ -42,7 +43,8 @@ namespace StreamVideo.Core.StatefulModels.Tracks
         /// <remarks>
         /// Only one render target is active. The last <c>SetRenderTarget</c> call wins and clears the other target.
         /// Call from the main thread. <see cref="UnityEngine.UIElements.Image.image"/> stays null until the first
-        /// frame. The SDK assigns the new texture instance when the incoming resolution changes.
+        /// frame. The SDK assigns the new texture instance when the incoming resolution changes and keeps the
+        /// previous frame visible until the replacement texture is ready.
         /// After a reconnect the participant receives a new track
         /// (<see cref="StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant.TrackAdded"/>), so call <c>SetRenderTarget</c> again.
         /// Set <see cref="UnityEngine.UIElements.Image.scaleMode"/> to <see cref="ScaleMode.ScaleAndCrop"/> and size
@@ -66,15 +68,22 @@ namespace StreamVideo.Core.StatefulModels.Tracks
         {
             base.Update();
 
+            var texture = _track.Texture;
+            if (texture == null)
+            {
+                return;
+            }
+
+            _lastLiveTexture = texture;
+
             if (_targetImage != null)
             {
-                _targetImage.texture = _track.Texture;
+                _targetImage.texture = texture;
                 return;
             }
 
             if (_targetUIToolkitImage != null)
             {
-                var texture = _track.Texture;
                 if (!ReferenceEquals(_targetUIToolkitImage.image, texture))
                 {
                     _targetUIToolkitImage.image = texture;
@@ -87,12 +96,19 @@ namespace StreamVideo.Core.StatefulModels.Tracks
 #if STREAM_DEBUG_ENABLED
             UnityEngine.Debug.LogWarning("[Participant] Video track disposed.");
 #endif
-            if (_targetUIToolkitImage != null && ReferenceEquals(_targetUIToolkitImage.image, _track.Texture))
+            if (_targetUIToolkitImage != null && IsOwnedTexture(_targetUIToolkitImage.image))
             {
                 _targetUIToolkitImage.image = null;
             }
 
+            if (_targetImage != null && _targetImage.texture == null && !ReferenceEquals(_targetImage.texture, null))
+            {
+                _targetImage.texture = null;
+            }
+
             _targetUIToolkitImage = null;
+            _targetImage = null;
+            _lastLiveTexture = null;
 
             base.OnDisposing();
         }
@@ -100,9 +116,21 @@ namespace StreamVideo.Core.StatefulModels.Tracks
         //StreamTodo: remove
         internal RenderTexture TargetTexture => throw new NotSupportedException("This property is deprecated");
 
+        private bool IsOwnedTexture(Texture imageTexture)
+        {
+            if (ReferenceEquals(imageTexture, null))
+            {
+                return false;
+            }
+
+            return ReferenceEquals(imageTexture, _track.Texture) ||
+                   (!ReferenceEquals(_lastLiveTexture, null) && ReferenceEquals(imageTexture, _lastLiveTexture));
+        }
+
         private readonly VideoStreamTrack _track;
 
         private RawImage _targetImage;
         private UnityEngine.UIElements.Image _targetUIToolkitImage;
+        private Texture _lastLiveTexture;
     }
 }

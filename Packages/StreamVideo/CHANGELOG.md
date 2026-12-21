@@ -33,3 +33,5 @@ Fixed a native crash when two WebRTC stats requests on the same peer connection 
 The Windows native plugin is rebuilt from WebRTC M145 (`b47e68e696`), so video publishing no longer stops when a frame's pixels cannot be read; unreadable frames are dropped and software encoders verify readback. Android, iOS, and macOS already matched. Linux remains the M116 binary.
 
 The Android native plugin smooths echo delay estimates, ignores invalid timestamps, and reuses 10 ms capture and echo-reference buffers. Android audio processing keeps the mobile echo canceller and gain profile when settings change. Mobile audio routing and volume controls are unchanged.
+
+Fixed remote video blanking or flashing the placeholder during inbound resolution changes (such as simulcast layer switches). Render targets now keep showing the last live frame until the replacement texture has been uploaded.

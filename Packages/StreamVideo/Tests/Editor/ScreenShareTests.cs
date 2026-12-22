@@ -3,10 +3,13 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Reflection;
 using System.Runtime.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
+using Google.Protobuf;
 using NSubstitute;
 using NUnit.Framework;
 using StreamVideo.Core;
@@ -26,6 +29,7 @@ using StreamVideo.Libs.Time;
 using StreamVideo.Tests.Shared;
 using StreamVideo.v1.Sfu.Events;
 using StreamVideo.v1.Sfu.Models;
+using StreamVideo.v1.Sfu.Signal;
 using Unity.WebRTC;
 using UnityEngine;
 using UnityEngine.TestTools;
@@ -58,12 +62,26 @@ namespace StreamVideo.Tests.Editor
                 Substitute.For<INetworkMonitor>());
             _capturer = new FakeScreenShareCapturer();
             _session.UseScreenShareCapturerForTests(_capturer);
+            _sfuHandler = new ScreenShareSfuHandler();
+            _httpClient = new HttpClient(_sfuHandler)
+            {
+                BaseAddress = new Uri("https://sfu.example")
+            };
+            typeof(RtcSession)
+                .GetField("_httpClient", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(_session, _httpClient);
         }
 
-        [TearDown]
-        public void TearDown()
+        [UnityTearDown]
+        public IEnumerator TearDown()
+            => TearDownAsync().RunAsIEnumerator();
+
+        private async Task TearDownAsync()
         {
             _session?.Dispose();
+            await DrainSfuRpcsAsync();
+            _httpClient?.Dispose();
+            _httpClient = null;
         }
 
         [Test]
@@ -87,10 +105,9 @@ namespace StreamVideo.Tests.Editor
 
         private async Task When_not_joined_expect_start_fails_Async()
         {
-            var error = Assert.ThrowsAsync<InvalidOperationException>(() => _session.StartScreenShareAsync(null, default));
+            var error = await CatchAsync<InvalidOperationException>(() => _session.StartScreenShareAsync(null, default));
             Assert.That(error.Message, Does.Contain("joining"),
                 "Screen share start requires a joined call.");
-            await Task.CompletedTask;
         }
 
         [UnityTest]
@@ -100,10 +117,9 @@ namespace StreamVideo.Tests.Editor
         private async Task When_capability_missing_expect_start_fails_Async()
         {
             JoinCall(screenShareCapability: false, screensharingEnabled: true);
-            var error = Assert.ThrowsAsync<InvalidOperationException>(() => _session.StartScreenShareAsync(null, default));
+            var error = await CatchAsync<InvalidOperationException>(() => _session.StartScreenShareAsync(null, default));
             Assert.That(error.Message, Does.Contain("permission"),
                 "Missing screenshare capability must fail the start.");
-            await Task.CompletedTask;
         }
 
         [UnityTest]
@@ -113,10 +129,9 @@ namespace StreamVideo.Tests.Editor
         private async Task When_screensharing_disabled_expect_start_fails_Async()
         {
             JoinCall(screenShareCapability: true, screensharingEnabled: false);
-            var error = Assert.ThrowsAsync<InvalidOperationException>(() => _session.StartScreenShareAsync(null, default));
+            var error = await CatchAsync<InvalidOperationException>(() => _session.StartScreenShareAsync(null, default));
             Assert.That(error.Message, Does.Contain("disabled"),
                 "Call settings must be able to disable screen share.");
-            await Task.CompletedTask;
         }
 
         [UnityTest]
@@ -128,8 +143,7 @@ namespace StreamVideo.Tests.Editor
             _capturer.IsSupported = false;
             JoinCall(screenShareCapability: true, screensharingEnabled: true);
             Assert.That(_session.IsScreenShareSupported, Is.False, "Unsupported capturers report false.");
-            Assert.ThrowsAsync<NotSupportedException>(() => _session.StartScreenShareAsync(null, default));
-            await Task.CompletedTask;
+            await CatchAsync<NotSupportedException>(() => _session.StartScreenShareAsync(null, default));
         }
 
         [UnityTest]
@@ -159,6 +173,9 @@ namespace StreamVideo.Tests.Editor
             Assert.That(_session.IsLocalScreenSharing, Is.False, "A server screenshare mute stops the local share.");
             Assert.That(_capturer.StopCount, Is.GreaterThan(0), "Capture stops on the server mute.");
             Assert.That(_session.PublisherVideoTrackIsEnabled, Is.True, "Camera state is unchanged.");
+            await DrainSfuRpcsAsync();
+            Assert.That(_sfuHandler.MuteRequests, Is.Empty,
+                "A server screenshare mute stops capture without sending another mute.");
         }
 
         [UnityTest]
@@ -177,6 +194,12 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(_session.IsLocalScreenSharing, Is.False, "Losing screenshare capability stops the share.");
             Assert.That(_session.PublisherVideoTrackIsEnabled, Is.True, "Camera state is unchanged.");
+            await DrainSfuRpcsAsync();
+            Assert.That(_sfuHandler.MuteRequests.Any(request =>
+                    request.MuteStates.Any(state =>
+                        state.TrackType == SfuTrackType.ScreenShare && state.Muted)),
+                Is.True,
+                "Losing screenshare capability tells the SFU the share is muted.");
         }
 
         [UnityTest]
@@ -194,6 +217,7 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(_session.IsLocalScreenSharing, Is.False, "Leaving clears the local share flag.");
             Assert.That(_session.PublisherVideoTrackIsEnabled, Is.True, "Camera state is unchanged.");
+            await DrainSfuRpcsAsync();
         }
 
         [Test]
@@ -314,10 +338,45 @@ namespace StreamVideo.Tests.Editor
                 .GetField("_ownCapabilities", BindingFlags.Instance | BindingFlags.NonPublic)
                 .GetValue(call);
 
+        private static async Task<TException> CatchAsync<TException>(Func<Task> action)
+            where TException : Exception
+        {
+            try
+            {
+                await action();
+            }
+            catch (TException exception)
+            {
+                return exception;
+            }
+
+            Assert.Fail("Expected " + typeof(TException).Name + " to be thrown.");
+            return null;
+        }
+
+        private async Task DrainSfuRpcsAsync()
+        {
+            for (var i = 0; i < 5; i++)
+            {
+                await Task.Yield();
+            }
+
+            var deadline = DateTime.UtcNow.AddSeconds(2);
+            while (_sfuHandler != null && _sfuHandler.InFlight > 0 && DateTime.UtcNow < deadline)
+            {
+                await Task.Yield();
+            }
+
+            Assert.That(_sfuHandler == null ? 0 : _sfuHandler.InFlight, Is.EqualTo(0),
+                "Screen-share SFU RPCs must finish before the test session is disposed.");
+        }
+
         private float _currentTime;
         private ITimeService _timeService;
         private RtcSession _session;
         private FakeScreenShareCapturer _capturer;
+        private HttpClient _httpClient;
+        private ScreenShareSfuHandler _sfuHandler;
 
         private sealed class FakeScreenShareCapturer : IScreenShareCapturer
         {
@@ -352,6 +411,53 @@ namespace StreamVideo.Tests.Editor
             }
 
             public void Dispose() => Stop();
+        }
+
+        private sealed class ScreenShareSfuHandler : HttpMessageHandler
+        {
+            public List<UpdateMuteStatesRequest> MuteRequests { get; } = new List<UpdateMuteStatesRequest>();
+            public int InFlight => _inFlight;
+
+            protected override async Task<HttpResponseMessage> SendAsync(
+                HttpRequestMessage request,
+                CancellationToken cancellationToken)
+            {
+                Interlocked.Increment(ref _inFlight);
+                try
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var payload = request.Content != null
+                        ? await request.Content.ReadAsByteArrayAsync()
+                        : Array.Empty<byte>();
+                    var path = request.RequestUri?.AbsolutePath ?? string.Empty;
+
+                    IMessage responseMessage;
+                    if (path.EndsWith("/UpdateMuteStates", StringComparison.Ordinal))
+                    {
+                        MuteRequests.Add(UpdateMuteStatesRequest.Parser.ParseFrom(payload));
+                        responseMessage = new UpdateMuteStatesResponse();
+                    }
+                    else if (path.EndsWith("/SendStats", StringComparison.Ordinal))
+                    {
+                        responseMessage = new SendStatsResponse();
+                    }
+                    else
+                    {
+                        responseMessage = new UpdateMuteStatesResponse();
+                    }
+
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new ByteArrayContent(responseMessage.ToByteArray())
+                    };
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref _inFlight);
+                }
+            }
+
+            private int _inFlight;
         }
     }
 }

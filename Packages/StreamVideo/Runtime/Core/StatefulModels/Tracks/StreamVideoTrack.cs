@@ -98,12 +98,12 @@ namespace StreamVideo.Core.StatefulModels.Tracks
 #endif
             if (_targetUIToolkitImage != null && IsOwnedTexture(_targetUIToolkitImage.image))
             {
-                _targetUIToolkitImage.image = null;
+                ClearUIToolkitImage(_targetUIToolkitImage);
             }
 
             if (_targetImage != null && _targetImage.texture == null && !ReferenceEquals(_targetImage.texture, null))
             {
-                _targetImage.texture = null;
+                ClearDestroyedRawImageTexture(_targetImage);
             }
 
             _targetUIToolkitImage = null;
@@ -125,6 +125,24 @@ namespace StreamVideo.Core.StatefulModels.Tracks
 
             return ReferenceEquals(imageTexture, _track.Texture) ||
                    (!ReferenceEquals(_lastLiveTexture, null) && ReferenceEquals(imageTexture, _lastLiveTexture));
+        }
+
+        // UI Toolkit skips assignment when the current texture is destroyed, because a destroyed
+        // UnityEngine.Object compares equal to null. Assign a live texture first so the clear sticks.
+        private static void ClearUIToolkitImage(UnityEngine.UIElements.Image image)
+        {
+            if (image.image == null && !ReferenceEquals(image.image, null))
+            {
+                image.image = Texture2D.blackTexture;
+            }
+
+            image.image = null;
+        }
+
+        private static void ClearDestroyedRawImageTexture(RawImage image)
+        {
+            image.texture = Texture2D.blackTexture;
+            image.texture = null;
         }
 
         private readonly VideoStreamTrack _track;

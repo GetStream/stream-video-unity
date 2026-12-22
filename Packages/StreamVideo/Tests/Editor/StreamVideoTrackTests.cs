@@ -380,6 +380,40 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_track_disposed_after_media_track_disposed_expect_raw_image_destroyed_texture_cleared()
+        {
+            var receiveSource = new VideoTrackSource();
+            VideoStreamTrack receiveMedia = null;
+            StreamVideoTrack receiveTrack = null;
+            try
+            {
+                receiveMedia = CreateReceiveVideoTrack(receiveSource);
+                receiveTrack = new StreamVideoTrack(receiveMedia);
+                receiveTrack.SetRenderTarget(_rawImage);
+
+                receiveMedia.m_renderer.OnVideoFrameResizeInternal(320, 180);
+                receiveTrack.Update();
+                Assert.That(_rawImage.texture, Is.Not.Null,
+                    "Precondition: RawImage shows the receive track texture.");
+
+                receiveMedia.Dispose();
+                receiveMedia = null;
+
+                receiveTrack.Dispose();
+                receiveTrack = null;
+
+                Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                    "Dispose should clear a RawImage that still holds this track's destroyed texture.");
+            }
+            finally
+            {
+                receiveTrack?.Dispose();
+                receiveMedia?.Dispose();
+                receiveSource.Dispose();
+            }
+        }
+
+        [Test]
         public void When_track_disposed_after_media_track_disposed_expect_ui_toolkit_image_cleared()
         {
             var receiveSource = new VideoTrackSource();
@@ -402,8 +436,10 @@ namespace StreamVideo.Tests.Editor
                 receiveTrack.Dispose();
                 receiveTrack = null;
 
-                Assert.That(_uiImage.image == null, Is.True,
-                    "UI Toolkit image should have no live texture after both tracks are disposed.");
+                // Unity's overloaded == treats a destroyed Texture as null, so this must
+                // check the actual reference. Media dispose destroys the texture in Edit Mode.
+                Assert.That(ReferenceEquals(_uiImage.image, null), Is.True,
+                    "UI Toolkit image should be cleared after both tracks are disposed.");
             }
             finally
             {

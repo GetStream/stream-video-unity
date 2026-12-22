@@ -1,4 +1,5 @@
 #if STREAM_TESTS_ENABLED
+using System;
 using System.Collections;
 using System.Linq;
 using System.Reflection;
@@ -141,12 +142,13 @@ namespace StreamVideo.Tests.Runtime
             try
             {
                 // Verify UI Toolkit image continuity across requested resolution changes
+                var initialUiTexture = image.image;
+                var initialUiWidth = initialUiTexture.width;
+                var initialUiHeight = initialUiTexture.height;
                 participant.UpdateRequestedVideoResolution(new VideoResolution(320, 240));
-                var (uiBlanked, _) = await WaitForConditionAsync(
-                    () => image.image == null || image.image.width <= 0 || image.image.height <= 0,
-                    timeoutMs: 2000);
-                Assert.That(uiBlanked, Is.False,
-                    "UI Toolkit image should never become null or destroyed after a requested resolution change.");
+                await AssertTargetKeepsLiveTextureAcrossResizeAsync(
+                    () => image.image, initialUiTexture, initialUiWidth, initialUiHeight,
+                    "UI Toolkit image");
 
                 // Switch to RawImage and verify continuity when requesting back up to 720p
                 streamTrack.SetRenderTarget(rawImage);
@@ -156,16 +158,54 @@ namespace StreamVideo.Tests.Runtime
                     "RawImage should receive the live track texture before resolution change. Waited " +
                     rawElapsed.TotalSeconds + "s.");
 
+                var initialRawTexture = rawImage.texture;
+                var initialRawWidth = initialRawTexture.width;
+                var initialRawHeight = initialRawTexture.height;
                 participant.UpdateRequestedVideoResolution(VideoResolution.Res_720p);
-                var (rawBlanked, _) = await WaitForConditionAsync(
-                    () => rawImage.texture == null || rawImage.texture.width <= 0 || rawImage.texture.height <= 0,
-                    timeoutMs: 2000);
-                Assert.That(rawBlanked, Is.False,
-                    "RawImage should never become null or destroyed after a requested resolution change.");
+                await AssertTargetKeepsLiveTextureAcrossResizeAsync(
+                    () => rawImage.texture, initialRawTexture, initialRawWidth, initialRawHeight,
+                    "RawImage");
             }
             finally
             {
                 Object.Destroy(rawHost);
+            }
+        }
+
+        // Continuity is the regression. Two-participant calls may not change inbound size, so
+        // ignore rather than pass when the requested resolution never produces a new texture.
+        private static async Task AssertTargetKeepsLiveTextureAcrossResizeAsync(
+            Func<Texture> getTexture, Texture initialTexture, int initialWidth, int initialHeight,
+            string targetName)
+        {
+            var blanked = false;
+            var resized = false;
+            var (_, elapsed) = await WaitForConditionAsync(() =>
+            {
+                var texture = getTexture();
+                if (texture == null || texture.width <= 0 || texture.height <= 0)
+                {
+                    blanked = true;
+                    return true;
+                }
+
+                if (!ReferenceEquals(texture, initialTexture) ||
+                    texture.width != initialWidth ||
+                    texture.height != initialHeight)
+                {
+                    resized = true;
+                }
+
+                return false;
+            }, timeoutMs: 10000);
+
+            Assert.That(blanked, Is.False,
+                targetName + " should never become null or destroyed after a requested resolution change.");
+            if (!resized)
+            {
+                Assert.Ignore(targetName +
+                    " stayed live, but inbound video size did not change after the requested resolution update. Waited " +
+                    elapsed.TotalSeconds + "s.");
             }
         }
 

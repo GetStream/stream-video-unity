@@ -72,6 +72,41 @@ namespace StreamVideo.Libs.DeviceManagers
 #endif
         }
 
+        /// <summary>
+        /// Applies Speaker (0), Earpiece (1), or Headset (2) on Android and iOS players.
+        /// Editor and desktop builds ignore the request.
+        /// </summary>
+        public static void ApplyOutputRoute(int route)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            AndroidAudioDeviceManager.ApplyOutputRoute(route);
+#elif UNITY_IOS && !UNITY_EDITOR
+            StreamVideo.Libs.iOSAudioManagers.IOSAudioManager.SetOutputRoute(route);
+#endif
+        }
+
+        public static bool SupportsEarpieceOutput()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            return AndroidAudioDeviceManager.SupportsEarpieceOutput();
+#elif UNITY_IOS && !UNITY_EDITOR
+            return true;
+#else
+            return false;
+#endif
+        }
+
+        public static bool IsHeadsetOutputAttached()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            return AndroidAudioDeviceManager.IsHeadsetOutputAttached();
+#elif UNITY_IOS && !UNITY_EDITOR
+            return StreamVideo.Libs.iOSAudioManagers.IOSAudioManager.IsHeadsetAttached();
+#else
+            return false;
+#endif
+        }
+
         public static void GetAudioInputDevices(ref AudioDeviceInfo[] result)
         {
 #if UNITY_ANDROID

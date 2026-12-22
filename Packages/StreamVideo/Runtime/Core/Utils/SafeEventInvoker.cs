@@ -277,6 +277,27 @@ namespace StreamVideo.Core.Utils
             }
         }
 
+        public static void SafeInvoke(this SelectedOutputRouteChangeHandler handler,
+            AudioOutputRoute previousRoute, AudioOutputRoute currentRoute, ILogs logs)
+        {
+            if (handler == null)
+            {
+                return;
+            }
+
+            foreach (var subscriber in handler.GetInvocationList())
+            {
+                try
+                {
+                    ((SelectedOutputRouteChangeHandler)subscriber).Invoke(previousRoute, currentRoute);
+                }
+                catch (Exception e)
+                {
+                    LogHandlerException(logs, e);
+                }
+            }
+        }
+
         private static void LogHandlerException(ILogs logs, Exception exception)
         {
             var message = $"Unhandled exception in event handler: {exception}";

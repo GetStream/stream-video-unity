@@ -68,6 +68,11 @@
     bottom: 0;
 }
 
+.call--presenting .call__tiles {
+    top: 50%;
+    margin-top: 8px;
+}
+
 /* Tiles are positioned absolutely from code */
 .call__tile {
     position: absolute;
@@ -167,4 +172,70 @@
 
 .app-root .call .btn-circle.is-selected .icon {
     -unity-background-image-tint-color: #FFFFFF;
+}
+
+.app-root .call .btn-circle:disabled {
+    opacity: 0.45;
+}
+
+.screen-share-panel {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: 50%;
+    background-color: #111318;
+    overflow: hidden;
+}
+
+.screen-share-panel__video {
+    position: absolute;
+    left: 0;
+    top: 0;
+    right: 0;
+    bottom: 0;
+}
+
+.screen-share-panel__label {
+    position: absolute;
+    left: 8px;
+    top: 8px;
+    padding: 4px 8px;
+    border-radius: 8px;
+    background-color: rgba(0, 0, 0, 0.55);
+    color: #FFFFFF;
+    font-size: 13px;
+}
+
+.sharing-banner {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    top: 8px;
+    height: 40px;
+    padding: 0 8px 0 12px;
+    border-radius: 12px;
+    background-color: #1A1B25;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.sharing-banner__label {
+    color: #FFFFFF;
+    font-size: 13px;
+    flex-shrink: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.app-root .sharing-banner__stop,
+.app-root .sharing-banner__stop:hover,
+.app-root .sharing-banner__stop:active {
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 14px;
+    background-color: #FFFFFF;
+    color: #1A1B25;
+    font-size: 13px;
 }

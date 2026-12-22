@@ -78,6 +78,7 @@
 .icon--shield { background-image: url("../Icons/icon_verified_user.png"); }
 .icon--signal { background-image: url("../Icons/icon_signal_cellular_alt.png"); }
 .icon--speaking { background-image: url("../Icons/icon_graphic_eq.png"); }
+.icon--screen-share { background-image: url("../Icons/icon_screen_share.png"); }
 
 /* Buttons. Selectors are scoped to .app-root so they win over the default theme's button states */
 .app-root .btn {

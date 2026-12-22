@@ -679,7 +679,8 @@ namespace StreamVideo.Core.LowLevelClient
                     ? null
                     : new List<string>(data.MigratingFromSfuList),
                 Notify = data.Notify,
-                Ring = data.Ring
+                Ring = data.Ring,
+                HintHighScaleLivestreamPublisher = data.HintHighScaleLivestreamPublisher ? true : (bool?)null
             };
         }
 

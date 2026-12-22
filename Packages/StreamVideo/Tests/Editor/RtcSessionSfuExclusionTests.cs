@@ -183,6 +183,8 @@ namespace StreamVideo.Tests.Editor
                 "A normal join must omit migrating_from. An empty string would still be sent.");
             Assert.That(request.MigratingFromList, Is.Null,
                 "A normal join must omit migrating_from_list.");
+            Assert.That(request.HintHighScaleLivestreamPublisher, Is.Null,
+                "A default join must omit the high-scale livestream publisher hint.");
         }
 
         [Test]

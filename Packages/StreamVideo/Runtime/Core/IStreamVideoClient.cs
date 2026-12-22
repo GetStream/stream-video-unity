@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using StreamVideo.Core.QueryBuilders.Sort.Calls;
 using StreamVideo.Core.DeviceManagers;
+using StreamVideo.Core.Models;
 using StreamVideo.Core.QueryBuilders.Filters;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Libs.Auth;
@@ -102,6 +103,16 @@ namespace StreamVideo.Core
 
         Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId, bool create, bool ring,
             bool notify, CancellationToken cancellationToken);
+
+        /// <summary>
+        /// Join with optional flags. Null options match the existing join overloads.
+        /// </summary>
+        Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId, bool create, bool ring,
+            bool notify, JoinCallOptions options);
+
+        /// <inheritdoc cref="JoinCallAsync(StreamCallType, string, bool, bool, bool, JoinCallOptions)"/>
+        Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId, bool create, bool ring,
+            bool notify, JoinCallOptions options, CancellationToken cancellationToken);
         
         /// <summary>
         /// Gets <see cref="IStreamCall"/> information without joining it. Will return null if the call doesn't exist

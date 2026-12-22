@@ -452,7 +452,8 @@ namespace Unity.WebRTC
         private const float DestroyTextureDelaySeconds = 0.1f;
 
         // Upload into a replacement texture before publishing it so consumers never see an
-        // empty Texture2D or a resized stale buffer from the previous frame size.
+        // empty Texture2D. Native conversion keeps a size-mismatched frame queued until the
+        // replacement texture can consume it, instead of stretching it into the live texture.
         internal const int PendingUploadsBeforePublish = 2;
 
         internal IntPtr self;

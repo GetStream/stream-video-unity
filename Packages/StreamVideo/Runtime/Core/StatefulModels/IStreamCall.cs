@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.Models;
@@ -374,5 +375,35 @@ namespace StreamVideo.Core.StatefulModels
         /// Remote peers receive the composited camera frames. Unsupported devices log and no-op.
         /// </summary>
         void SetBackgroundFilter(BackgroundFilter filter);
+
+        /// <summary>
+        /// True when this player can capture the screen. False on Linux and on platforms whose
+        /// capture backend is not shipped. Android and iOS device players are supported.
+        /// Windows and macOS report false until primary-display capture is shipped.
+        /// </summary>
+        bool IsScreenShareSupported { get; }
+
+        /// <summary>
+        /// True while this device is publishing a screen share.
+        /// </summary>
+        bool IsLocalScreenSharing { get; }
+
+        /// <summary>
+        /// Captures the platform screen and publishes it as a screen-share track beside the camera.
+        /// Call from the Unity main thread after joining. Fails when screen share is unsupported,
+        /// the call is not joined, the screenshare capability is missing, or call settings disable it.
+        /// </summary>
+        Task StartScreenShareAsync(CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Same as <see cref="StartScreenShareAsync(CancellationToken)"/> with optional share audio.
+        /// </summary>
+        Task StartScreenShareAsync(ScreenShareOptions options, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Stops capture and tells the server the screen share is muted. Safe when not sharing.
+        /// The camera track is left unchanged.
+        /// </summary>
+        Task StopScreenShareAsync();
     }
 }

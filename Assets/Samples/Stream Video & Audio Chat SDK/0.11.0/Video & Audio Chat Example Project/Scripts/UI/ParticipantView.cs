@@ -172,6 +172,12 @@ namespace StreamVideo.ExampleProject.UI
             }
 
             Debug.Log($"Track received from `{participant.UserId}`, type: {track.GetType()}, source: {source}");
+            if (ReferenceEquals(track, participant.ScreenShareTrack) ||
+                ReferenceEquals(track, participant.ScreenShareAudioTrack))
+            {
+                return;
+            }
+
             switch (track)
             {
                 case StreamAudioTrack streamAudioTrack:

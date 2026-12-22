@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+`IStreamCall` adds `StartScreenShareAsync`, `StopScreenShareAsync`, `IsScreenShareSupported`, and `IsLocalScreenSharing`. `IStreamVideoCallParticipant` adds `ScreenShareAudioTrack`. Types that implement or mock those interfaces need the new members and must be recompiled. Callers that only use the SDK do not change.
+
+A joined call can publish the device screen on Android and iOS beside the camera. `StopScreenShareAsync`, leaving, ending the call, a server mute of the screen share, or losing the `screenshare` capability stops capture. Android shows the system consent dialog and a media-projection foreground-service notification. Apps targeting Android 14 or later must declare that foreground-service type in Play Console. iOS uses in-app ReplayKit and stops the share when the app backgrounds. It does not share other apps or the home screen. Windows, macOS, and Linux report `IsScreenShareSupported` false in this build. `call.Settings.Screensharing.TargetResolution` is now readable and caps the capture size.
+
+Remote screen share is subscribed even when camera video is off and when the call has more than five participants. `participant.ScreenShareTrack` renders it. `ScreenShareAudioTrack` plays `TRACK_TYPE_SCREEN_SHARE_AUDIO` when that track is published. Bind those tracks to their own view and audio source. `GetTracks()` includes the screenshare audio track, so a camera tile that binds every `StreamVideoTrack` would otherwise replace the camera.
+
+The new Android library adds `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_MEDIA_PROJECTION`. The microphone library is unchanged and still does not declare media projection. `STREAM_VIDEO_DISABLE_BACKGROUND_AUDIO` does not remove the screen-share service.
+
 **Upgrade notice:** Android and iOS calls now keep audio and connection health checks running by default when the screen locks or the app enters the background. `STREAM_VIDEO_BACKGROUND_AUDIO` is no longer required. Review your app's microphone disclosures and store declarations before shipping.
 
 - Video publishing pauses while the app is backgrounded. Camera video in the background is not supported.

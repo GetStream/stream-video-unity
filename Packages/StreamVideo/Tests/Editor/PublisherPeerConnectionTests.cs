@@ -2,6 +2,7 @@
 using NUnit.Framework;
 using StreamVideo.Core;
 using StreamVideo.Core.LowLevelClient;
+using SfuTrackType = StreamVideo.v1.Sfu.Models.TrackType;
 
 namespace StreamVideo.Tests.Editor
 {
@@ -55,6 +56,34 @@ namespace StreamVideo.Tests.Editor
                 new VideoResolution(640, 360), PublisherPeerConnection.MinimumSafeTargetResolution);
 
             AssertResolution(fitted, 704, 576, "The encoder-safe minimum must win over a smaller max.");
+        }
+
+        [Test]
+        public void When_sdp_has_two_video_msids_expect_each_stream_id_resolves()
+        {
+            const string sdp = "v=0\r\n" +
+                               "a=msid:camera-stream camera-track\r\n" +
+                               "a=msid:share-stream share-track\r\n";
+
+            Assert.That(PublisherPeerConnection.ExtractTrackId(sdp, "camera-stream"), Is.EqualTo("camera-track"),
+                "Camera lookup must stay on the camera media stream.");
+            Assert.That(PublisherPeerConnection.ExtractTrackId(sdp, "share-stream"), Is.EqualTo("share-track"),
+                "Screenshare lookup must use the screenshare media stream and must not throw.");
+        }
+
+        [Test]
+        public void When_quality_target_is_screenshare_expect_screenshare_sender_selected()
+        {
+            Assert.That(PublisherPeerConnection.TrySelectPublishQualityTarget(SfuTrackType.ScreenShare, out var share),
+                Is.True, "Screenshare quality updates are applied.");
+            Assert.That(share, Is.True, "The screenshare sender is the quality target.");
+
+            Assert.That(PublisherPeerConnection.TrySelectPublishQualityTarget(SfuTrackType.Video, out var camera),
+                Is.True);
+            Assert.That(camera, Is.False, "Camera quality updates stay on the camera sender.");
+
+            Assert.That(PublisherPeerConnection.TrySelectPublishQualityTarget(SfuTrackType.Audio, out _), Is.False,
+                "Audio quality updates are ignored.");
         }
 
         private static void AssertResolution(VideoResolution actual, int expectedWidth, int expectedHeight,

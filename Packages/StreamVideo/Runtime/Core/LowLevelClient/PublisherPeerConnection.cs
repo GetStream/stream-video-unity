@@ -75,6 +75,22 @@ namespace StreamVideo.Core.LowLevelClient
 
         public RTCRtpSender VideoSender { get; private set; }
 
+        public RTCRtpSender ScreenShareSender { get; private set; }
+
+        public MediaStream PublisherScreenShareMediaStream { get; private set; }
+
+        public VideoStreamTrack PublisherScreenShareTrack { get; private set; }
+
+        /// <summary>
+        /// Counts quality updates routed to the camera sender. Tests read this when no native sender exists.
+        /// </summary>
+        internal int CameraQualityRequestCount { get; private set; }
+
+        /// <summary>
+        /// Counts quality updates routed to the screenshare sender.
+        /// </summary>
+        internal int ScreenShareQualityRequestCount { get; private set; }
+
         /// <summary>
         /// Returns the SFU track type for a given WebRTC track identifier, or null if not recognized.
         /// </summary>
@@ -82,6 +98,8 @@ namespace StreamVideo.Core.LowLevelClient
         {
             if (PublisherVideoTrack != null && PublisherVideoTrack.Id == trackIdentifier)
                 return TrackType.Video;
+            if (PublisherScreenShareTrack != null && PublisherScreenShareTrack.Id == trackIdentifier)
+                return TrackType.ScreenShare;
             if (PublisherAudioTrack != null && PublisherAudioTrack.Id == trackIdentifier)
                 return TrackType.Audio;
             return null;
@@ -227,6 +245,11 @@ namespace StreamVideo.Core.LowLevelClient
 #if STREAM_DEBUG_ENABLED && STREAM_LOG_BG_FILTER
                 LogPublisherOrientation();
 #endif
+            }
+
+            if (_publisherScreenShareTexture != null && _screenShareSource != null)
+            {
+                Graphics.Blit(_screenShareSource, _publisherScreenShareTexture);
             }
             
             if (_negotiateRequested && !_isNegotiating)
@@ -383,20 +406,32 @@ namespace StreamVideo.Core.LowLevelClient
         /// </summary>
         public virtual void ChangePublishQuality(SfuEvents.VideoSender videoSenderSettings)
         {
-            if (videoSenderSettings.TrackType != TrackType.Video)
+            if (!TrySelectPublishQualityTarget(videoSenderSettings.TrackType, out var isScreenShare))
             {
                 Logs.WarningIfDebug(
                     $"[{PeerType}] ChangePublishQuality: Ignoring track type: {videoSenderSettings.TrackType}");
                 return;
             }
 
-            if (VideoSender == null)
+            RTCRtpSender sender;
+            if (isScreenShare)
             {
-                Logs.WarningIfDebug($"[{PeerType}] ChangePublishQuality: VideoSender null, skip");
+                ScreenShareQualityRequestCount++;
+                sender = ScreenShareSender;
+            }
+            else
+            {
+                CameraQualityRequestCount++;
+                sender = VideoSender;
+            }
+
+            if (sender == null)
+            {
+                Logs.WarningIfDebug($"[{PeerType}] ChangePublishQuality: sender null, skip");
                 return;
             }
 
-            var parameters = VideoSender.GetParameters();
+            var parameters = sender.GetParameters();
             if (parameters.encodings == null || parameters.encodings.Length == 0)
             {
                 Logs.WarningIfDebug($"[{PeerType}] ChangePublishQuality: No encodings on sender");
@@ -464,7 +499,7 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
-            var error = VideoSender.SetParameters(parameters);
+            var error = sender.SetParameters(parameters);
             if (error.errorType != RTCErrorType.None)
             {
                 Logs.Error($"[{PeerType}] ChangePublishQuality: SetParameters FAILED: {error.errorType}");
@@ -652,6 +687,11 @@ namespace StreamVideo.Core.LowLevelClient
                     case TrackType.Video when _videoTransceiver != null:
                         yield return _videoTransceiver;
                         break;
+                    case TrackType.ScreenShare when _screenShareTransceiver != null
+                        && PublisherScreenShareTrack != null
+                        && PublisherScreenShareTrack.Enabled:
+                        yield return _screenShareTransceiver;
+                        break;
                 }
             }
             
@@ -660,6 +700,11 @@ namespace StreamVideo.Core.LowLevelClient
             {
                 if (_audioTransceiver != null) yield return _audioTransceiver;
                 if (_videoTransceiver != null) yield return _videoTransceiver;
+                if (_screenShareTransceiver != null && PublisherScreenShareTrack != null &&
+                    PublisherScreenShareTrack.Enabled)
+                {
+                    yield return _screenShareTransceiver;
+                }
             }
         }
 
@@ -706,18 +751,19 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             var isTrackLive = (track.ReadyState == TrackState.Live);
+            var announcedType = TrackTypeForTransceiver(transceiver);
 
             //StreamTODO: verify why this was needed in the past. The JS client just takes the track.id
-            var trackId = transceiver.Sender.Track.Kind == TrackKind.Video
-                ? ExtractVideoTrackId(sdp)
-                : transceiver.Sender.Track.Id;
+            var trackId = track.Kind == TrackKind.Video
+                ? ExtractTrackId(sdp, MediaStreamIdForTransceiver(transceiver))
+                : track.Id;
 
             var mid = ExtractMid(transceiver, sdp);
 
             var trackInfo = new TrackInfo
             {
                 TrackId = trackId,
-                TrackType = track.Kind.ToInternalEnum(),
+                TrackType = announcedType,
                 Mid = mid,
                 Dtx = false, //StreamTODO: enable this option but test on multiple devices
                 Stereo = false, //StreamTODO: implement stereo
@@ -729,20 +775,23 @@ namespace StreamVideo.Core.LowLevelClient
 
             if (track.Kind == TrackKind.Video)
             {
-                var videoLayers = GetPublisherVideoLayers(transceiver.Sender.GetParameters().encodings);
+                var resolution = announcedType == TrackType.ScreenShare
+                    ? GetPublishedScreenShareResolution()
+                    : GetPublishedVideoResolution();
+                var videoLayers = GetPublisherVideoLayers(transceiver.Sender.GetParameters().encodings, resolution);
                 trackInfo.Layers.AddRange(videoLayers);
             }
 
             return trackInfo;
         }
 
-        private IEnumerable<VideoLayer> GetPublisherVideoLayers(IEnumerable<RTCRtpEncodingParameters> encodings)
+        private IEnumerable<VideoLayer> GetPublisherVideoLayers(IEnumerable<RTCRtpEncodingParameters> encodings,
+            VideoResolution resolution)
         {
 #if STREAM_DEBUG_ENABLED
             var sb = new System.Text.StringBuilder();
             sb.AppendLine("GetPublisherVideoLayers:");
 #endif
-            var resolution = GetPublishedVideoResolution();
             foreach (var encoding in encodings)
             {
                 var scaleBy = encoding.scaleResolutionDownBy ?? 1.0;
@@ -828,35 +877,54 @@ namespace StreamVideo.Core.LowLevelClient
             return null;
         }
 
-        private string ExtractVideoTrackId(string sdp)
+        /// <summary>
+        /// Looks up one media stream's track id. A second video m-line does not make this throw.
+        /// </summary>
+        internal static string ExtractTrackId(string sdp, string mediaStreamId)
         {
-            try
+            if (string.IsNullOrEmpty(sdp) || string.IsNullOrEmpty(mediaStreamId))
             {
-                var lines = sdp.Split("\n");
-                var mediaStreamRecord
-                    = lines.Single(l => l.StartsWith($"a=msid:{PublisherVideoMediaStream.Id}"));
-                var parts = mediaStreamRecord.Split(" ");
-                var result = parts[1];
-
-                // StreamTodo: verify if this is needed
-                result = result.Replace("\r\n", "").Replace("\r", "").Replace("\n", "");
-
-                return result;
+                throw new InvalidOperationException("SDP or media stream id was empty while reading a track id.");
             }
-            catch (Exception e)
+
+            var prefix = "a=msid:" + mediaStreamId;
+            var lines = sdp.Split('\n');
+            for (var i = 0; i < lines.Length; i++)
             {
-                using (new StringBuilderPoolScope(out var tempSb))
+                var line = lines[i];
+                if (line == null || !line.StartsWith(prefix))
                 {
-                    tempSb.AppendLine($"Failed searching for: a=msid:{PublisherVideoMediaStream.Id}");
-                    tempSb.AppendLine("In:");
-                    tempSb.AppendLine(sdp);
-                    tempSb.AppendLine("Error:");
-                    tempSb.AppendLine(e.Message);
-                    Logs.Error(tempSb.ToString());
+                    continue;
                 }
 
-                throw;
+                var parts = line.Split(' ');
+                if (parts.Length < 2)
+                {
+                    continue;
+                }
+
+                return parts[1].Replace("\r", string.Empty).Replace("\n", string.Empty);
             }
+
+            throw new InvalidOperationException("Failed searching for " + prefix);
+        }
+
+        internal static bool TrySelectPublishQualityTarget(TrackType trackType, out bool isScreenShare)
+        {
+            if (trackType == TrackType.ScreenShare)
+            {
+                isScreenShare = true;
+                return true;
+            }
+
+            if (trackType == TrackType.Video)
+            {
+                isScreenShare = false;
+                return true;
+            }
+
+            isScreenShare = false;
+            return false;
         }
 
         protected override void OnDisposing()
@@ -865,6 +933,7 @@ namespace StreamVideo.Core.LowLevelClient
 
             TryClearPublisherAudioTrack();
             TryClearVideoTrack();
+            ReleaseScreenShare();
 
             ReleasePublisherVideoTrackTexture();
             _videoRotator?.Dispose();
@@ -984,9 +1053,15 @@ namespace StreamVideo.Core.LowLevelClient
         private bool _videoRotationUnsupportedLogged;
         private VideoStreamTrack _publisherVideoTrack;
         private AudioStreamTrack _publisherAudioTrack;
+        private RenderTexture _publisherScreenShareTexture;
+        private Texture _screenShareSource;
+        private int _screenShareWidth = 1280;
+        private int _screenShareHeight = 720;
+        private uint _screenShareFps = 15;
 
         private RTCRtpTransceiver _videoTransceiver;
         private RTCRtpTransceiver _audioTransceiver;
+        private RTCRtpTransceiver _screenShareTransceiver;
 
         protected void SavePublishedTrackOrder(TrackType type)
         {
@@ -1439,6 +1514,177 @@ namespace StreamVideo.Core.LowLevelClient
         private void OnVideoSceneInputChanged(Camera camera)
         {
             //StreamTodo: Implement OnVideoSceneInputChanged
+        }
+
+        /// <summary>
+        /// Publishes <paramref name="source"/> as <see cref="TrackType.ScreenShare"/>. The transceiver
+        /// stays after a later disable so the m-line order does not change.
+        /// </summary>
+        internal bool CanPublishScreenShare => PeerConnection != null;
+
+        internal Texture ScreenShareSource => _screenShareSource;
+
+        internal void ReplaceScreenShareSource(Texture source)
+        {
+            _screenShareSource = source;
+        }
+
+        internal void PublishScreenShare(Texture source, int width, int height, uint fps)
+        {
+            if (source == null)
+            {
+                throw new ArgumentNullException(nameof(source));
+            }
+
+            if (PeerConnection == null)
+            {
+                throw new InvalidOperationException("Cannot publish a screen share before the publisher peer connection exists.");
+            }
+
+            _screenShareSource = source;
+            _screenShareWidth = width > 0 ? width : source.width;
+            _screenShareHeight = height > 0 ? height : source.height;
+            _screenShareFps = fps > 0 ? fps : 15;
+
+            if (_screenShareTransceiver == null)
+            {
+                CreatePublisherScreenShareTransceiver(negotiate: true);
+                return;
+            }
+
+            EnsureScreenShareTexture();
+            if (PublisherScreenShareTrack != null)
+            {
+                PublisherScreenShareTrack.ReplaceSourceTexture(_publisherScreenShareTexture);
+                PublisherScreenShareTrack.Enabled = true;
+            }
+
+            _negotiateRequested = true;
+        }
+
+        internal void DisableScreenShareSender()
+        {
+            _screenShareSource = null;
+            if (PublisherScreenShareTrack != null)
+            {
+                PublisherScreenShareTrack.Enabled = false;
+            }
+        }
+
+        private TrackType TrackTypeForTransceiver(RTCRtpTransceiver transceiver)
+        {
+            if (transceiver == _screenShareTransceiver)
+            {
+                return TrackType.ScreenShare;
+            }
+
+            if (transceiver == _videoTransceiver)
+            {
+                return TrackType.Video;
+            }
+
+            if (transceiver == _audioTransceiver)
+            {
+                return TrackType.Audio;
+            }
+
+            return transceiver.Sender.Track.Kind.ToInternalEnum();
+        }
+
+        private string MediaStreamIdForTransceiver(RTCRtpTransceiver transceiver)
+        {
+            if (transceiver == _screenShareTransceiver)
+            {
+                return PublisherScreenShareMediaStream != null ? PublisherScreenShareMediaStream.Id : string.Empty;
+            }
+
+            return PublisherVideoMediaStream != null ? PublisherVideoMediaStream.Id : string.Empty;
+        }
+
+        private VideoResolution GetPublishedScreenShareResolution()
+            => _publisherScreenShareTexture != null
+                ? new VideoResolution(_publisherScreenShareTexture.width, _publisherScreenShareTexture.height)
+                : new VideoResolution(_screenShareWidth, _screenShareHeight);
+
+        private void CreatePublisherScreenShareTransceiver(bool negotiate)
+        {
+            if (_screenShareTransceiver != null)
+            {
+                throw new InvalidOperationException("Screen share transceiver already exists");
+            }
+
+            var settings = new PublisherVideoSettings
+            {
+                FrameRate = _screenShareFps,
+                MaxResolution = new VideoResolution(_screenShareWidth, _screenShareHeight)
+            };
+            var init = BuildTransceiverInit(TrackKind.Video, settings);
+            PublisherScreenShareMediaStream = new MediaStream();
+            EnsureScreenShareTexture();
+
+            VideoStreamTrack track;
+            try
+            {
+                track = new VideoStreamTrack(_publisherScreenShareTexture);
+                track.Enabled = true;
+                PublisherScreenShareMediaStream.AddTrack(track);
+                init.streams = new[] { PublisherScreenShareMediaStream };
+                _screenShareTransceiver = PeerConnection.AddTransceiver(track, init);
+            }
+            catch
+            {
+                ReleaseScreenShare();
+                throw;
+            }
+
+            ForceCodec(_screenShareTransceiver, VideoCodecKeyH264, TrackKind.Video);
+            ScreenShareSender = _screenShareTransceiver.Sender;
+            PublisherScreenShareTrack = track;
+            SavePublishedTrackOrder(TrackType.ScreenShare);
+
+            if (negotiate)
+            {
+                Negotiate().LogIfFailed();
+            }
+        }
+
+        private void EnsureScreenShareTexture()
+        {
+            if (_publisherScreenShareTexture != null
+                && _publisherScreenShareTexture.width == _screenShareWidth
+                && _publisherScreenShareTexture.height == _screenShareHeight)
+            {
+                return;
+            }
+
+            var previous = _publisherScreenShareTexture;
+            var format = WebRTC.GetSupportedRenderTextureFormat(SystemInfo.graphicsDeviceType);
+            _publisherScreenShareTexture = new RenderTexture(_screenShareWidth, _screenShareHeight, 0, format);
+            if (previous != null)
+            {
+                PublisherScreenShareTrack?.ReplaceSourceTexture(_publisherScreenShareTexture);
+                DestroyRenderTexture(previous);
+            }
+        }
+
+        private void ReleaseScreenShare()
+        {
+            _screenShareSource = null;
+            if (PublisherScreenShareTrack != null)
+            {
+                PublisherScreenShareTrack.Stop();
+                if (PublisherScreenShareMediaStream != null)
+                {
+                    PublisherScreenShareMediaStream.RemoveTrack(PublisherScreenShareTrack);
+                }
+
+                PublisherScreenShareTrack.Dispose();
+                PublisherScreenShareTrack = null;
+            }
+
+            ScreenShareSender = null;
+            DestroyRenderTexture(_publisherScreenShareTexture);
+            _publisherScreenShareTexture = null;
         }
 
         private void ForceCodec(RTCRtpTransceiver transceiver, string codecKey, TrackKind kind)

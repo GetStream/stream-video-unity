@@ -360,6 +360,12 @@ namespace StreamVideo.Core
             _backgroundAudio.OnApplicationPauseBeforeCapture(
                 pauseStatus, suspendAudio, rtcSession.CallState, Time.unscaledTime);
             rtcSession.SetPublisherVideoSuspended(pauseStatus);
+#if UNITY_IOS && !UNITY_EDITOR
+            if (pauseStatus)
+            {
+                rtcSession.StopScreenShareAsync();
+            }
+#endif
             rtcSession.SetPublisherAudioSuspended(suspendAudio);
             rtcSession.SetAudioPlaybackSuspended(suspendAudio);
 

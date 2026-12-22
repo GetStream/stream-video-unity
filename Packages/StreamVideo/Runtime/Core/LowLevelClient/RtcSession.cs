@@ -1572,7 +1572,6 @@ namespace StreamVideo.Core.LowLevelClient
         public void NotifyParticipantLeft(string participantSessionId)
         {
             _videoResolutionByParticipantSessionId.Remove(participantSessionId);
-            _screenShareResolutionByParticipantSessionId.Remove(participantSessionId);
             _incomingVideoRequestedByParticipantSessionId.Remove(participantSessionId);
             _incomingAudioRequestedByParticipantSessionId.Remove(participantSessionId);
             QueueTracksSubscriptionRequest();
@@ -1816,6 +1815,11 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
+            if (ScreenShare.IsStarting)
+            {
+                throw new InvalidOperationException("A screen share is already starting.");
+            }
+
             if (CallState != CallingState.Joined || ActiveCall == null)
             {
                 throw new InvalidOperationException("Start a screen share only after joining a call.");
@@ -1844,10 +1848,17 @@ namespace StreamVideo.Core.LowLevelClient
             try
             {
                 await ScreenShare.StartAsync(request, cancellationToken);
-                if (cancellationToken.IsCancellationRequested)
+                if (cancellationToken.IsCancellationRequested
+                    || CallState != CallingState.Joined
+                    || ActiveCall == null
+                    || !ActiveCall.HasPermissions(OwnCapability.ScreenShare)
+                    || ActiveCall.Settings?.Screensharing == null
+                    || !ActiveCall.Settings.Screensharing.Enabled
+                    || !ScreenShare.IsSharing)
                 {
                     StopScreenShareCapture(notifySfu: false);
                     cancellationToken.ThrowIfCancellationRequested();
+                    throw new InvalidOperationException("Screen share stopped before capture finished starting.");
                 }
 
                 PublisherScreenShareTrackIsEnabled = true;
@@ -1868,7 +1879,15 @@ namespace StreamVideo.Core.LowLevelClient
 
         internal void StopScreenShareIfCapabilityLost()
         {
-            if (!_publisherScreenShareTrackIsEnabled || ActiveCall == null)
+            if (ActiveCall == null)
+            {
+                return;
+            }
+
+            var shareActive = _publisherScreenShareTrackIsEnabled
+                || (_screenShareController != null
+                    && (_screenShareController.IsSharing || _screenShareController.IsStarting));
+            if (!shareActive)
             {
                 return;
             }
@@ -2302,8 +2321,6 @@ namespace StreamVideo.Core.LowLevelClient
         private readonly Dictionary<string, bool> _incomingVideoRequestedByParticipantSessionId
             = new Dictionary<string, bool>();
 
-        private readonly Dictionary<string, VideoResolution> _screenShareResolutionByParticipantSessionId
-            = new Dictionary<string, VideoResolution>();
         private readonly Dictionary<string, bool> _incomingAudioRequestedByParticipantSessionId
             = new Dictionary<string, bool>();
 
@@ -2429,7 +2446,6 @@ namespace StreamVideo.Core.LowLevelClient
             _pendingTracks.Clear();
             _reconnectAnnouncedTracks.Clear();
             _videoResolutionByParticipantSessionId.Clear();
-            _screenShareResolutionByParticipantSessionId.Clear();
             _incomingVideoRequestedByParticipantSessionId.Clear();
             _incomingAudioRequestedByParticipantSessionId.Clear();
             _tracerManager?.Clear();
@@ -2718,12 +2734,7 @@ namespace StreamVideo.Core.LowLevelClient
 
         private VideoResolution GetRequestedScreenShareResolution(IStreamVideoCallParticipant participant)
         {
-            if (participant?.SessionId != null
-                && _screenShareResolutionByParticipantSessionId.TryGetValue(participant.SessionId, out var resolution))
-            {
-                return resolution;
-            }
-
+            _ = participant;
             return DefaultScreenShareReceiveResolution;
         }
 
@@ -5071,9 +5082,14 @@ namespace StreamVideo.Core.LowLevelClient
 
             if (Publisher.PublisherScreenShareTrack != null && Publisher.PublisherScreenShareTrack.Enabled)
             {
-                if (!ReferenceEquals(Publisher.ScreenShareSource, _screenShareController.CaptureTexture))
+                var source = _screenShareController.CaptureTexture;
+                var request = _screenShareController.ActiveRequest;
+                if (request != null
+                    && (!ReferenceEquals(Publisher.ScreenShareSource, source)
+                        || Publisher.ScreenShareOutputWidth != source.width
+                        || Publisher.ScreenShareOutputHeight != source.height))
                 {
-                    Publisher.ReplaceScreenShareSource(_screenShareController.CaptureTexture);
+                    Publisher.PublishScreenShare(source, source.width, source.height, (uint)request.MaxFps);
                 }
 
                 return;
@@ -5102,7 +5118,7 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
-            Publisher.PublishScreenShare(texture, request.MaxWidth, request.MaxHeight, (uint)request.MaxFps);
+            Publisher.PublishScreenShare(texture, texture.width, texture.height, (uint)request.MaxFps);
             SendLatestMuteState(TrackType.ScreenShare, true);
         }
 

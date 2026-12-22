@@ -66,6 +66,11 @@ namespace StreamVideo.ExampleProject.UI
         // Called by Unity Engine
         protected void Update()
         {
+            if (_screenShareTarget != null)
+            {
+                _screenShareTarget.enabled = Participant != null && Participant.IsScreenSharing;
+            }
+
             CropVideoToFillRect();
 
             var rect = _videoRectTransform.rect;
@@ -132,6 +137,8 @@ namespace StreamVideo.ExampleProject.UI
         private GameObject _isSpeakingIcon;
         
         private AudioSource _audioSource;
+        private AudioSource _screenShareAudioSource;
+        private RawImage _screenShareTarget;
         private RectTransform _videoRectTransform;
         private Vector2 _lastRequestedResolution;
         private StreamVideoManager _videoManager;
@@ -160,6 +167,25 @@ namespace StreamVideo.ExampleProject.UI
             _video.uvRect = new Rect((Vector2.one - visibleSize) / 2, visibleSize);
         }
 
+        private RawImage GetOrCreateScreenShareTarget()
+        {
+            if (_screenShareTarget != null)
+            {
+                return _screenShareTarget;
+            }
+
+            var host = new GameObject("ScreenShare", typeof(RectTransform));
+            host.transform.SetParent(_video.transform, false);
+            var rect = host.GetComponent<RectTransform>();
+            rect.anchorMin = Vector2.zero;
+            rect.anchorMax = Vector2.one;
+            rect.offsetMin = Vector2.zero;
+            rect.offsetMax = Vector2.zero;
+            _screenShareTarget = host.AddComponent<RawImage>();
+            _screenShareTarget.raycastTarget = false;
+            return _screenShareTarget;
+        }
+
         private void OnParticipantTrackAdded(IStreamVideoCallParticipant participant, IStreamTrack track)
             => HandleTrack(participant, track, source: "TrackAdded");
 
@@ -172,9 +198,29 @@ namespace StreamVideo.ExampleProject.UI
             }
 
             Debug.Log($"Track received from `{participant.UserId}`, type: {track.GetType()}, source: {source}");
-            if (ReferenceEquals(track, participant.ScreenShareTrack) ||
-                ReferenceEquals(track, participant.ScreenShareAudioTrack))
+            if (ReferenceEquals(track, participant.ScreenShareTrack))
             {
+                if (track is StreamVideoTrack screenShareTrack)
+                {
+                    screenShareTrack.SetRenderTarget(GetOrCreateScreenShareTarget());
+                }
+
+                return;
+            }
+
+            if (ReferenceEquals(track, participant.ScreenShareAudioTrack))
+            {
+                if (track is StreamAudioTrack screenShareAudioTrack)
+                {
+                    if (_screenShareAudioSource != null)
+                    {
+                        Destroy(_screenShareAudioSource);
+                    }
+
+                    _screenShareAudioSource = gameObject.AddComponent<AudioSource>();
+                    screenShareAudioTrack.SetAudioSourceTarget(_screenShareAudioSource);
+                }
+
                 return;
             }
 

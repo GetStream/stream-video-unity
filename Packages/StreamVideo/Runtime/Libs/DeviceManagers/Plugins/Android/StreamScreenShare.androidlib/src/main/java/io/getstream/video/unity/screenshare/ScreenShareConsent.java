@@ -48,6 +48,14 @@ public final class ScreenShareConsent {
         resultData = null;
     }
 
+    public static void cancel() {
+        resultCode = Activity.RESULT_CANCELED;
+        resultData = null;
+        if (state == STATE_PENDING) {
+            state = STATE_DENIED;
+        }
+    }
+
     static void complete(int code, Intent data) {
         if (code == Activity.RESULT_OK && data != null) {
             resultCode = code;

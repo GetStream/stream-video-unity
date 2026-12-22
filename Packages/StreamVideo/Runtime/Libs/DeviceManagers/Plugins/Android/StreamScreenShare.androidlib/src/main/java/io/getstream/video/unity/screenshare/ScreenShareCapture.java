@@ -26,6 +26,8 @@ public final class ScreenShareCapture {
     private static VirtualDisplay display;
     private static ImageReader reader;
     private static byte[] latest;
+    private static byte[] row;
+    private static int frameId;
     private static boolean capturing;
     private static boolean shareAudioActive;
 
@@ -38,6 +40,10 @@ public final class ScreenShareCapture {
 
     public static boolean isShareAudioActive() {
         return shareAudioActive;
+    }
+
+    public static int getFrameId() {
+        return frameId;
     }
 
     public static int displayWidth(Context context) {
@@ -116,6 +122,8 @@ public final class ScreenShareCapture {
             capturing = false;
             shareAudioActive = false;
             latest = null;
+            row = null;
+            frameId = 0;
             if (display != null) {
                 display.release();
                 display = null;
@@ -155,28 +163,35 @@ public final class ScreenShareCapture {
             int height = image.getHeight();
             int rowStride = plane.getRowStride();
             int pixelStride = plane.getPixelStride();
-            byte[] packed = new byte[width * height * 4];
-            byte[] row = new byte[rowStride];
+            int packedBytes = width * height * 4;
+            byte[] packed;
+            byte[] rowBuffer;
+            synchronized (LOCK) {
+                packed = latest != null && latest.length == packedBytes ? latest : new byte[packedBytes];
+                rowBuffer = row != null && row.length >= rowStride ? row : new byte[rowStride];
+            }
             int offset = 0;
             for (int y = 0; y < height; y++) {
                 int length = Math.min(rowStride, buffer.remaining());
-                buffer.get(row, 0, length);
+                buffer.get(rowBuffer, 0, length);
                 if (pixelStride == 4) {
-                    System.arraycopy(row, 0, packed, offset, width * 4);
+                    System.arraycopy(rowBuffer, 0, packed, offset, width * 4);
                     offset += width * 4;
                 } else {
                     for (int x = 0; x < width; x++) {
                         int src = x * pixelStride;
-                        packed[offset++] = row[src];
-                        packed[offset++] = row[src + 1];
-                        packed[offset++] = row[src + 2];
-                        packed[offset++] = row[src + 3];
+                        packed[offset++] = rowBuffer[src];
+                        packed[offset++] = rowBuffer[src + 1];
+                        packed[offset++] = rowBuffer[src + 2];
+                        packed[offset++] = rowBuffer[src + 3];
                     }
                 }
             }
 
             synchronized (LOCK) {
                 latest = packed;
+                row = rowBuffer;
+                frameId++;
                 return latest;
             }
         } catch (RuntimeException error) {

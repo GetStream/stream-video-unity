@@ -249,6 +249,14 @@ namespace StreamVideo.Core.LowLevelClient
 
             if (_publisherScreenShareTexture != null && _screenShareSource != null)
             {
+                if (_publisherScreenShareTexture.width != _screenShareSource.width
+                    || _publisherScreenShareTexture.height != _screenShareSource.height)
+                {
+                    _screenShareWidth = _screenShareSource.width;
+                    _screenShareHeight = _screenShareSource.height;
+                    EnsureScreenShareTexture();
+                }
+
                 Graphics.Blit(_screenShareSource, _publisherScreenShareTexture);
             }
             
@@ -1524,6 +1532,12 @@ namespace StreamVideo.Core.LowLevelClient
 
         internal Texture ScreenShareSource => _screenShareSource;
 
+        internal int ScreenShareOutputWidth
+            => _publisherScreenShareTexture != null ? _publisherScreenShareTexture.width : _screenShareWidth;
+
+        internal int ScreenShareOutputHeight
+            => _publisherScreenShareTexture != null ? _publisherScreenShareTexture.height : _screenShareHeight;
+
         internal void ReplaceScreenShareSource(Texture source)
         {
             _screenShareSource = source;
@@ -1542,8 +1556,8 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             _screenShareSource = source;
-            _screenShareWidth = width > 0 ? width : source.width;
-            _screenShareHeight = height > 0 ? height : source.height;
+            _screenShareWidth = source.width > 0 ? source.width : (width > 0 ? width : 1280);
+            _screenShareHeight = source.height > 0 ? source.height : (height > 0 ? height : 720);
             _screenShareFps = fps > 0 ? fps : 15;
 
             if (_screenShareTransceiver == null)

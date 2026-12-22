@@ -78,10 +78,16 @@ namespace StreamVideo.Tests.Editor
 
         private async Task TearDownAsync()
         {
-            _session?.Dispose();
-            await DrainSfuRpcsAsync();
-            _httpClient?.Dispose();
-            _httpClient = null;
+            try
+            {
+                _session?.Dispose();
+                await DrainSfuRpcsAsync();
+            }
+            finally
+            {
+                _httpClient?.Dispose();
+                _httpClient = null;
+            }
         }
 
         [Test]
@@ -97,6 +103,14 @@ namespace StreamVideo.Tests.Editor
             Assert.That(request.MaxWidth, Is.EqualTo(1280), "Server target width caps the capture.");
             Assert.That(request.MaxHeight, Is.EqualTo(720), "Server target height caps the capture.");
             Assert.That(request.MaxFps, Is.EqualTo(15), "Default capture frame rate is 15.");
+        }
+
+        [Test]
+        public void When_fitting_non_16_by_9_screen_expect_aspect_ratio_kept()
+        {
+            ScreenShareCaptureSize.Fit(2400, 1080, 1920, 1080, out var width, out var height);
+            Assert.That(width, Is.EqualTo(1920), "A 2400x1080 screen fits to the 1920 width cap.");
+            Assert.That(height, Is.EqualTo(864), "The fitted height keeps the source aspect ratio.");
         }
 
         [UnityTest]
@@ -143,7 +157,9 @@ namespace StreamVideo.Tests.Editor
             _capturer.IsSupported = false;
             JoinCall(screenShareCapability: true, screensharingEnabled: true);
             Assert.That(_session.IsScreenShareSupported, Is.False, "Unsupported capturers report false.");
-            await CatchAsync<NotSupportedException>(() => _session.StartScreenShareAsync(null, default));
+            var error = await CatchAsync<NotSupportedException>(() => _session.StartScreenShareAsync(null, default));
+            Assert.That(error.Message, Does.Contain("not supported"),
+                "Unsupported platforms fail with a not-supported error.");
         }
 
         [UnityTest]
@@ -200,6 +216,77 @@ namespace StreamVideo.Tests.Editor
                         state.TrackType == SfuTrackType.ScreenShare && state.Muted)),
                 Is.True,
                 "Losing screenshare capability tells the SFU the share is muted.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_stop_during_pending_start_expect_capture_stopped()
+            => When_stop_during_pending_start_expect_capture_stopped_Async().RunAsIEnumerator();
+
+        private async Task When_stop_during_pending_start_expect_capture_stopped_Async()
+        {
+            _capturer.IsSupported = true;
+            _capturer.HoldStart = true;
+            JoinCall(screenShareCapability: true, screensharingEnabled: true);
+
+            var startTask = _session.StartScreenShareAsync(null, default);
+            await WaitForConditionAsync(() => _capturer.StartCount == 1);
+            Assert.That(_session.IsLocalScreenSharing, Is.False, "The share is not published while consent is pending.");
+
+            await _session.StopScreenShareAsync();
+            _capturer.ReleaseStart();
+            await IgnoreStartFailureAsync(startTask);
+
+            Assert.That(_session.IsLocalScreenSharing, Is.False, "Stopping during consent does not publish the share.");
+            Assert.That(_capturer.IsCapturing, Is.False, "Stopping during consent stops capture.");
+            await DrainSfuRpcsAsync();
+        }
+
+        [UnityTest]
+        public IEnumerator When_second_start_while_pending_expect_already_starting()
+            => When_second_start_while_pending_expect_already_starting_Async().RunAsIEnumerator();
+
+        private async Task When_second_start_while_pending_expect_already_starting_Async()
+        {
+            _capturer.IsSupported = true;
+            _capturer.HoldStart = true;
+            JoinCall(screenShareCapability: true, screensharingEnabled: true);
+
+            var startTask = _session.StartScreenShareAsync(null, default);
+            await WaitForConditionAsync(() => _capturer.StartCount == 1);
+
+            var error = await CatchAsync<InvalidOperationException>(() => _session.StartScreenShareAsync(null, default));
+            Assert.That(error.Message, Does.Contain("already starting"),
+                "A second start while consent is pending must not tear down the first attempt.");
+            Assert.That(_capturer.StartCount, Is.EqualTo(1), "The pending start is not restarted.");
+
+            _capturer.ReleaseStart();
+            await startTask;
+            Assert.That(_session.IsLocalScreenSharing, Is.True, "The first start still completes.");
+            await DrainSfuRpcsAsync();
+        }
+
+        [UnityTest]
+        public IEnumerator When_capability_lost_during_pending_start_expect_capture_stopped()
+            => When_capability_lost_during_pending_start_expect_capture_stopped_Async().RunAsIEnumerator();
+
+        private async Task When_capability_lost_during_pending_start_expect_capture_stopped_Async()
+        {
+            _capturer.IsSupported = true;
+            _capturer.HoldStart = true;
+            var call = JoinCall(screenShareCapability: true, screensharingEnabled: true);
+
+            var startTask = _session.StartScreenShareAsync(null, default);
+            await WaitForConditionAsync(() => _capturer.StartCount == 1);
+
+            Capabilities(call).Clear();
+            _session.StopScreenShareIfCapabilityLost();
+            _capturer.ReleaseStart();
+            await IgnoreStartFailureAsync(startTask);
+
+            Assert.That(_session.IsLocalScreenSharing, Is.False,
+                "Losing screenshare capability during consent does not publish the share.");
+            Assert.That(_capturer.IsCapturing, Is.False, "Losing capability during consent stops capture.");
+            await DrainSfuRpcsAsync();
         }
 
         [UnityTest]
@@ -345,9 +432,9 @@ namespace StreamVideo.Tests.Editor
             {
                 await action();
             }
-            catch (TException exception)
+            catch (Exception exception) when (exception.GetType() == typeof(TException))
             {
-                return exception;
+                return (TException)exception;
             }
 
             Assert.Fail("Expected " + typeof(TException).Name + " to be thrown.");
@@ -368,7 +455,29 @@ namespace StreamVideo.Tests.Editor
             }
 
             Assert.That(_sfuHandler == null ? 0 : _sfuHandler.InFlight, Is.EqualTo(0),
-                "Screen-share SFU RPCs must finish before the test session is disposed.");
+                "Screen-share SFU RPCs must finish before the HTTP client is disposed.");
+        }
+
+        private static async Task IgnoreStartFailureAsync(Task startTask)
+        {
+            try
+            {
+                await startTask;
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private static async Task WaitForConditionAsync(Func<bool> condition)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(2);
+            while (!condition() && DateTime.UtcNow < deadline)
+            {
+                await Task.Yield();
+            }
+
+            Assert.That(condition(), Is.True, "The expected screen-share condition did not become true in time.");
         }
 
         private float _currentTime;
@@ -384,18 +493,44 @@ namespace StreamVideo.Tests.Editor
             public bool IsCapturing { get; private set; }
             public Texture CaptureTexture => null;
             public bool IsShareAudioActive => false;
+            public bool HoldStart { get; set; }
+            public int StartCount { get; private set; }
             public int StopCount { get; private set; }
             public event Action Stopped;
 
-            public Task StartAsync(ScreenShareCaptureRequest request, CancellationToken cancellationToken)
+            public async Task StartAsync(ScreenShareCaptureRequest request, CancellationToken cancellationToken)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                _stopRequested = false;
+                StartCount++;
+                if (HoldStart)
+                {
+                    _startHold = new TaskCompletionSource<bool>();
+                    using (cancellationToken.Register(() => _startHold.TrySetCanceled()))
+                    {
+                        await _startHold.Task;
+                    }
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_stopRequested)
+                {
+                    throw new OperationCanceledException();
+                }
+
                 IsCapturing = true;
-                return Task.CompletedTask;
+            }
+
+            public void ReleaseStart()
+            {
+                HoldStart = false;
+                _startHold?.TrySetResult(true);
             }
 
             public void Stop()
             {
+                _stopRequested = true;
+                _startHold?.TrySetCanceled();
                 if (!IsCapturing && StopCount > 0)
                 {
                     return;
@@ -411,6 +546,9 @@ namespace StreamVideo.Tests.Editor
             }
 
             public void Dispose() => Stop();
+
+            private TaskCompletionSource<bool> _startHold;
+            private bool _stopRequested;
         }
 
         private sealed class ScreenShareSfuHandler : HttpMessageHandler

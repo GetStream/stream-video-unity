@@ -12,6 +12,10 @@ public final class ScreenShareConsentActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (savedInstanceState != null) {
+            return;
+        }
+
         MediaProjectionManager manager =
                 (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         if (manager == null) {
@@ -30,5 +34,15 @@ public final class ScreenShareConsentActivity extends Activity {
         }
 
         finish();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (isFinishing()
+                && !isChangingConfigurations()
+                && ScreenShareConsent.getState() == ScreenShareConsent.STATE_PENDING) {
+            ScreenShareConsent.complete(RESULT_CANCELED, null);
+        }
+        super.onDestroy();
     }
 }

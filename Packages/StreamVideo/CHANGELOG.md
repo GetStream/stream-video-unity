@@ -10,6 +10,8 @@ Remote screen share is subscribed even when camera video is off and when the cal
 
 The new Android library adds `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_MEDIA_PROJECTION`. The microphone library is unchanged and still does not declare media projection. `STREAM_VIDEO_DISABLE_BACKGROUND_AUDIO` does not remove the screen-share service.
 
+Published screen share keeps the capture aspect ratio and stays within the requested maximum size. Stopping a share while consent is still open, leaving the call, or tapping Stop on the Android notification ends capture even if Unity is paused.
+
 **Upgrade notice:** Android and iOS calls now keep audio and connection health checks running by default when the screen locks or the app enters the background. `STREAM_VIDEO_BACKGROUND_AUDIO` is no longer required. Review your app's microphone disclosures and store declarations before shipping.
 
 - Video publishing pauses while the app is backgrounded. Camera video in the background is not supported.

@@ -120,9 +120,19 @@ public final class ScreenShareForegroundService extends Service {
     }
 
     @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        keepAlive = false;
+        running = false;
+        ScreenShareCapture.stop();
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
     public void onDestroy() {
         running = false;
         appContext = null;
+        ScreenShareCapture.stop();
         if (foregroundStarted) {
             foregroundStarted = false;
             if (Build.VERSION.SDK_INT >= 24) {

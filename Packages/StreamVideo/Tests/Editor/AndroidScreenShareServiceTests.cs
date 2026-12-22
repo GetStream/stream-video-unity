@@ -22,6 +22,7 @@ namespace StreamVideo.Tests.Editor
             var permissions = document.Descendants("uses-permission")
                 .Select(element => (string)element.Attribute(android + "name"))
                 .ToList();
+            var activity = document.Descendants("activity").Single();
             var service = document.Descendants("service").Single();
             var receiver = document.Descendants("receiver").Single();
 
@@ -29,6 +30,12 @@ namespace StreamVideo.Tests.Editor
                 "The screen-share service needs the foreground-service permission.");
             Assert.That(permissions, Does.Contain("android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"),
                 "Android 14 requires the media-projection foreground-service permission.");
+            Assert.That((string)activity.Attribute(android + "name"),
+                Is.EqualTo("io.getstream.video.unity.screenshare.ScreenShareConsentActivity"),
+                "The consent activity class must match the Java type the client starts.");
+            Assert.That((string)activity.Attribute(android + "configChanges"),
+                Does.Contain("orientation").And.Contain("screenSize"),
+                "Rotation must not recreate the consent activity and launch a second prompt.");
             Assert.That((string)service.Attribute(android + "name"),
                 Is.EqualTo("io.getstream.video.unity.screenshare.ScreenShareForegroundService"),
                 "The service class must match the Java type the client starts.");

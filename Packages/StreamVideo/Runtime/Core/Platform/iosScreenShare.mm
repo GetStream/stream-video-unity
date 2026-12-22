@@ -10,6 +10,7 @@ static std::atomic<bool> capturing{false};
 static std::atomic<int> frameWidth{0};
 static std::atomic<int> frameHeight{0};
 static std::atomic<bool> audioActive{false};
+static std::atomic<int> sessionGeneration{0};
 
 static NSObject *frameLock = nil;
 static uint8_t *latestFrame = nullptr;
@@ -34,12 +35,29 @@ static void ClearFrame()
     }
 }
 
+static void StopRecorderIfNeeded()
+{
+    RPScreenRecorder *recorder = [RPScreenRecorder sharedRecorder];
+    if (recorder.isRecording)
+    {
+        [recorder stopCaptureWithHandler:^(NSError *error) {
+            (void)error;
+        }];
+    }
+}
+
 extern "C" void StreamVideoScreenShareStart(int includeAudio)
 {
+    int generation = ++sessionGeneration;
     startState.store(0);
     capturing.store(false);
     audioActive.store(false);
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (generation != sessionGeneration.load())
+        {
+            return;
+        }
+
         RPScreenRecorder *recorder = [RPScreenRecorder sharedRecorder];
         if (!recorder.isAvailable)
         {
@@ -49,6 +67,11 @@ extern "C" void StreamVideoScreenShareStart(int includeAudio)
 
         recorder.microphoneEnabled = NO;
         [recorder startCaptureWithHandler:^(CMSampleBufferRef sampleBuffer, RPSampleBufferType type, NSError *error) {
+            if (generation != sessionGeneration.load())
+            {
+                return;
+            }
+
             if (error != nil || sampleBuffer == nil)
             {
                 return;
@@ -103,6 +126,16 @@ extern "C" void StreamVideoScreenShareStart(int includeAudio)
             CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
             (void)includeAudio;
         } completionHandler:^(NSError *error) {
+            if (generation != sessionGeneration.load())
+            {
+                // A newer start owns the recorder. Only stop leftover capture when no share is active.
+                if (error == nil && startState.load() == 2)
+                {
+                    StopRecorderIfNeeded();
+                }
+                return;
+            }
+
             if (error != nil)
             {
                 capturing.store(false);
@@ -118,18 +151,19 @@ extern "C" void StreamVideoScreenShareStart(int includeAudio)
 
 extern "C" void StreamVideoScreenShareStop()
 {
+    ++sessionGeneration;
     capturing.store(false);
     audioActive.store(false);
     startState.store(2);
     ClearFrame();
-    dispatch_async(dispatch_get_main_queue(), ^{
-        RPScreenRecorder *recorder = [RPScreenRecorder sharedRecorder];
-        if (recorder.isRecording)
-        {
-            [recorder stopCaptureWithHandler:^(NSError *error) {
-                (void)error;
-            }];
-        }
+    if ([NSThread isMainThread])
+    {
+        StopRecorderIfNeeded();
+        return;
+    }
+
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        StopRecorderIfNeeded();
     });
 }
 
@@ -170,12 +204,31 @@ extern "C" int StreamVideoScreenShareCopyFrame(void *dest, int width, int height
     EnsureLock();
     @synchronized (frameLock)
     {
-        if (latestFrame == nullptr || frameWidth.load() != width || frameHeight.load() != height)
+        int sourceWidth = frameWidth.load();
+        int sourceHeight = frameHeight.load();
+        if (latestFrame == nullptr || sourceWidth <= 0 || sourceHeight <= 0)
         {
             return 0;
         }
 
-        memcpy(dest, latestFrame, (size_t)width * (size_t)height * 4);
+        if (sourceWidth == width && sourceHeight == height)
+        {
+            memcpy(dest, latestFrame, (size_t)width * (size_t)height * 4);
+            return 1;
+        }
+
+        uint8_t *out = (uint8_t *)dest;
+        for (int y = 0; y < height; y++)
+        {
+            int sourceY = y * sourceHeight / height;
+            for (int x = 0; x < width; x++)
+            {
+                int sourceX = x * sourceWidth / width;
+                memcpy(out + ((size_t)y * (size_t)width + (size_t)x) * 4,
+                    latestFrame + ((size_t)sourceY * (size_t)sourceWidth + (size_t)sourceX) * 4,
+                    4);
+            }
+        }
         return 1;
     }
 }

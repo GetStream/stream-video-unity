@@ -32,19 +32,32 @@ namespace StreamVideo.Core.ScreenShare
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            var generation = ++_startGeneration;
+            _request = request;
             StreamVideoScreenShareStart(request.IncludeAudio ? 1 : 0);
 
-            var waitedMs = 0;
+            var started = Time.realtimeSinceStartup;
             while (StreamVideoScreenShareGetStartState() == StartPending)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                await Task.Yield();
-                waitedMs += 16;
-                if (waitedMs > 30000)
+                if (generation != _startGeneration)
+                {
+                    throw new OperationCanceledException();
+                }
+
+                if (Time.realtimeSinceStartup - started > ConsentTimeoutSeconds)
                 {
                     StreamVideoScreenShareStop();
                     throw new TimeoutException("Timed out waiting for ReplayKit consent.");
                 }
+
+                await Task.Delay(ConsentPollMs, cancellationToken);
+            }
+
+            if (generation != _startGeneration)
+            {
+                StreamVideoScreenShareStop();
+                throw new OperationCanceledException();
             }
 
             if (StreamVideoScreenShareGetStartState() != StartGranted)
@@ -54,13 +67,17 @@ namespace StreamVideo.Core.ScreenShare
             }
 
             _shareAudioActive = request.IncludeAudio && StreamVideoScreenShareIsAudioActive() != 0;
+            _maxFps = request.MaxFps > 0 ? request.MaxFps : ScreenShareCaptureSize.DefaultMaxFps;
+            _nextCopyTime = 0f;
             _capturing = true;
         }
 
         public void Stop()
         {
+            _startGeneration++;
             _capturing = false;
             _shareAudioActive = false;
+            _request = null;
             StreamVideoScreenShareStop();
             ScreenShareTextureCopy.DestroyTexture(ref _texture);
         }
@@ -79,11 +96,21 @@ namespace StreamVideo.Core.ScreenShare
                 return;
             }
 
-            StreamVideoScreenShareGetSize(out var width, out var height);
-            if (width <= 0 || height <= 0)
+            var now = Time.realtimeSinceStartup;
+            if (now < _nextCopyTime)
             {
                 return;
             }
+
+            StreamVideoScreenShareGetSize(out var nativeWidth, out var nativeHeight);
+            if (nativeWidth <= 0 || nativeHeight <= 0)
+            {
+                return;
+            }
+
+            var maxWidth = _request != null ? _request.MaxWidth : ScreenShareCaptureSize.DefaultMaxWidth;
+            var maxHeight = _request != null ? _request.MaxHeight : ScreenShareCaptureSize.DefaultMaxHeight;
+            ScreenShareCaptureSize.Fit(nativeWidth, nativeHeight, maxWidth, maxHeight, out var width, out var height);
 
             _texture = ScreenShareTextureCopy.EnsureTexture(_texture, width, height);
             if (_texture == null)
@@ -104,6 +131,7 @@ namespace StreamVideo.Core.ScreenShare
                 {
                     _texture.LoadRawTextureData(_buffer);
                     _texture.Apply(false);
+                    _nextCopyTime = now + (1f / _maxFps);
                 }
             }
             finally
@@ -116,11 +144,17 @@ namespace StreamVideo.Core.ScreenShare
 
         private const int StartPending = 0;
         private const int StartGranted = 1;
+        private const int ConsentPollMs = 50;
+        private const float ConsentTimeoutSeconds = 30f;
 
         private Texture2D _texture;
         private byte[] _buffer;
         private bool _capturing;
         private bool _shareAudioActive;
+        private int _startGeneration;
+        private int _maxFps = ScreenShareCaptureSize.DefaultMaxFps;
+        private float _nextCopyTime;
+        private ScreenShareCaptureRequest _request;
 
         [DllImport("__Internal")]
         private static extern void StreamVideoScreenShareStart(int includeAudio);

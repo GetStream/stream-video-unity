@@ -21,6 +21,8 @@ namespace StreamVideo.Core.ScreenShare
 
         public bool IsSupported => _capturer.IsSupported;
 
+        public bool IsStarting { get; private set; }
+
         public bool IsSharing { get; private set; }
 
         public bool IsShareAudioActive => _capturer.IsShareAudioActive;
@@ -43,6 +45,11 @@ namespace StreamVideo.Core.ScreenShare
                 return;
             }
 
+            if (IsStarting)
+            {
+                throw new InvalidOperationException("A screen share is already starting.");
+            }
+
             if (!_capturer.IsSupported)
             {
                 throw new NotSupportedException(
@@ -50,19 +57,32 @@ namespace StreamVideo.Core.ScreenShare
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            var generation = ++_startGeneration;
+            IsStarting = true;
             ActiveRequest = request;
             try
             {
                 await _capturer.StartAsync(request, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
+                if (generation != _startGeneration)
+                {
+                    _capturer.Stop();
+                    throw new OperationCanceledException();
+                }
             }
             catch
             {
-                _capturer.Stop();
-                ActiveRequest = null;
+                if (generation == _startGeneration)
+                {
+                    _capturer.Stop();
+                    ActiveRequest = null;
+                    IsStarting = false;
+                }
+
                 throw;
             }
 
+            IsStarting = false;
             IsSharing = true;
             if (request.IncludeAudio && !_capturer.IsShareAudioActive)
             {
@@ -73,6 +93,8 @@ namespace StreamVideo.Core.ScreenShare
 
         public void Stop()
         {
+            _startGeneration++;
+            IsStarting = false;
             IsSharing = false;
             ActiveRequest = null;
             _capturer.Stop();
@@ -97,6 +119,7 @@ namespace StreamVideo.Core.ScreenShare
 
         private void OnCapturerStopped()
         {
+            IsStarting = false;
             IsSharing = false;
             ActiveRequest = null;
             CapturerStopped?.Invoke();
@@ -104,5 +127,6 @@ namespace StreamVideo.Core.ScreenShare
 
         private readonly ILogs _logs;
         private readonly IScreenShareCapturer _capturer;
+        private int _startGeneration;
     }
 }

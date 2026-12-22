@@ -9,6 +9,7 @@
         <activity
             android:name="io.getstream.video.unity.screenshare.ScreenShareConsentActivity"
             android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <service
             android:name="io.getstream.video.unity.screenshare.ScreenShareForegroundService"

@@ -493,7 +493,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         /// <summary>
         /// Marks the socket lost without waiting for the close, so the reconnect scheduler opens a new one.
         /// </summary>
-        protected void DropConnection(string reason)
+        protected internal void DropConnection(string reason)
         {
             try
             {

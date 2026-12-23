@@ -327,6 +327,9 @@ namespace StreamVideo.Core.LowLevelClient
         internal Task StartCallSessionAsync(JoinCallData joinCallData, CancellationToken cancellationToken)
             => RtcSession.Join(joinCallData, cancellationToken);
 
+        internal void DropCoordinatorConnectionForTests(string reason)
+            => _coordinatorWS.DropConnection(reason);
+
         //internal Task StopCallSessionAsync() => RtcSession.StopAsync(); //StreamTodo: remove
 
         private const string DefaultStreamAuthType = "jwt";

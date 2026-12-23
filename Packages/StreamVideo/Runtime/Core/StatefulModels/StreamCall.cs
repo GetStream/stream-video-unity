@@ -1216,7 +1216,10 @@ namespace StreamVideo.Core.StatefulModels
                 SetDominantSpeaker((StreamVideoCallParticipant)participant);
             }
 
-            LowLevelClient?.RtcSession?.NotifyParticipantJoined(participant.SessionId);
+            if (IsActiveCall)
+            {
+                LowLevelClient?.RtcSession?.NotifyParticipantJoined(participant.SessionId);
+            }
             UpdateSortedParticipants();
             ParticipantJoined.SafeInvoke(participant, Logs);
         }
@@ -1229,7 +1232,10 @@ namespace StreamVideo.Core.StatefulModels
                 DominantSpeaker = null;
             }
 
-            LowLevelClient?.RtcSession?.NotifyParticipantLeft(sessionId);
+            if (IsActiveCall)
+            {
+                LowLevelClient?.RtcSession?.NotifyParticipantLeft(sessionId);
+            }
 
             _localPinsSessionIds.RemoveAll(sessionId);
             _serverPinsSessionIds.RemoveAll(pin => pin == sessionId);

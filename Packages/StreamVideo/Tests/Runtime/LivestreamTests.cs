@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using NUnit.Framework;
 using StreamVideo.Core;
 using StreamVideo.Core.Exceptions;
+using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.Models;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Libs;
@@ -168,22 +169,40 @@ namespace StreamVideo.Tests.Runtime
                 var watched = await viewer.Client.GetCallAsync(StreamCallType.Livestream, hostCall.Id);
                 Assert.That(watched.Backstage, Is.True, "The waiting viewer should see backstage before go-live.");
 
-                await viewer.Client.DisconnectAsync();
-                await WaitForConditionAsync(() => !viewer.Client.IsConnected, timeoutMs: 10000);
-                Assert.That(viewer.Client.IsConnected, Is.False, "The waiting viewer must disconnect before go-live.");
+                var updatedAfterDrop = false;
+                var liveStartedAfterDrop = false;
+                watched.Updated += () => updatedAfterDrop = true;
+                watched.LiveStarted += () => liveStartedAfterDrop = true;
+
+                var viewerLowLevel = ((IInternalStreamVideoClient)viewer.Client).InternalLowLevelClient;
+                var previousConnectionId = ((IConnectionProvider)viewerLowLevel).ConnectionId;
+                Assert.That(previousConnectionId, Is.Not.Null.And.Not.Empty,
+                    "The waiting viewer must have a coordinator connection ID before dropping.");
+
+                viewerLowLevel.DropCoordinatorConnectionForTests("Test reconnect watch restore");
+                Assert.That(viewer.Client.IsConnected, Is.False,
+                    "Dropping the coordinator socket must disconnect the waiting viewer before go-live.");
 
                 await hostCall.GoLiveAsync();
                 Assert.That(hostCall.Backstage, Is.False, "GoLiveAsync must apply the response immediately.");
 
-                var credentials = await new StreamDependenciesFactory().CreateDemoCredentialsProvider()
-                    .GetDemoCredentialsAsync("DemoViewer");
-                await viewer.Client.ConnectUserAsync(credentials);
-                await WaitForConditionAsync(() => viewer.Client.IsConnected, timeoutMs: 15000);
-                Assert.That(viewer.Client.IsConnected, Is.True, "The waiting viewer must reconnect.");
+                await WaitForConditionAsync(
+                    () => viewer.Client.IsConnected &&
+                          !string.IsNullOrEmpty(((IConnectionProvider)viewerLowLevel).ConnectionId) &&
+                          ((IConnectionProvider)viewerLowLevel).ConnectionId != previousConnectionId,
+                    timeoutMs: 15000);
+                Assert.That(viewer.Client.IsConnected, Is.True, "The waiting viewer must automatically reconnect.");
+                Assert.That(((IConnectionProvider)viewerLowLevel).ConnectionId, Is.Not.EqualTo(previousConnectionId),
+                    "Automatic coordinator reconnect must establish a new connection ID.");
 
                 await WaitForConditionAsync(() => !watched.Backstage, timeoutMs: 15000);
                 Assert.That(watched.Backstage, Is.False,
                     "Reconnect must restore watch so the waiting viewer sees go-live without joining.");
+                await WaitForConditionAsync(() => updatedAfterDrop && liveStartedAfterDrop, timeoutMs: 15000);
+                Assert.That(updatedAfterDrop, Is.True,
+                    "Reconnect watch restore must raise Updated on the watched call.");
+                Assert.That(liveStartedAfterDrop, Is.True,
+                    "Reconnect watch restore must raise LiveStarted when the watched call went live.");
 
                 await hostCall.StopLiveAsync();
                 await WaitForConditionAsync(() => watched.Backstage, timeoutMs: 15000);

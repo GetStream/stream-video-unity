@@ -3939,6 +3939,39 @@ namespace StreamVideo.Core.LowLevelClient
             Reconnect(WebsocketReconnectStrategy.Migrate, "goAway").LogIfFailed();
         }
 
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        /// <summary>
+        /// Invokes the production GoAway handler. Returns false when the call is not <see cref="CallingState.Joined"/>
+        /// or there is no current SFU socket. Must run on the Unity main thread.
+        /// </summary>
+        internal bool DebugReceiveGoAway()
+        {
+            if (_sfuWebSocket == null || CallState != CallingState.Joined)
+            {
+                return false;
+            }
+
+            OnSfuGoAway(new GoAway { Reason = GoAwayReason.ShuttingDown });
+            return true;
+        }
+
+        /// <summary>
+        /// Drops the current SFU socket through the production unexpected-disconnect path.
+        /// Returns false when the call is not <see cref="CallingState.Joined"/> or there is no current SFU socket.
+        /// Must run on the Unity main thread. Does not set leave or clean-close flags.
+        /// </summary>
+        internal bool DebugDropSfuSocket()
+        {
+            if (_sfuWebSocket == null || CallState != CallingState.Joined)
+            {
+                return false;
+            }
+
+            _sfuWebSocket.DebugDropConnection();
+            return true;
+        }
+#endif
+
         private void OnSfuCallGrantsUpdated(CallGrantsUpdated callGrantsUpdated)
         {
             _sfuTracer?.Trace("callGrantsUpdated", callGrantsUpdated);

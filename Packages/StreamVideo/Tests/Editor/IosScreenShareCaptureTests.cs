@@ -68,18 +68,27 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
-        public void When_reading_ios_screenshare_plugin_expect_background_lifecycle_and_recovery_guards()
+        public void When_reading_ios_screenshare_plugin_expect_swift_parity_lifecycle_and_recovery_guards()
         {
             var source = File.ReadAllText(PackageFile("Runtime", "Core", "Platform", "iosScreenShare.mm"));
             var capturer = File.ReadAllText(PackageFile("Runtime", "Core", "ScreenShare", "IosScreenShareCapturer.cs"));
+            var client = File.ReadAllText(PackageFile("Runtime", "Core", "StreamVideoClient.cs"));
             var meta = File.ReadAllText(PackageFile("Runtime", "Core", "Platform", "iosScreenShare.mm.meta"));
 
-            Assert.That(source, Does.Contain("UIApplicationWillResignActiveNotification"),
-                "Capture must stop on WillResignActive before backgrounding leaves replayd in a paused non-stopped state.");
-            Assert.That(source, Does.Contain("UIApplicationDidEnterBackgroundNotification"),
-                "Background entry must tear down any pending share and preserve background time for stop completion.");
+            Assert.That(client, Does.Not.Contain("rtcSession.StopScreenShareAsync()"),
+                "Matching stream-video-swift, backgrounding on iOS must not force-stop in-app ReplayKit capture.");
+            Assert.That(source, Does.Not.Contain("UIApplicationWillResignActiveNotification"),
+                "In-app ReplayKit capture should pause/resume natively instead of force-stopping on WillResignActive.");
+            Assert.That(source, Does.Contain("UIApplicationDidBecomeActiveNotification"),
+                "Foreground resume should verify ReplayKit is still recording in case iOS terminated capture silently.");
             Assert.That(source, Does.Contain("beginBackgroundTaskWithName:"),
-                "ReplayKit stop XPC needs a UIBackgroundTask so iOS does not suspend the app before stop completes.");
+                "An explicit ReplayKit stop needs a UIBackgroundTask if the app backgrounds while stop is in flight.");
+            Assert.That(source, Does.Contain("recorder.cameraEnabled = NO;"),
+                "ReplayKit camera PiP must be disabled alongside microphone capture, matching stream-video-swift.");
+            Assert.That(source, Does.Contain("CMSampleBufferIsValid(sampleBuffer)"),
+                "Sample buffers must be validated before reading the pixel buffer, matching stream-video-swift.");
+            Assert.That(source, Does.Contain("CMSampleBufferDataIsReady(sampleBuffer)"),
+                "Sample buffers must be ready before reading the pixel buffer, matching stream-video-swift.");
             Assert.That(source, Does.Contain("RPRecordingErrorAttemptToStartInRecordingState"),
                 "Start must recover automatically if ReplayKit rejects a start with -5830.");
             Assert.That(source, Does.Contain("RPScreenRecorderDelegate"),

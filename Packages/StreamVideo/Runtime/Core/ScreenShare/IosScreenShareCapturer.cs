@@ -62,8 +62,9 @@ namespace StreamVideo.Core.ScreenShare
 
             if (StreamVideoScreenShareGetStartState() != StartGranted)
             {
+                var errorCode = StreamVideoScreenShareGetLastErrorCode();
                 StreamVideoScreenShareStop();
-                throw new InvalidOperationException("ReplayKit screen share consent was denied or cancelled.");
+                throw new InvalidOperationException(FormatStartFailureMessage(errorCode));
             }
 
             _shareAudioActive = request.IncludeAudio && StreamVideoScreenShareIsAudioActive() != 0;
@@ -141,6 +142,30 @@ namespace StreamVideo.Core.ScreenShare
 
         public void Dispose() => Stop();
 
+        private static string FormatStartFailureMessage(int errorCode)
+        {
+            switch (errorCode)
+            {
+                case -5801:
+                case 0:
+                    return "ReplayKit screen share consent was denied or cancelled.";
+                case -5802:
+                    return "ReplayKit screen sharing is disabled on this device.";
+                case -5811:
+                    return "ReplayKit screen sharing cannot start during an active phone call.";
+                case -5813:
+                    return "ReplayKit screen sharing cannot start while CarPlay is active.";
+                case -5830:
+                    return "ReplayKit screen share failed to start because a previous capture session is still active (-5830).";
+                case -1:
+                    return "ReplayKit screen sharing is currently unavailable on this device.";
+                case -2:
+                    return "ReplayKit screen sharing can only start while the app is active in the foreground.";
+                default:
+                    return "ReplayKit screen share failed to start (error " + errorCode + ").";
+            }
+        }
+
         private const int StartPending = 0;
         private const int StartGranted = 1;
         private const int ConsentPollMs = 50;
@@ -164,6 +189,9 @@ namespace StreamVideo.Core.ScreenShare
 
         [DllImport("__Internal")]
         private static extern int StreamVideoScreenShareGetStartState();
+
+        [DllImport("__Internal")]
+        private static extern int StreamVideoScreenShareGetLastErrorCode();
 
         [DllImport("__Internal")]
         private static extern int StreamVideoScreenShareIsCapturing();

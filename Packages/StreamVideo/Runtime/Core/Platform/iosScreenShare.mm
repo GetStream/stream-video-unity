@@ -1,7 +1,8 @@
 #import <Accelerate/Accelerate.h>
-#import <ReplayKit/ReplayKit.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
+#import <ReplayKit/ReplayKit.h>
+#import <UIKit/UIKit.h>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -12,13 +13,31 @@
 // without burning CPU on 4x redundant YUV->RGBA conversions and heap churn.
 static constexpr int64_t MinConvertIntervalMs = 60;
 
-static std::atomic<int> startState{2};
+// Start state values polled by IosScreenShareCapturer.cs.
+static constexpr int StartPending = 0;
+static constexpr int StartGranted = 1;
+static constexpr int StartFailed = 2;
+
+// Plugin-defined negative error codes outside Apple's RPRecordingErrorCode range (-5800..-5899).
+static constexpr int ErrorUnavailable = -1;
+static constexpr int ErrorAppBackgrounded = -2;
+
+static constexpr int MaxStartRecoveryAttempts = 2;
+static constexpr int64_t StopCompletionTimeoutMs = 3000;
+static constexpr int64_t PostStopSettleMs = 150;
+static constexpr int64_t RecoveryRetryBaseDelayMs = 250;
+static constexpr int64_t UnavailableRetryDelayMs = 250;
+static constexpr int64_t BecomeActiveWaitTimeoutMs = 1000;
+
+static std::atomic<int> startState{StartFailed};
+static std::atomic<int> lastErrorCode{0};
 static std::atomic<bool> capturing{false};
 static std::atomic<int> frameWidth{0};
 static std::atomic<int> frameHeight{0};
 static std::atomic<bool> audioActive{false};
 static std::atomic<int> sessionGeneration{0};
 static std::atomic<int64_t> lastConvertMs{0};
+static std::atomic<NSUInteger> stopBackgroundTaskId{UIBackgroundTaskInvalid};
 
 static NSObject *frameLock = nil;
 static NSObject *convertLock = nil;
@@ -28,6 +47,31 @@ static uint8_t *stagingFrame = nullptr;
 static size_t stagingFrameBytes = 0;
 static uint8_t *argbScratch = nullptr;
 static size_t argbScratchBytes = 0;
+
+// Main-queue-only ReplayKit control-plane state.
+static bool recorderTouched = false;
+static bool recorderSessionActive = false;
+static bool stopInFlight = false;
+static int stopSequence = 0;
+
+static bool pendingStartAfterStop = false;
+static int pendingStartAfterStopGeneration = 0;
+static int pendingStartAfterStopIncludeAudio = 0;
+static int pendingStartAfterStopAttempt = 0;
+static int64_t pendingStartAfterStopDelayMs = 0;
+
+static bool pendingStartAfterBecomeActive = false;
+static int pendingStartAfterBecomeActiveGeneration = 0;
+static int pendingStartAfterBecomeActiveIncludeAudio = 0;
+static int pendingStartAfterBecomeActiveAttempt = 0;
+
+@interface StreamVideoScreenShareDelegate : NSObject <RPScreenRecorderDelegate>
+@end
+
+static StreamVideoScreenShareDelegate *recorderDelegate = nil;
+
+static void StopRecorderOnMainQueue(bool forceStop);
+static void BeginStartOnMainQueue(int generation, int includeAudio, int attempt, bool allowInactive);
 
 static int64_t NowSteadyMs()
 {
@@ -86,14 +130,374 @@ static void ClearFrame()
     }
 }
 
-static void StopRecorderIfNeeded()
+static void EndStopBackgroundTask()
 {
-    RPScreenRecorder *recorder = [RPScreenRecorder sharedRecorder];
-    if (recorder.isRecording)
+    UIBackgroundTaskIdentifier taskId =
+        (UIBackgroundTaskIdentifier)stopBackgroundTaskId.exchange(UIBackgroundTaskInvalid);
+    if (taskId != UIBackgroundTaskInvalid)
     {
-        [recorder stopCaptureWithHandler:^(NSError *error) {
-            (void)error;
+        [[UIApplication sharedApplication] endBackgroundTask:taskId];
+    }
+}
+
+static void BeginStopBackgroundTask()
+{
+    if ((UIBackgroundTaskIdentifier)stopBackgroundTaskId.load() != UIBackgroundTaskInvalid)
+    {
+        return;
+    }
+
+    UIApplication *app = [UIApplication sharedApplication];
+    if (app == nil)
+    {
+        return;
+    }
+
+    UIBackgroundTaskIdentifier taskId = [app beginBackgroundTaskWithName:@"StreamVideoScreenShareStop"
+                                                       expirationHandler:^{
+        EndStopBackgroundTask();
+    }];
+    if (taskId != UIBackgroundTaskInvalid)
+    {
+        UIBackgroundTaskIdentifier previous =
+            (UIBackgroundTaskIdentifier)stopBackgroundTaskId.exchange(taskId);
+        if (previous != UIBackgroundTaskInvalid)
+        {
+            [app endBackgroundTask:previous];
+        }
+    }
+}
+
+static void ClearPendingStartsOnMainQueue()
+{
+    pendingStartAfterStop = false;
+    pendingStartAfterBecomeActive = false;
+}
+
+static void DetachDelegateIfIdleOnMainQueue(RPScreenRecorder *recorder)
+{
+    if (recorder != nil
+        && recorderDelegate != nil
+        && recorder.delegate == recorderDelegate
+        && !capturing.load()
+        && startState.load() != StartPending)
+    {
+        recorder.delegate = nil;
+    }
+}
+
+static bool IsRecoverableStartError(NSError *error)
+{
+    if (error == nil || ![error.domain isEqualToString:RPRecordingErrorDomain])
+    {
+        return false;
+    }
+
+    switch (error.code)
+    {
+        case RPRecordingErrorAttemptToStartInRecordingState:
+        case RPRecordingErrorRecordingInvalidSession:
+        case RPRecordingErrorFailedToStartCaptureStack:
+        case RPRecordingErrorFailedApplicationConnectionInvalid:
+        case RPRecordingErrorFailedApplicationConnectionInterrupted:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool IsFatalCaptureError(NSError *error)
+{
+    if (error == nil)
+    {
+        return false;
+    }
+
+    if ([error.domain isEqualToString:RPRecordingErrorDomain])
+    {
+        switch (error.code)
+        {
+            case RPRecordingErrorInterrupted:
+            case RPRecordingErrorContentResize:
+            case RPRecordingErrorSystemDormancy:
+            case RPRecordingErrorActivePhoneCall:
+            case RPRecordingErrorFailedApplicationConnectionInvalid:
+            case RPRecordingErrorFailedApplicationConnectionInterrupted:
+            case RPRecordingErrorFailedMediaServicesFailure:
+            case RPRecordingErrorFailed:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    return true;
+}
+
+static void HandleUnexpectedStopOnMainQueue(NSError *error, int fallbackErrorCode)
+{
+    recorderSessionActive = false;
+    if (!capturing.load())
+    {
+        if (recorderTouched)
+        {
+            DetachDelegateIfIdleOnMainQueue([RPScreenRecorder sharedRecorder]);
+        }
+        return;
+    }
+
+    ++sessionGeneration;
+    capturing.store(false);
+    audioActive.store(false);
+    startState.store(StartFailed);
+    lastErrorCode.store(error != nil ? (int)error.code : fallbackErrorCode);
+    ClearPendingStartsOnMainQueue();
+    ClearFrame();
+    if (recorderTouched)
+    {
+        DetachDelegateIfIdleOnMainQueue([RPScreenRecorder sharedRecorder]);
+    }
+}
+
+@implementation StreamVideoScreenShareDelegate
+
+- (void)screenRecorder:(RPScreenRecorder *)screenRecorder
+    didStopRecordingWithPreviewViewController:(RPPreviewViewController *)previewViewController
+                                        error:(NSError *)error
+{
+    (void)screenRecorder;
+    (void)previewViewController;
+    NSError *capturedError = error;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (capturedError != nil)
+        {
+            NSLog(@"[StreamVideo iOS ScreenShare] ReplayKit stopped recording with error: %@ (%ld)",
+                  capturedError.domain, (long)capturedError.code);
+        }
+        HandleUnexpectedStopOnMainQueue(capturedError, 0);
+    });
+}
+
+- (void)screenRecorderDidChangeAvailability:(RPScreenRecorder *)screenRecorder
+{
+    RPScreenRecorder *capturedRecorder = screenRecorder;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (capturing.load() && !capturedRecorder.isAvailable)
+        {
+            NSLog(@"[StreamVideo iOS ScreenShare] ReplayKit became unavailable during capture; stopping.");
+            ++sessionGeneration;
+            capturing.store(false);
+            audioActive.store(false);
+            startState.store(StartFailed);
+            lastErrorCode.store(ErrorUnavailable);
+            ClearPendingStartsOnMainQueue();
+            ClearFrame();
+            StopRecorderOnMainQueue(false);
+        }
+    });
+}
+
+@end
+
+static void EnsureLifecycleInstalledOnMainQueue()
+{
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        recorderDelegate = [StreamVideoScreenShareDelegate new];
+
+        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+
+        // Stop active capture on WillResignActive so stopCaptureWithHandler: reaches replayd
+        // BEFORE UIApplicationDidEnterBackgroundNotification pauses RPCaptureSession into a
+        // stuck non-stopped state. Ignore WillResignActive while waiting for the ReplayKit
+        // consent dialog (capturing == false, startState == StartPending).
+        [center addObserverForName:UIApplicationWillResignActiveNotification
+                            object:nil
+                             queue:[NSOperationQueue mainQueue]
+                        usingBlock:^(NSNotification *note) {
+            (void)note;
+            if (!capturing.load())
+            {
+                return;
+            }
+
+            NSLog(@"[StreamVideo iOS ScreenShare] App resigning active while sharing; stopping ReplayKit capture.");
+            ++sessionGeneration;
+            capturing.store(false);
+            audioActive.store(false);
+            startState.store(StartFailed);
+            lastErrorCode.store(ErrorAppBackgrounded);
+            ClearPendingStartsOnMainQueue();
+            ClearFrame();
+            StopRecorderOnMainQueue(false);
         }];
+
+        // Safety net when backgrounding occurs while a start/consent is pending or a stop is
+        // still finishing. Keep a UIBackgroundTask alive until replayd acknowledges stop.
+        [center addObserverForName:UIApplicationDidEnterBackgroundNotification
+                            object:nil
+                             queue:[NSOperationQueue mainQueue]
+                        usingBlock:^(NSNotification *note) {
+            (void)note;
+            if (capturing.load() || startState.load() == StartPending)
+            {
+                NSLog(@"[StreamVideo iOS ScreenShare] App entered background while screen share active/starting; stopping.");
+                ++sessionGeneration;
+                capturing.store(false);
+                audioActive.store(false);
+                startState.store(StartFailed);
+                lastErrorCode.store(ErrorAppBackgrounded);
+                ClearPendingStartsOnMainQueue();
+                ClearFrame();
+                StopRecorderOnMainQueue(false);
+                return;
+            }
+
+            if (stopInFlight)
+            {
+                BeginStopBackgroundTask();
+            }
+        }];
+
+        [center addObserverForName:UIApplicationDidBecomeActiveNotification
+                            object:nil
+                             queue:[NSOperationQueue mainQueue]
+                        usingBlock:^(NSNotification *note) {
+            (void)note;
+            if (!pendingStartAfterBecomeActive)
+            {
+                return;
+            }
+
+            int queuedGen = pendingStartAfterBecomeActiveGeneration;
+            int queuedIncludeAudio = pendingStartAfterBecomeActiveIncludeAudio;
+            int queuedAttempt = pendingStartAfterBecomeActiveAttempt;
+            pendingStartAfterBecomeActive = false;
+
+            if (queuedGen == sessionGeneration.load())
+            {
+                BeginStartOnMainQueue(queuedGen, queuedIncludeAudio, queuedAttempt, false);
+            }
+        }];
+    });
+}
+
+static void SchedulePendingStartAfterStopOnMainQueue(
+    int generation, int includeAudio, int attempt, int64_t delayMs)
+{
+    pendingStartAfterStop = true;
+    pendingStartAfterStopGeneration = generation;
+    pendingStartAfterStopIncludeAudio = includeAudio;
+    pendingStartAfterStopAttempt = attempt;
+    pendingStartAfterStopDelayMs = delayMs;
+}
+
+static void FinishStopOnMainQueue(int completedStopSeq, bool timedOut, NSError *stopError)
+{
+    if (!stopInFlight || completedStopSeq != stopSequence)
+    {
+        return;
+    }
+
+    stopInFlight = false;
+    if (timedOut)
+    {
+        NSLog(@"[StreamVideo iOS ScreenShare] Timed out waiting for stopCaptureWithHandler completion.");
+    }
+    else
+    {
+        recorderSessionActive = false;
+        if (stopError != nil
+            && !( [stopError.domain isEqualToString:RPRecordingErrorDomain]
+                  && stopError.code == RPRecordingErrorAttemptToStopNonRecording ))
+        {
+            NSLog(@"[StreamVideo iOS ScreenShare] stopCaptureWithHandler finished with error: %@ (%ld)",
+                  stopError.domain, (long)stopError.code);
+        }
+    }
+
+    if (recorderTouched)
+    {
+        DetachDelegateIfIdleOnMainQueue([RPScreenRecorder sharedRecorder]);
+    }
+    EndStopBackgroundTask();
+
+    if (pendingStartAfterStop)
+    {
+        int queuedGen = pendingStartAfterStopGeneration;
+        int queuedIncludeAudio = pendingStartAfterStopIncludeAudio;
+        int queuedAttempt = pendingStartAfterStopAttempt;
+        int64_t queuedDelayMs = pendingStartAfterStopDelayMs;
+        pendingStartAfterStop = false;
+
+        if (queuedGen == sessionGeneration.load())
+        {
+            if (queuedDelayMs > 0)
+            {
+                dispatch_after(
+                    dispatch_time(DISPATCH_TIME_NOW, queuedDelayMs * NSEC_PER_MSEC),
+                    dispatch_get_main_queue(),
+                    ^{
+                        BeginStartOnMainQueue(queuedGen, queuedIncludeAudio, queuedAttempt, false);
+                    });
+            }
+            else
+            {
+                BeginStartOnMainQueue(queuedGen, queuedIncludeAudio, queuedAttempt, false);
+            }
+        }
+    }
+}
+
+static void StopRecorderOnMainQueue(bool forceStop)
+{
+    if (stopInFlight)
+    {
+        BeginStopBackgroundTask();
+        return;
+    }
+
+    if (!forceStop && !recorderTouched)
+    {
+        EndStopBackgroundTask();
+        return;
+    }
+
+    recorderTouched = true;
+    RPScreenRecorder *recorder = [RPScreenRecorder sharedRecorder];
+    bool needsStop = forceStop || recorder.isRecording || recorderSessionActive;
+    if (!needsStop)
+    {
+        DetachDelegateIfIdleOnMainQueue(recorder);
+        EndStopBackgroundTask();
+        return;
+    }
+
+    if (@available(iOS 11.0, *))
+    {
+        stopInFlight = true;
+        int currentStopSeq = ++stopSequence;
+        BeginStopBackgroundTask();
+
+        dispatch_after(
+            dispatch_time(DISPATCH_TIME_NOW, StopCompletionTimeoutMs * NSEC_PER_MSEC),
+            dispatch_get_main_queue(),
+            ^{
+                FinishStopOnMainQueue(currentStopSeq, true, nil);
+            });
+
+        [recorder stopCaptureWithHandler:^(NSError *error) {
+            NSError *capturedError = error;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                FinishStopOnMainQueue(currentStopSeq, false, capturedError);
+            });
+        }];
+    }
+    else
+    {
+        recorderSessionActive = false;
+        DetachDelegateIfIdleOnMainQueue(recorder);
+        EndStopBackgroundTask();
     }
 }
 
@@ -223,34 +627,132 @@ static bool CopyPixelBufferToRgba(CVPixelBufferRef pixelBuffer, uint8_t *packed,
     return false;
 }
 
-extern "C" void StreamVideoScreenShareStart(int includeAudio)
+static void BeginStartOnMainQueue(int generation, int includeAudio, int attempt, bool allowInactive)
 {
-    int generation = ++sessionGeneration;
-    startState.store(0);
-    capturing.store(false);
-    audioActive.store(false);
-    lastConvertMs.store(0);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (generation != sessionGeneration.load())
+    if (generation != sessionGeneration.load())
+    {
+        return;
+    }
+
+    UIApplication *app = [UIApplication sharedApplication];
+    if (app != nil)
+    {
+        UIApplicationState appState = app.applicationState;
+        if (appState == UIApplicationStateBackground)
         {
+            lastErrorCode.store(ErrorAppBackgrounded);
+            startState.store(StartFailed);
             return;
         }
 
+        if (appState == UIApplicationStateInactive && !allowInactive)
+        {
+            pendingStartAfterBecomeActive = true;
+            pendingStartAfterBecomeActiveGeneration = generation;
+            pendingStartAfterBecomeActiveIncludeAudio = includeAudio;
+            pendingStartAfterBecomeActiveAttempt = attempt;
+            dispatch_after(
+                dispatch_time(DISPATCH_TIME_NOW, BecomeActiveWaitTimeoutMs * NSEC_PER_MSEC),
+                dispatch_get_main_queue(),
+                ^{
+                    if (!pendingStartAfterBecomeActive
+                        || pendingStartAfterBecomeActiveGeneration != generation)
+                    {
+                        return;
+                    }
+                    pendingStartAfterBecomeActive = false;
+                    BeginStartOnMainQueue(generation, includeAudio, attempt, true);
+                });
+            return;
+        }
+    }
+
+    if (stopInFlight)
+    {
+        SchedulePendingStartAfterStopOnMainQueue(generation, includeAudio, attempt, PostStopSettleMs);
+        return;
+    }
+
+    if (@available(iOS 11.0, *))
+    {
+        recorderTouched = true;
         RPScreenRecorder *recorder = [RPScreenRecorder sharedRecorder];
         if (!recorder.isAvailable)
         {
-            startState.store(2);
+            if (attempt == 0)
+            {
+                dispatch_after(
+                    dispatch_time(DISPATCH_TIME_NOW, UnavailableRetryDelayMs * NSEC_PER_MSEC),
+                    dispatch_get_main_queue(),
+                    ^{
+                        BeginStartOnMainQueue(generation, includeAudio, attempt + 1, allowInactive);
+                    });
+                return;
+            }
+
+            lastErrorCode.store(ErrorUnavailable);
+            startState.store(StartFailed);
             return;
         }
 
+        if (recorder.isRecording)
+        {
+            if (attempt >= MaxStartRecoveryAttempts)
+            {
+                lastErrorCode.store((int)RPRecordingErrorAttemptToStartInRecordingState);
+                startState.store(StartFailed);
+                return;
+            }
+
+            NSLog(@"[StreamVideo iOS ScreenShare] Recorder still reporting isRecording before start; stopping first (attempt %d).",
+                  attempt + 1);
+            int64_t retryDelayMs = RecoveryRetryBaseDelayMs * (attempt + 1);
+            SchedulePendingStartAfterStopOnMainQueue(generation, includeAudio, attempt + 1, retryDelayMs);
+            StopRecorderOnMainQueue(true);
+            return;
+        }
+
+        if (recorder.delegate == nil)
+        {
+            recorder.delegate = recorderDelegate;
+        }
+
         recorder.microphoneEnabled = NO;
+        recorderSessionActive = true;
         [recorder startCaptureWithHandler:^(CMSampleBufferRef sampleBuffer, RPSampleBufferType type, NSError *error) {
             if (generation != sessionGeneration.load())
             {
                 return;
             }
 
-            if (error != nil || sampleBuffer == nil)
+            if (error != nil)
+            {
+                NSError *capturedError = error;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (generation != sessionGeneration.load() || !capturing.load())
+                    {
+                        return;
+                    }
+
+                    RPScreenRecorder *currentRecorder = [RPScreenRecorder sharedRecorder];
+                    if (!currentRecorder.isRecording || IsFatalCaptureError(capturedError))
+                    {
+                        NSLog(@"[StreamVideo iOS ScreenShare] Capture sample handler error: %@ (%ld)",
+                              capturedError.domain, (long)capturedError.code);
+                        ++sessionGeneration;
+                        capturing.store(false);
+                        audioActive.store(false);
+                        startState.store(StartFailed);
+                        lastErrorCode.store((int)capturedError.code);
+                        ClearPendingStartsOnMainQueue();
+                        ClearFrame();
+                        StopRecorderOnMainQueue(false);
+                    }
+                });
+                return;
+            }
+
+            if (sampleBuffer == nil)
             {
                 return;
             }
@@ -325,26 +827,79 @@ extern "C" void StreamVideoScreenShareStart(int includeAudio)
             CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
             (void)includeAudio;
         } completionHandler:^(NSError *error) {
-            if (generation != sessionGeneration.load())
-            {
-                // A newer start owns the recorder. Only stop leftover capture when no share is active.
-                if (error == nil && startState.load() == 2)
+            NSError *capturedError = error;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (generation != sessionGeneration.load())
                 {
-                    StopRecorderIfNeeded();
+                    // A newer start or stop owns the recorder. Only stop leftover capture when no share is active.
+                    if (capturedError == nil && startState.load() == StartFailed)
+                    {
+                        StopRecorderOnMainQueue(true);
+                    }
+                    return;
                 }
-                return;
-            }
 
-            if (error != nil)
-            {
-                capturing.store(false);
-                startState.store(2);
-                return;
-            }
+                if (capturedError != nil)
+                {
+                    NSLog(@"[StreamVideo iOS ScreenShare] startCaptureWithHandler failed (attempt %d): %@ (%ld)",
+                          attempt + 1, capturedError.domain, (long)capturedError.code);
+                    capturing.store(false);
 
-            capturing.store(true);
-            startState.store(1);
+                    if (IsRecoverableStartError(capturedError) && attempt < MaxStartRecoveryAttempts)
+                    {
+                        int64_t retryDelayMs = RecoveryRetryBaseDelayMs * (attempt + 1);
+                        SchedulePendingStartAfterStopOnMainQueue(
+                            generation, includeAudio, attempt + 1, retryDelayMs);
+                        StopRecorderOnMainQueue(true);
+                        return;
+                    }
+
+                    recorderSessionActive = false;
+                    DetachDelegateIfIdleOnMainQueue([RPScreenRecorder sharedRecorder]);
+                    lastErrorCode.store((int)capturedError.code);
+                    startState.store(StartFailed);
+                    return;
+                }
+
+                UIApplication *currentApp = [UIApplication sharedApplication];
+                if (currentApp != nil && currentApp.applicationState == UIApplicationStateBackground)
+                {
+                    NSLog(@"[StreamVideo iOS ScreenShare] Capture completed after app entered background; stopping.");
+                    ++sessionGeneration;
+                    capturing.store(false);
+                    audioActive.store(false);
+                    lastErrorCode.store(ErrorAppBackgrounded);
+                    startState.store(StartFailed);
+                    ClearPendingStartsOnMainQueue();
+                    ClearFrame();
+                    StopRecorderOnMainQueue(true);
+                    return;
+                }
+
+                lastErrorCode.store(0);
+                capturing.store(true);
+                startState.store(StartGranted);
+            });
         }];
+    }
+    else
+    {
+        lastErrorCode.store(ErrorUnavailable);
+        startState.store(StartFailed);
+    }
+}
+
+extern "C" void StreamVideoScreenShareStart(int includeAudio)
+{
+    int generation = ++sessionGeneration;
+    startState.store(StartPending);
+    lastErrorCode.store(0);
+    capturing.store(false);
+    audioActive.store(false);
+    lastConvertMs.store(0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        EnsureLifecycleInstalledOnMainQueue();
+        BeginStartOnMainQueue(generation, includeAudio, 0, false);
     });
 }
 
@@ -353,22 +908,29 @@ extern "C" void StreamVideoScreenShareStop()
     ++sessionGeneration;
     capturing.store(false);
     audioActive.store(false);
-    startState.store(2);
+    startState.store(StartFailed);
     ClearFrame();
     if ([NSThread isMainThread])
     {
-        StopRecorderIfNeeded();
+        ClearPendingStartsOnMainQueue();
+        StopRecorderOnMainQueue(false);
         return;
     }
 
-    dispatch_sync(dispatch_get_main_queue(), ^{
-        StopRecorderIfNeeded();
+    dispatch_async(dispatch_get_main_queue(), ^{
+        ClearPendingStartsOnMainQueue();
+        StopRecorderOnMainQueue(false);
     });
 }
 
 extern "C" int StreamVideoScreenShareGetStartState()
 {
     return startState.load();
+}
+
+extern "C" int StreamVideoScreenShareGetLastErrorCode()
+{
+    return lastErrorCode.load();
 }
 
 extern "C" int StreamVideoScreenShareIsCapturing()

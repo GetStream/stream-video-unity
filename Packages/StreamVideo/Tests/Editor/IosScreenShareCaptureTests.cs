@@ -67,6 +67,31 @@ namespace StreamVideo.Tests.Editor
                 "Conversion buffers should be reused across frames instead of allocating and freeing per frame.");
         }
 
+        [Test]
+        public void When_reading_ios_screenshare_plugin_expect_background_lifecycle_and_recovery_guards()
+        {
+            var source = File.ReadAllText(PackageFile("Runtime", "Core", "Platform", "iosScreenShare.mm"));
+            var capturer = File.ReadAllText(PackageFile("Runtime", "Core", "ScreenShare", "IosScreenShareCapturer.cs"));
+            var meta = File.ReadAllText(PackageFile("Runtime", "Core", "Platform", "iosScreenShare.mm.meta"));
+
+            Assert.That(source, Does.Contain("UIApplicationWillResignActiveNotification"),
+                "Capture must stop on WillResignActive before backgrounding leaves replayd in a paused non-stopped state.");
+            Assert.That(source, Does.Contain("UIApplicationDidEnterBackgroundNotification"),
+                "Background entry must tear down any pending share and preserve background time for stop completion.");
+            Assert.That(source, Does.Contain("beginBackgroundTaskWithName:"),
+                "ReplayKit stop XPC needs a UIBackgroundTask so iOS does not suspend the app before stop completes.");
+            Assert.That(source, Does.Contain("RPRecordingErrorAttemptToStartInRecordingState"),
+                "Start must recover automatically if ReplayKit rejects a start with -5830.");
+            Assert.That(source, Does.Contain("RPScreenRecorderDelegate"),
+                "System-initiated ReplayKit stops and availability changes must update capture state.");
+            Assert.That(source, Does.Contain("StreamVideoScreenShareGetLastErrorCode"),
+                "Native start failures should expose the ReplayKit error code to managed code.");
+            Assert.That(capturer, Does.Contain("StreamVideoScreenShareGetLastErrorCode"),
+                "IosScreenShareCapturer should inspect the native error code instead of reporting every failure as user denial.");
+            Assert.That(meta, Does.Contain("UIKit"),
+                "The iOS screenshare plugin uses UIApplication lifecycle and background task APIs.");
+        }
+
         private static string PackageFile(params string[] parts)
         {
             var path = Path.Combine(Directory.GetParent(Application.dataPath).FullName, "Packages", "StreamVideo");

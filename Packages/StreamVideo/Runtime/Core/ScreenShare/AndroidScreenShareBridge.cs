@@ -54,7 +54,7 @@ namespace StreamVideo.Core.ScreenShare
 
         public static void StopForegroundService() => ServiceClass.CallStatic("requestStop");
 
-        public static bool StartCapture(int width, int height, int fps, bool includeAudio)
+        public static bool StartCapture(int width, int height, int maxWidth, int maxHeight, int fps, bool includeAudio)
         {
             using (var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
             using (var activity = player.GetStatic<AndroidJavaObject>("currentActivity"))
@@ -62,11 +62,14 @@ namespace StreamVideo.Core.ScreenShare
                 var resultCode = ConsentClass.CallStatic<int>("getResultCode");
                 using (var data = ConsentClass.CallStatic<AndroidJavaObject>("getResultData"))
                 {
-                    return CaptureClass.CallStatic<bool>("start", activity, resultCode, data, width, height, fps,
-                        includeAudio);
+                    return CaptureClass.CallStatic<bool>("start", activity, resultCode, data, width, height,
+                        maxWidth, maxHeight, fps, includeAudio);
                 }
             }
         }
+
+        public static void SetNativeSourceHandle(ulong handle)
+            => CaptureClass.CallStatic("setNativeSourceHandle", unchecked((long)handle));
 
         public static void StopCapture() => CaptureClass.CallStatic("stop");
 

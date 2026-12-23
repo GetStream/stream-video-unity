@@ -40,4 +40,21 @@ namespace StreamVideo.Core.ScreenShare
         /// </summary>
         void Update();
     }
+
+    /// <summary>
+    /// Optional extension for platform capturers that push CPU frames directly into an external
+    /// native WebRTC video source off Unity's main/render loop (e.g. Android MediaProjection in the background).
+    /// </summary>
+    internal interface INativeVideoScreenShareCapturer : IScreenShareCapturer
+    {
+        int CaptureWidth { get; }
+
+        int CaptureHeight { get; }
+
+        /// <summary>
+        /// Binds or clears the native WebRTC external video source handle that receives captured frames.
+        /// Pass 0 to stop pushing frames before the track is disabled or disposed.
+        /// </summary>
+        void BindNativeVideoSource(ulong sourceHandle);
+    }
 }

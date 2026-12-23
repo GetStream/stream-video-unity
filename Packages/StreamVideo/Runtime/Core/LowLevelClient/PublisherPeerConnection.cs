@@ -1599,6 +1599,51 @@ namespace StreamVideo.Core.LowLevelClient
             _negotiateRequested = true;
         }
 
+        internal ulong PublishNativeScreenShare(int width, int height, uint fps)
+        {
+            if (PeerConnection == null)
+            {
+                throw new InvalidOperationException("Cannot publish a screen share before the publisher peer connection exists.");
+            }
+
+            _screenShareSource = null;
+            _screenShareWidth = width > 0 ? width : 1280;
+            _screenShareHeight = height > 0 ? height : 720;
+            _screenShareFps = fps > 0 ? fps : 15;
+
+            if (_screenShareTransceiver == null)
+            {
+                CreatePublisherScreenShareTransceiver(negotiate: true, useNativeSource: true);
+                return PublisherScreenShareTrack != null ? PublisherScreenShareTrack.ExternalSourceHandle : 0;
+            }
+
+            if (PublisherScreenShareTrack != null && PublisherScreenShareTrack.ExternalSourceHandle != 0)
+            {
+                PublisherScreenShareTrack.Enabled = true;
+                _negotiateRequested = true;
+                return PublisherScreenShareTrack.ExternalSourceHandle;
+            }
+
+            // Switching from a texture-backed track to an external native track on the same transceiver.
+            var replacement = VideoStreamTrack.CreateExternal(isScreencast: true);
+            replacement.Enabled = true;
+            var previousTrack = PublisherScreenShareTrack;
+            PublisherScreenShareMediaStream?.AddTrack(replacement);
+            ScreenShareSender?.ReplaceTrack(replacement);
+            if (previousTrack != null)
+            {
+                previousTrack.Stop();
+                PublisherScreenShareMediaStream?.RemoveTrack(previousTrack);
+                previousTrack.Dispose();
+            }
+
+            DestroyRenderTexture(_publisherScreenShareTexture);
+            _publisherScreenShareTexture = null;
+            PublisherScreenShareTrack = replacement;
+            _negotiateRequested = true;
+            return replacement.ExternalSourceHandle;
+        }
+
         internal void DisableScreenShareSender()
         {
             _screenShareSource = null;
@@ -1643,7 +1688,7 @@ namespace StreamVideo.Core.LowLevelClient
                 ? new VideoResolution(_publisherScreenShareTexture.width, _publisherScreenShareTexture.height)
                 : new VideoResolution(_screenShareWidth, _screenShareHeight);
 
-        private void CreatePublisherScreenShareTransceiver(bool negotiate)
+        private void CreatePublisherScreenShareTransceiver(bool negotiate, bool useNativeSource = false)
         {
             if (_screenShareTransceiver != null)
             {
@@ -1657,12 +1702,17 @@ namespace StreamVideo.Core.LowLevelClient
             };
             var init = BuildTransceiverInit(TrackKind.Video, settings, screenShare: true);
             PublisherScreenShareMediaStream = new MediaStream();
-            EnsureScreenShareTexture();
+            if (!useNativeSource)
+            {
+                EnsureScreenShareTexture();
+            }
 
             VideoStreamTrack track;
             try
             {
-                track = new VideoStreamTrack(_publisherScreenShareTexture);
+                track = useNativeSource
+                    ? VideoStreamTrack.CreateExternal(isScreencast: true)
+                    : new VideoStreamTrack(_publisherScreenShareTexture);
                 track.Enabled = true;
                 PublisherScreenShareMediaStream.AddTrack(track);
                 init.streams = new[] { PublisherScreenShareMediaStream };

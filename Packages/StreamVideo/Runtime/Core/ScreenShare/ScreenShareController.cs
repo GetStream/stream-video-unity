@@ -29,6 +29,15 @@ namespace StreamVideo.Core.ScreenShare
 
         public Texture CaptureTexture => _capturer.CaptureTexture;
 
+        public bool UsesNativeVideoSource => _capturer is INativeVideoScreenShareCapturer;
+
+        public int CaptureWidth => (_capturer as INativeVideoScreenShareCapturer)?.CaptureWidth ?? 0;
+
+        public int CaptureHeight => (_capturer as INativeVideoScreenShareCapturer)?.CaptureHeight ?? 0;
+
+        public void BindNativeVideoSource(ulong sourceHandle)
+            => (_capturer as INativeVideoScreenShareCapturer)?.BindNativeVideoSource(sourceHandle);
+
         public ScreenShareCaptureRequest ActiveRequest { get; private set; }
 
         public event Action CapturerStopped;
@@ -97,6 +106,7 @@ namespace StreamVideo.Core.ScreenShare
             IsStarting = false;
             IsSharing = false;
             ActiveRequest = null;
+            BindNativeVideoSource(0);
             _capturer.Stop();
         }
 
@@ -122,6 +132,7 @@ namespace StreamVideo.Core.ScreenShare
             IsStarting = false;
             IsSharing = false;
             ActiveRequest = null;
+            BindNativeVideoSource(0);
             CapturerStopped?.Invoke();
         }
 

@@ -207,6 +207,10 @@
     font-size: 13px;
 }
 
+.screen-share-panel__label--below-banner {
+    top: 56px;
+}
+
 .sharing-banner {
     position: absolute;
     left: 8px;

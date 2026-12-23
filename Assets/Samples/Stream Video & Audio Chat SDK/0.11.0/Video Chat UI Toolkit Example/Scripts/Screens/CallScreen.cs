@@ -154,6 +154,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private const float BottomBarHeight = 72f;
         private const string SelectedClass = "is-selected";
         private const string PresentingClass = "call--presenting";
+        private const string ScreenShareLabelBelowBannerClass = "screen-share-panel__label--below-banner";
 
         private readonly Label _timerLabel;
         private readonly Label _joiningLabel;
@@ -352,6 +353,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             var isSharing = _call.IsLocalScreenSharing;
             _shareButton.EnableInClassList(SelectedClass, isSharing);
             _sharingBanner.EnableInClassList(HiddenClass, !isSharing);
+            _screenShareLabel.EnableInClassList(ScreenShareLabelBelowBannerClass, isSharing);
         }
 
         /// <summary>
@@ -384,6 +386,8 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             var track = sharer.ScreenShareTrack as StreamVideoTrack;
             if (!ReferenceEquals(track, _boundScreenShareTrack))
             {
+                // Destroy the previous RawImage so the old track stops writing into the shared surface.
+                ClearScreenShareBinding();
                 _boundScreenShareTrack = track;
                 if (track != null)
                 {
@@ -399,7 +403,6 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         {
             if (_isPresenting == isPresenting)
             {
-                ApplyPresentingLayout(isPresenting);
                 return;
             }
 
@@ -427,6 +430,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _shareButton.EnableInClassList(SelectedClass, false);
             _shareButton.SetEnabled(false);
             _sharingBanner.AddToClassList(HiddenClass);
+            _screenShareLabel.EnableInClassList(ScreenShareLabelBelowBannerClass, false);
             SetPresenting(false);
             _screenShareSurface.SetSource(null, 0);
         }

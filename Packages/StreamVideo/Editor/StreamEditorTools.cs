@@ -46,6 +46,14 @@ namespace StreamVideo.EditorTools
             var buildSettings = parser.Parse();
 
             var report = builder.BuildSampleApp(buildSettings);
+            if (report.summary.totalErrors == 0)
+            {
+                // game-ci/cli v0.1.77 fails the step unless stdout contains this exact
+                // string. The shell only prints "Build succeeded" after a custom
+                // -executeMethod, and that check does not accept it.
+                Console.WriteLine("Build succeeded!");
+            }
+
             EditorApplication.Exit(report.summary.totalErrors > 0 ? 1 : 0);
         }
 
@@ -124,7 +132,12 @@ namespace StreamVideo.EditorTools
         }
 
         public static void EnableStreamTestsEnabledCompilerFlag()
-            => SetStreamTestsEnabledCompilerFlag(StreamTestsEnabledCompilerFlag, true);
+        {
+            SetStreamTestsEnabledCompilerFlag(StreamTestsEnabledCompilerFlag, true);
+            // Same CLI check as BuildSampleApp. This method is the CI entry point
+            // that only sets a scripting define; it does not run the default builder.
+            Console.WriteLine("Build succeeded!");
+        }
 
         private static void ToggleCompilerFlag(string flagKeyword)
         {

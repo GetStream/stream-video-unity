@@ -20,6 +20,14 @@
         <ui:VisualElement name="stage" class="call__stage">
             <ui:Label name="joining-label" text="Joining..." class="call__joining font-semibold" />
             <ui:VisualElement name="tiles" picking-mode="Ignore" class="call__tiles" />
+            <ui:VisualElement name="screen-share-panel" picking-mode="Ignore" class="screen-share-panel hidden">
+                <ui:VisualElement name="screen-share-video" class="screen-share-panel__video" />
+                <ui:Label name="screen-share-label" text="" class="screen-share-panel__label font-semibold" />
+            </ui:VisualElement>
+            <ui:VisualElement name="sharing-banner" picking-mode="Ignore" class="sharing-banner hidden">
+                <ui:Label text="You are sharing your screen" class="sharing-banner__label font-semibold" />
+                <ui:Button name="sharing-stop-button" text="Stop" class="btn sharing-banner__stop" />
+            </ui:VisualElement>
             <ui:VisualElement name="meeting-live" class="meeting-live hidden">
                 <ui:Button name="meeting-live-toggle" text="" class="btn meeting-live__header">
                     <ui:Label text="Your Meeting is Live!" class="meeting-live__title font-semibold" />
@@ -46,6 +54,9 @@
                 </ui:Button>
                 <ui:Button name="camera-button" text="" class="btn btn-circle">
                     <ui:VisualElement name="camera-icon" class="icon icon--videocam" />
+                </ui:Button>
+                <ui:Button name="share-button" tooltip="Share screen" text="" class="btn btn-circle hidden">
+                    <ui:VisualElement name="share-icon" class="icon icon--screen-share" />
                 </ui:Button>
             </ui:VisualElement>
         </ui:VisualElement>

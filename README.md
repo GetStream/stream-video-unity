@@ -28,7 +28,7 @@ Stream provides state handling that make it easy to build video calling for your
 
 ## Current Version
 
-The latest release is **0.11.0**. The SDK is pre-1.0. Read the [documentation](https://getstream.io/video/docs/unity/), and find the latest release on the [releases page](https://github.com/GetStream/stream-video-unity/releases).
+The latest tagged release is **0.11.0**. This README documents `main`, which is still pre-1.0. Read the [documentation](https://getstream.io/video/docs/unity/), and find tagged releases on the [releases page](https://github.com/GetStream/stream-video-unity/releases).
 
 What you get:
 
@@ -59,6 +59,8 @@ The minimum editor is Unity 2021.3. CI tests Android IL2CPP on 2021.3.36f1, 2021
 </p>
 
 ## &#9889; How to install
+
+These URLs have no version suffix, so Unity installs `main`.
 
 Unity Package Manager, **Add package from git URL**:
 

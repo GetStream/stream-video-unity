@@ -158,6 +158,302 @@ namespace StreamVideo.Tests.Editor
             }
         }
 
+        [Test]
+        public void When_receive_track_has_no_first_frame_expect_targets_stay_null()
+        {
+            var receiveSource = new VideoTrackSource();
+            VideoStreamTrack receiveMedia = null;
+            StreamVideoTrack receiveTrack = null;
+            try
+            {
+                receiveMedia = CreateReceiveVideoTrack(receiveSource);
+                receiveTrack = new StreamVideoTrack(receiveMedia);
+
+                receiveTrack.SetRenderTarget(_rawImage);
+                receiveTrack.Update();
+                Assert.That(_rawImage.texture, Is.Null,
+                    "RawImage should remain null before the first remote video frame arrives.");
+
+                receiveTrack.SetRenderTarget(_uiImage);
+                receiveTrack.Update();
+                Assert.That(_uiImage.image, Is.Null,
+                    "UI Toolkit image should remain null before the first remote video frame arrives.");
+            }
+            finally
+            {
+                receiveTrack?.Dispose();
+                receiveMedia?.Dispose();
+                receiveSource.Dispose();
+            }
+        }
+
+        [Test]
+        public void When_receive_track_resizes_expect_targets_keep_live_texture_until_replacement_uploaded()
+        {
+            var receiveSource = new VideoTrackSource();
+            VideoStreamTrack receiveMedia = null;
+            StreamVideoTrack receiveTrack = null;
+            try
+            {
+                receiveMedia = CreateReceiveVideoTrack(receiveSource);
+                receiveTrack = new StreamVideoTrack(receiveMedia);
+                receiveTrack.SetRenderTarget(_rawImage);
+
+                receiveMedia.m_renderer.OnVideoFrameResizeInternal(720, 1280);
+                receiveTrack.Update();
+                var firstTexture = receiveMedia.Texture;
+                Assert.That(firstTexture, Is.Not.Null,
+                    "Precondition: first resize should allocate a live texture.");
+                Assert.That(_rawImage.texture, Is.SameAs(firstTexture),
+                    "RawImage should show the initial remote texture.");
+
+                // Inbound simulcast switch from full (720x1280) to quarter (180x320)
+                receiveMedia.m_renderer.OnVideoFrameResizeInternal(180, 320);
+                receiveTrack.Update();
+
+                Assert.That(receiveMedia.Texture, Is.SameAs(firstTexture),
+                    "Receive renderer should keep exposing the last live texture while the replacement is pending.");
+                Assert.That(_rawImage.texture, Is.SameAs(firstTexture),
+                    "RawImage should keep showing the last live texture across resize.");
+                Assert.That(_rawImage.texture != null, Is.True,
+                    "Held RawImage texture must remain alive during resize.");
+
+                receiveTrack.SetRenderTarget(_uiImage);
+                receiveTrack.Update();
+                Assert.That(_uiImage.image, Is.SameAs(firstTexture),
+                    "UI Toolkit image should also keep showing the last live texture during resize.");
+
+                for (int i = 0; i < UnityVideoRenderer.PendingUploadsBeforePublish - 1; i++)
+                {
+                    receiveMedia.UpdateTexture();
+                    receiveTrack.Update();
+                    Assert.That(_uiImage.image, Is.SameAs(firstTexture),
+                        "Target should remain on the previous texture until the replacement upload completes.");
+                }
+
+                receiveMedia.UpdateTexture();
+                receiveTrack.Update();
+
+                Assert.That(receiveMedia.Texture, Is.Not.Null,
+                    "Replacement texture should be published after upload.");
+                Assert.That(receiveMedia.Texture, Is.Not.SameAs(firstTexture),
+                    "Published texture should be the new instance at the resized dimensions.");
+                Assert.That(receiveMedia.Texture.width, Is.EqualTo(180),
+                    "Published texture width should match the new inbound resolution.");
+                Assert.That(receiveMedia.Texture.height, Is.EqualTo(320),
+                    "Published texture height should match the new inbound resolution.");
+                Assert.That(_uiImage.image, Is.SameAs(receiveMedia.Texture),
+                    "UI Toolkit image should switch to the uploaded replacement texture.");
+            }
+            finally
+            {
+                receiveTrack?.Dispose();
+                receiveMedia?.Dispose();
+                receiveSource.Dispose();
+            }
+        }
+
+        [Test]
+        public void When_receive_track_rapidly_resizes_expect_pending_superseded_and_no_blank_frame()
+        {
+            var receiveSource = new VideoTrackSource();
+            VideoStreamTrack receiveMedia = null;
+            StreamVideoTrack receiveTrack = null;
+            try
+            {
+                receiveMedia = CreateReceiveVideoTrack(receiveSource);
+                receiveTrack = new StreamVideoTrack(receiveMedia);
+                receiveTrack.SetRenderTarget(_rawImage);
+
+                receiveMedia.m_renderer.OnVideoFrameResizeInternal(720, 1280);
+                receiveTrack.Update();
+                var fullTexture = receiveMedia.Texture;
+
+                // Rapid f -> q -> f before pending texture is published
+                receiveMedia.m_renderer.OnVideoFrameResizeInternal(180, 320);
+                receiveMedia.UpdateTexture();
+                receiveMedia.m_renderer.OnVideoFrameResizeInternal(720, 1280);
+                receiveTrack.Update();
+
+                Assert.That(receiveMedia.Texture, Is.SameAs(fullTexture),
+                    "Returning to the displayed size should keep the live texture.");
+                Assert.That(receiveMedia.m_renderer.PendingTexture, Is.Null,
+                    "Returning to the displayed size should discard the superseded pending texture.");
+                Assert.That(_rawImage.texture, Is.SameAs(fullTexture),
+                    "RawImage should remain on the live full-size texture.");
+
+                // Rapid f -> q -> h before promotion should transition directly to h
+                receiveMedia.m_renderer.OnVideoFrameResizeInternal(180, 320);
+                receiveMedia.m_renderer.OnVideoFrameResizeInternal(360, 640);
+                receiveTrack.Update();
+                Assert.That(_rawImage.texture, Is.SameAs(fullTexture),
+                    "RawImage should keep showing the live texture while rapid resizes settle.");
+
+                for (int i = 0; i < UnityVideoRenderer.PendingUploadsBeforePublish; i++)
+                {
+                    receiveMedia.UpdateTexture();
+                    receiveTrack.Update();
+                }
+
+                Assert.That(_rawImage.texture, Is.Not.Null,
+                    "RawImage should display the final resized texture.");
+                Assert.That(_rawImage.texture.width, Is.EqualTo(360),
+                    "Final texture width should match the last requested resize.");
+                Assert.That(_rawImage.texture.height, Is.EqualTo(640),
+                    "Final texture height should match the last requested resize.");
+            }
+            finally
+            {
+                receiveTrack?.Dispose();
+                receiveMedia?.Dispose();
+                receiveSource.Dispose();
+            }
+        }
+
+        [Test]
+        public void When_track_texture_transiently_null_or_destroyed_expect_targets_keep_last_live_texture()
+        {
+            var fallback = new Texture2D(16, 16);
+            var originalDest = _mediaTrack.m_source.destTexture_;
+            try
+            {
+                _track.SetRenderTarget(_rawImage);
+                _track.Update();
+                var liveTexture = _mediaTrack.Texture;
+                Assert.That(_rawImage.texture, Is.SameAs(liveTexture),
+                    "Precondition: RawImage shows the live track texture.");
+
+                _mediaTrack.m_source.destTexture_ = null;
+                _track.Update();
+                Assert.That(_rawImage.texture, Is.SameAs(liveTexture),
+                    "RawImage must not be cleared when the plugin texture is transiently null.");
+
+                var destroyedRt = CreateTexture(32, 32);
+                DestroyTexture(destroyedRt);
+                _mediaTrack.m_source.destTexture_ = destroyedRt;
+                _track.Update();
+                Assert.That(_rawImage.texture, Is.SameAs(liveTexture),
+                    "RawImage must not receive a destroyed texture reference.");
+
+                _uiImage.image = fallback;
+                _track.SetRenderTarget(_uiImage);
+                _mediaTrack.m_source.destTexture_ = null;
+                _track.Update();
+                Assert.That(_uiImage.image, Is.SameAs(fallback),
+                    "UI Toolkit image must not be cleared when the plugin texture is transiently null.");
+
+                _mediaTrack.m_source.destTexture_ = destroyedRt;
+                _track.Update();
+                Assert.That(_uiImage.image, Is.SameAs(fallback),
+                    "UI Toolkit image must not receive a destroyed texture reference.");
+            }
+            finally
+            {
+                _mediaTrack.m_source.destTexture_ = originalDest;
+                Object.DestroyImmediate(fallback);
+            }
+        }
+
+        [Test]
+        public void When_track_disposed_while_media_texture_is_null_expect_ui_toolkit_image_cleared()
+        {
+            var originalDest = _mediaTrack.m_source.destTexture_;
+            try
+            {
+                _track.SetRenderTarget(_uiImage);
+                _track.Update();
+                Assert.That(_uiImage.image, Is.SameAs(originalDest),
+                    "Precondition: UI Toolkit image shows the track texture.");
+
+                // Simulate _track.Texture returning null before StreamVideoTrack.Dispose runs
+                _mediaTrack.m_source.destTexture_ = null;
+                _track.Dispose();
+                _track = null;
+
+                Assert.That(ReferenceEquals(_uiImage.image, null), Is.True,
+                    "Dispose should clear the UI Toolkit image using the last live texture even when _track.Texture is null.");
+            }
+            finally
+            {
+                _mediaTrack.m_source.destTexture_ = originalDest;
+            }
+        }
+
+        [Test]
+        public void When_track_disposed_after_media_track_disposed_expect_raw_image_destroyed_texture_cleared()
+        {
+            var receiveSource = new VideoTrackSource();
+            VideoStreamTrack receiveMedia = null;
+            StreamVideoTrack receiveTrack = null;
+            try
+            {
+                receiveMedia = CreateReceiveVideoTrack(receiveSource);
+                receiveTrack = new StreamVideoTrack(receiveMedia);
+                receiveTrack.SetRenderTarget(_rawImage);
+
+                receiveMedia.m_renderer.OnVideoFrameResizeInternal(320, 180);
+                receiveTrack.Update();
+                Assert.That(_rawImage.texture, Is.Not.Null,
+                    "Precondition: RawImage shows the receive track texture.");
+
+                receiveMedia.Dispose();
+                receiveMedia = null;
+
+                receiveTrack.Dispose();
+                receiveTrack = null;
+
+                Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                    "Dispose should clear a RawImage that still holds this track's destroyed texture.");
+            }
+            finally
+            {
+                receiveTrack?.Dispose();
+                receiveMedia?.Dispose();
+                receiveSource.Dispose();
+            }
+        }
+
+        [Test]
+        public void When_track_disposed_after_media_track_disposed_expect_ui_toolkit_image_cleared()
+        {
+            var receiveSource = new VideoTrackSource();
+            VideoStreamTrack receiveMedia = null;
+            StreamVideoTrack receiveTrack = null;
+            try
+            {
+                receiveMedia = CreateReceiveVideoTrack(receiveSource);
+                receiveTrack = new StreamVideoTrack(receiveMedia);
+                receiveTrack.SetRenderTarget(_uiImage);
+
+                receiveMedia.m_renderer.OnVideoFrameResizeInternal(320, 180);
+                receiveTrack.Update();
+                Assert.That(_uiImage.image, Is.Not.Null,
+                    "Precondition: UI Toolkit image shows the receive track texture.");
+
+                receiveMedia.Dispose();
+                receiveMedia = null;
+
+                receiveTrack.Dispose();
+                receiveTrack = null;
+
+                // Unity's overloaded == treats a destroyed Texture as null, so this must
+                // check the actual reference. Media dispose destroys the texture in Edit Mode.
+                Assert.That(ReferenceEquals(_uiImage.image, null), Is.True,
+                    "UI Toolkit image should be cleared after both tracks are disposed.");
+            }
+            finally
+            {
+                receiveTrack?.Dispose();
+                receiveMedia?.Dispose();
+                receiveSource.Dispose();
+            }
+        }
+
+        private static VideoStreamTrack CreateReceiveVideoTrack(VideoTrackSource source)
+        {
+            return new VideoStreamTrack(WebRTC.Context.CreateVideoTrack(Guid.NewGuid().ToString(), source.self));
+        }
+
         // Edit Mode does not run RuntimeInitializeOnLoadMethod, so WebRTC's sync context stays null
         // and disposing a track throws. Play Mode installs the real context. This only fills the gap.
         private static void EnsureWebRtcSyncContext()

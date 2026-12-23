@@ -3,6 +3,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Reflection;
@@ -111,6 +112,57 @@ namespace StreamVideo.Tests.Editor
             ScreenShareCaptureSize.Fit(2400, 1080, 1920, 1080, out var width, out var height);
             Assert.That(width, Is.EqualTo(1920), "A 2400x1080 screen fits to the 1920 width cap.");
             Assert.That(height, Is.EqualTo(864), "The fitted height keeps the source aspect ratio.");
+        }
+
+        [Test]
+        public void When_fitting_portrait_phone_screen_expect_long_side_kept()
+        {
+            ScreenShareCaptureSize.Fit(888, 1920, 1920, 1080, out var width, out var height);
+            Assert.That(width, Is.EqualTo(888), "A portrait ReplayKit frame keeps its native width.");
+            Assert.That(height, Is.EqualTo(1920),
+                "A portrait share uses the 1920 long-side cap instead of the 1080 landscape height.");
+        }
+
+        [Test]
+        public void When_target_resolution_is_portrait_expect_long_side_cap()
+        {
+            var target = new TargetResolution();
+            typeof(TargetResolution).GetProperty(nameof(TargetResolution.Width))
+                .SetValue(target, 720);
+            typeof(TargetResolution).GetProperty(nameof(TargetResolution.Height))
+                .SetValue(target, 1280);
+
+            var request = ScreenShareCaptureSize.CreateRequest(target, false);
+            Assert.That(request.MaxWidth, Is.EqualTo(1280),
+                "A portrait server target still stores the long-side cap as MaxWidth.");
+            Assert.That(request.MaxHeight, Is.EqualTo(720),
+                "A portrait server target still stores the short-side cap as MaxHeight.");
+        }
+
+        [Test]
+        public void When_requesting_screenshare_expect_portrait_full_layer_dimension()
+        {
+            var method = typeof(RtcSession).GetMethod("GetRequestedScreenShareResolution",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(method, Is.Not.Null, "Screenshare subscribe resolution stays an internal helper.");
+
+            var resolution = (VideoResolution)method.Invoke(_session, new object[] { null });
+            Assert.That(resolution.Width, Is.EqualTo(1920),
+                "Screenshare subscribe asks for a 1920 px width so landscape 1080p stays on the full layer.");
+            Assert.That(resolution.Height, Is.EqualTo(1920),
+                "Screenshare subscribe asks for a 1920 px height so a portrait share is not dropped to a lower layer.");
+        }
+
+        [Test]
+        public void When_publishing_screenshare_expect_screenshare_bitrate()
+        {
+            var source = File.ReadAllText(Path.Combine(
+                Directory.GetParent(Application.dataPath).FullName,
+                "Packages", "StreamVideo", "Runtime", "Core", "LowLevelClient", "PublisherPeerConnection.cs"));
+            Assert.That(source, Does.Contain("BuildTransceiverInit(TrackKind.Video, settings, screenShare: true)"),
+                "The screenshare transceiver must not reuse the camera 1.2 Mbps encodings.");
+            Assert.That(source, Does.Contain("FullPublishScreenShareBitrate = 3_000_000"),
+                "Screenshare text needs a higher bitrate than camera video.");
         }
 
         [UnityTest]

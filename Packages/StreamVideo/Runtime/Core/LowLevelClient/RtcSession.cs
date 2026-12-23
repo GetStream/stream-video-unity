@@ -2731,7 +2731,9 @@ namespace StreamVideo.Core.LowLevelClient
             return _config.Video.DefaultParticipantVideoResolution;
         }
 
-        private static readonly VideoResolution DefaultScreenShareReceiveResolution = VideoResolution.Res_1080p;
+        // 1920 on both sides so a portrait 1080x1920 share still matches the full layer.
+        // Res_1080p is 1920x1080 and would make the SFU drop that share to a lower layer.
+        private static readonly VideoResolution DefaultScreenShareReceiveResolution = new VideoResolution(1920, 1920);
 
         private VideoResolution GetRequestedScreenShareResolution(IStreamVideoCallParticipant participant)
         {

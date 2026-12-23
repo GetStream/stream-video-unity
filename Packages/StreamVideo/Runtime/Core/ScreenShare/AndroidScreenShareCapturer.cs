@@ -105,7 +105,6 @@ namespace StreamVideo.Core.ScreenShare
             _texture = ScreenShareTextureCopy.EnsureTexture(_texture, width, height);
             _shareAudioActive = request.IncludeAudio && AndroidScreenShareBridge.IsShareAudioActive;
             _maxFps = request.MaxFps > 0 ? request.MaxFps : ScreenShareCaptureSize.DefaultMaxFps;
-            _lastCopiedFrameId = 0;
             _nextCopyTime = 0f;
             _capturing = true;
         }
@@ -146,15 +145,8 @@ namespace StreamVideo.Core.ScreenShare
                 return;
             }
 
-            var frameId = AndroidScreenShareBridge.LatestFrameId;
-            if (frameId == _lastCopiedFrameId)
-            {
-                return;
-            }
-
             if (AndroidScreenShareBridge.CopyLatestFrame(_texture))
             {
-                _lastCopiedFrameId = AndroidScreenShareBridge.LatestFrameId;
                 _nextCopyTime = now + (1f / _maxFps);
             }
         }
@@ -178,7 +170,6 @@ namespace StreamVideo.Core.ScreenShare
         private bool _shareAudioActive;
         private int _startGeneration;
         private int _maxFps = ScreenShareCaptureSize.DefaultMaxFps;
-        private int _lastCopiedFrameId;
         private float _nextCopyTime;
     }
 }

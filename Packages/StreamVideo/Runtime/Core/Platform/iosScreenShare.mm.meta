@@ -28,7 +28,7 @@ PluginImporter:
       enabled: 1
       settings:
         CompileFlags: 
-        FrameworkDependencies: ReplayKit;CoreMedia;CoreVideo;
+        FrameworkDependencies: ReplayKit;CoreMedia;CoreVideo;Accelerate;
   userData: 
   assetBundleName: 
   assetBundleVariant: 

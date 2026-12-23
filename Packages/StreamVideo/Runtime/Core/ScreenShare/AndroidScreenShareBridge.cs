@@ -27,8 +27,6 @@ namespace StreamVideo.Core.ScreenShare
 
         public static bool IsShareAudioActive => CaptureClass.CallStatic<bool>("isShareAudioActive");
 
-        public static int LatestFrameId => CaptureClass.CallStatic<int>("getFrameId");
-
         public static void ResetConsent() => ConsentClass.CallStatic("reset");
 
         public static void LaunchConsent()
@@ -87,9 +85,7 @@ namespace StreamVideo.Core.ScreenShare
                 return false;
             }
 
-            texture.LoadRawTextureData(bytes);
-            texture.Apply(false);
-            return true;
+            return ScreenShareTextureCopy.LoadTopDownRgba(texture, bytes, ref _uploadScratch);
         }
 
         private static int DisplayMetric(string methodName)
@@ -125,6 +121,7 @@ namespace StreamVideo.Core.ScreenShare
         private static AndroidJavaClass _consentClass;
         private static AndroidJavaClass _captureClass;
         private static AndroidJavaClass _serviceClass;
+        private static byte[] _uploadScratch;
     }
 }
 #endif

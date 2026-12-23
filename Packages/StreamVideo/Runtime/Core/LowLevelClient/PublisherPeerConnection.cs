@@ -35,6 +35,9 @@ namespace StreamVideo.Core.LowLevelClient
         public const ulong FullPublishVideoBitrate = 1_200_000;
         public const ulong HalfPublishVideoBitrate = MaxPublishVideoBitrate / 2;
         public const ulong QuarterPublishVideoBitrate = MaxPublishVideoBitrate / 4;
+        public const ulong FullPublishScreenShareBitrate = 3_000_000;
+        public const ulong HalfPublishScreenShareBitrate = FullPublishScreenShareBitrate / 2;
+        public const ulong QuarterPublishScreenShareBitrate = FullPublishScreenShareBitrate / 4;
 
         public MediaStream PublisherVideoMediaStream { get; private set; }
         public MediaStream PublisherAudioMediaStream { get; private set; }
@@ -1082,9 +1085,9 @@ namespace StreamVideo.Core.LowLevelClient
         }
 
         private static RTCRtpTransceiverInit BuildTransceiverInit(TrackKind kind,
-            PublisherVideoSettings publisherVideoSettings)
+            PublisherVideoSettings publisherVideoSettings, bool screenShare = false)
         {
-            var encodings = GetVideoEncodingParameters(kind, publisherVideoSettings).ToArray();
+            var encodings = GetVideoEncodingParameters(kind, publisherVideoSettings, screenShare).ToArray();
 
             return new RTCRtpTransceiverInit
             {
@@ -1094,7 +1097,7 @@ namespace StreamVideo.Core.LowLevelClient
         }
 
         private static IEnumerable<RTCRtpEncodingParameters> GetVideoEncodingParameters(TrackKind trackKind,
-            PublisherVideoSettings publisherVideoSettings)
+            PublisherVideoSettings publisherVideoSettings, bool screenShare = false)
         {
             switch (trackKind)
             {
@@ -1117,10 +1120,14 @@ namespace StreamVideo.Core.LowLevelClient
                     // We're currently forcing the smallest safe resolution that the user can request so that the quarter layer doesn't reach too small resolution
                     // But we should allow setting small resolution and just produce fewer layers in that case
 
+                    var fullBitrate = screenShare ? FullPublishScreenShareBitrate : FullPublishVideoBitrate;
+                    var halfBitrate = screenShare ? HalfPublishScreenShareBitrate : HalfPublishVideoBitrate;
+                    var quarterBitrate = screenShare ? QuarterPublishScreenShareBitrate : QuarterPublishVideoBitrate;
+
                     var fullQuality = new RTCRtpEncodingParameters
                     {
                         active = true,
-                        maxBitrate = FullPublishVideoBitrate,
+                        maxBitrate = fullBitrate,
                         maxFramerate = publisherVideoSettings.FrameRate,
                         scaleResolutionDownBy = 1.0,
                         rid = "f"
@@ -1128,7 +1135,7 @@ namespace StreamVideo.Core.LowLevelClient
                     var halfQuality = new RTCRtpEncodingParameters
                     {
                         active = true,
-                        maxBitrate = HalfPublishVideoBitrate,
+                        maxBitrate = halfBitrate,
                         maxFramerate = publisherVideoSettings.FrameRate,
                         scaleResolutionDownBy = 2.0,
                         rid = "h"
@@ -1137,7 +1144,7 @@ namespace StreamVideo.Core.LowLevelClient
                     var quarterQuality = new RTCRtpEncodingParameters
                     {
                         active = true,
-                        maxBitrate = QuarterPublishVideoBitrate,
+                        maxBitrate = quarterBitrate,
                         maxFramerate = publisherVideoSettings.FrameRate,
                         scaleResolutionDownBy = 4.0,
                         rid = "q"
@@ -1632,7 +1639,7 @@ namespace StreamVideo.Core.LowLevelClient
                 FrameRate = _screenShareFps,
                 MaxResolution = new VideoResolution(_screenShareWidth, _screenShareHeight)
             };
-            var init = BuildTransceiverInit(TrackKind.Video, settings);
+            var init = BuildTransceiverInit(TrackKind.Video, settings, screenShare: true);
             PublisherScreenShareMediaStream = new MediaStream();
             EnsureScreenShareTexture();
 

@@ -27,7 +27,6 @@ public final class ScreenShareCapture {
     private static ImageReader reader;
     private static byte[] latest;
     private static byte[] row;
-    private static int frameId;
     private static boolean capturing;
     private static boolean shareAudioActive;
 
@@ -40,10 +39,6 @@ public final class ScreenShareCapture {
 
     public static boolean isShareAudioActive() {
         return shareAudioActive;
-    }
-
-    public static int getFrameId() {
-        return frameId;
     }
 
     public static int displayWidth(Context context) {
@@ -123,7 +118,6 @@ public final class ScreenShareCapture {
             shareAudioActive = false;
             latest = null;
             row = null;
-            frameId = 0;
             if (display != null) {
                 display.release();
                 display = null;
@@ -152,9 +146,7 @@ public final class ScreenShareCapture {
         try {
             image = imageReader.acquireLatestImage();
             if (image == null) {
-                synchronized (LOCK) {
-                    return latest;
-                }
+                return null;
             }
 
             Image.Plane plane = image.getPlanes()[0];
@@ -191,7 +183,6 @@ public final class ScreenShareCapture {
             synchronized (LOCK) {
                 latest = packed;
                 row = rowBuffer;
-                frameId++;
                 return latest;
             }
         } catch (RuntimeException error) {

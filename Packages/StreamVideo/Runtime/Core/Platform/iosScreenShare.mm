@@ -1,3 +1,4 @@
+#import <Accelerate/Accelerate.h>
 #import <ReplayKit/ReplayKit.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
@@ -44,6 +45,152 @@ static void StopRecorderIfNeeded()
             (void)error;
         }];
     }
+}
+
+static bool CopyPackedRgbaFromBgra(CVPixelBufferRef pixelBuffer, uint8_t *packed, size_t width, size_t height)
+{
+    size_t bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer);
+    uint8_t *base = (uint8_t *)CVPixelBufferGetBaseAddress(pixelBuffer);
+    if (base == nullptr || bytesPerRow < width * 4)
+    {
+        return false;
+    }
+
+    OSType format = CVPixelBufferGetPixelFormatType(pixelBuffer);
+    for (size_t y = 0; y < height; y++)
+    {
+        uint8_t *src = base + y * bytesPerRow;
+        uint8_t *dst = packed + y * width * 4;
+        if (format == kCVPixelFormatType_32RGBA)
+        {
+            memcpy(dst, src, width * 4);
+            continue;
+        }
+
+        for (size_t x = 0; x < width; x++)
+        {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = src[3];
+            src += 4;
+            dst += 4;
+        }
+    }
+
+    return true;
+}
+
+static bool ConvertBiPlanarToRgba(CVPixelBufferRef pixelBuffer, uint8_t *packed, size_t width, size_t height,
+    bool fullRange)
+{
+    if (CVPixelBufferGetPlaneCount(pixelBuffer) < 2 || (width % 2) != 0 || (height % 2) != 0)
+    {
+        return false;
+    }
+
+    uint8_t *yBase = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0);
+    uint8_t *uvBase = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 1);
+    size_t yWidth = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0);
+    size_t yHeight = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0);
+    size_t uvWidth = CVPixelBufferGetWidthOfPlane(pixelBuffer, 1);
+    size_t uvHeight = CVPixelBufferGetHeightOfPlane(pixelBuffer, 1);
+    size_t yStride = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0);
+    size_t uvStride = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 1);
+    if (yBase == nullptr || uvBase == nullptr || yWidth < width || yHeight < height
+        || uvWidth < width / 2 || uvHeight < height / 2 || yStride < width || uvStride < width)
+    {
+        return false;
+    }
+
+    uint8_t *argb = (uint8_t *)malloc(width * height * 4);
+    if (argb == nullptr)
+    {
+        return false;
+    }
+
+    vImage_Buffer yBuffer = { yBase, height, width, yStride };
+    vImage_Buffer uvBuffer = { uvBase, height / 2, width / 2, uvStride };
+    vImage_Buffer argbBuffer = { argb, height, width, width * 4 };
+    vImage_Buffer packedBuffer = { packed, height, width, width * 4 };
+    vImage_YpCbCrPixelRange pixelRange = fullRange
+        ? (vImage_YpCbCrPixelRange){ 0, 128, 255, 255, 255, 1, 255, 0 }
+        : (vImage_YpCbCrPixelRange){ 16, 128, 235, 240, 235, 16, 240, 16 };
+    vImage_YpCbCrToARGB conversionInfo;
+    vImage_Error conversionError = vImageConvert_YpCbCrToARGB_GenerateConversion(
+        kvImage_YpCbCrToARGBMatrix_ITU_R_709_2,
+        &pixelRange,
+        &conversionInfo,
+        kvImage420Yp8_CbCr8,
+        kvImageARGB8888,
+        kvImageNoFlags);
+    if (conversionError == kvImageNoError)
+    {
+        conversionError = vImageConvert_420Yp8_CbCr8ToARGB8888(
+            &yBuffer,
+            &uvBuffer,
+            &argbBuffer,
+            &conversionInfo,
+            nullptr,
+            255,
+            kvImageNoFlags);
+    }
+
+    if (conversionError == kvImageNoError)
+    {
+        const uint8_t permuteMap[4] = { 1, 2, 3, 0 };
+        conversionError = vImagePermuteChannels_ARGB8888(
+            &argbBuffer,
+            &packedBuffer,
+            permuteMap,
+            kvImageNoFlags);
+    }
+
+    free(argb);
+    return conversionError == kvImageNoError;
+}
+
+static bool CopyPixelBufferToRgba(CVPixelBufferRef pixelBuffer, uint8_t **outPacked, size_t *outWidth, size_t *outHeight)
+{
+    size_t width = CVPixelBufferGetWidth(pixelBuffer);
+    size_t height = CVPixelBufferGetHeight(pixelBuffer);
+    if (width == 0 || height == 0)
+    {
+        return false;
+    }
+
+    size_t packedBytes = width * height * 4;
+    uint8_t *packed = (uint8_t *)malloc(packedBytes);
+    if (packed == nullptr)
+    {
+        return false;
+    }
+
+    OSType format = CVPixelBufferGetPixelFormatType(pixelBuffer);
+    bool copied = false;
+    if (format == kCVPixelFormatType_32BGRA || format == kCVPixelFormatType_32RGBA)
+    {
+        copied = CopyPackedRgbaFromBgra(pixelBuffer, packed, width, height);
+    }
+    else if (format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+    {
+        copied = ConvertBiPlanarToRgba(pixelBuffer, packed, width, height, true);
+    }
+    else if (format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+    {
+        copied = ConvertBiPlanarToRgba(pixelBuffer, packed, width, height, false);
+    }
+
+    if (!copied)
+    {
+        free(packed);
+        return false;
+    }
+
+    *outPacked = packed;
+    *outWidth = width;
+    *outHeight = height;
+    return true;
 }
 
 extern "C" void StreamVideoScreenShareStart(int includeAudio)
@@ -96,34 +243,30 @@ extern "C" void StreamVideoScreenShareStart(int includeAudio)
                 return;
             }
 
-            CVPixelBufferLockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
-            size_t width = CVPixelBufferGetWidth(pixelBuffer);
-            size_t height = CVPixelBufferGetHeight(pixelBuffer);
-            size_t bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer);
-            uint8_t *base = (uint8_t *)CVPixelBufferGetBaseAddress(pixelBuffer);
-            if (base != nullptr && width > 0 && height > 0)
+            if (CVPixelBufferLockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
             {
-                size_t packedBytes = width * height * 4;
-                uint8_t *packed = (uint8_t *)malloc(packedBytes);
-                if (packed != nullptr)
-                {
-                    for (size_t y = 0; y < height; y++)
-                    {
-                        memcpy(packed + y * width * 4, base + y * bytesPerRow, width * 4);
-                    }
-
-                    EnsureLock();
-                    @synchronized (frameLock)
-                    {
-                        free(latestFrame);
-                        latestFrame = packed;
-                        latestFrameBytes = packedBytes;
-                        frameWidth.store((int)width);
-                        frameHeight.store((int)height);
-                    }
-                }
+                return;
             }
+
+            uint8_t *packed = nullptr;
+            size_t width = 0;
+            size_t height = 0;
+            bool copied = CopyPixelBufferToRgba(pixelBuffer, &packed, &width, &height);
             CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
+            if (!copied)
+            {
+                return;
+            }
+
+            EnsureLock();
+            @synchronized (frameLock)
+            {
+                free(latestFrame);
+                latestFrame = packed;
+                latestFrameBytes = width * height * 4;
+                frameWidth.store((int)width);
+                frameHeight.store((int)height);
+            }
             (void)includeAudio;
         } completionHandler:^(NSError *error) {
             if (generation != sessionGeneration.load())
@@ -217,18 +360,20 @@ extern "C" int StreamVideoScreenShareCopyFrame(void *dest, int width, int height
             return 1;
         }
 
-        uint8_t *out = (uint8_t *)dest;
-        for (int y = 0; y < height; y++)
-        {
-            int sourceY = y * sourceHeight / height;
-            for (int x = 0; x < width; x++)
-            {
-                int sourceX = x * sourceWidth / width;
-                memcpy(out + ((size_t)y * (size_t)width + (size_t)x) * 4,
-                    latestFrame + ((size_t)sourceY * (size_t)sourceWidth + (size_t)sourceX) * 4,
-                    4);
-            }
-        }
-        return 1;
+        vImage_Buffer source = {
+            latestFrame,
+            (vImagePixelCount)sourceHeight,
+            (vImagePixelCount)sourceWidth,
+            (size_t)sourceWidth * 4
+        };
+        vImage_Buffer destination = {
+            dest,
+            (vImagePixelCount)height,
+            (vImagePixelCount)width,
+            (size_t)width * 4
+        };
+        return vImageScale_ARGB8888(&source, &destination, NULL, kvImageHighQualityResampling) == kvImageNoError
+            ? 1
+            : 0;
     }
 }

@@ -50,6 +50,10 @@ namespace StreamVideo.DevTools
 
         internal CallingState State => _session.CallState;
 
+        internal string SfuHost => _session.SfuHost;
+
+        internal event Action StateChanged;
+
         internal MediaProbe(IStreamVideoClient client)
         {
             _client = client;
@@ -60,6 +64,7 @@ namespace StreamVideo.DevTools
         public void Dispose()
         {
             _session.CallStateChanged -= OnStateChanged;
+            StateChanged = null;
             _epoch++;
             _pending?.Cancel();
         }
@@ -89,6 +94,7 @@ namespace StreamVideo.DevTools
                 _outages++;
             }
             Reset();
+            StateChanged?.Invoke();
         }
 
         private void Reset()

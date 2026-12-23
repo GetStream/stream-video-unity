@@ -1,5 +1,9 @@
 # Two-phone media recovery check
 
+To inject a local GoAway or drop the SFU socket on a development player, see
+[sfu-migration-device-hook.md](sfu-migration-device-hook.md). Those commands are not part of
+short, mid, or long.
+
 Use dedicated USB-connected test phones, not personal devices. This run changes network
 connectivity, switches cameras, mutes tracks, backgrounds apps and can play sound. Start
 with airplane mode **off**. Keep both phones unlocked and disable auto-lock.

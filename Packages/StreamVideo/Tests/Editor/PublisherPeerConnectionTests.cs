@@ -1,7 +1,9 @@
 #if STREAM_TESTS_ENABLED
+using System.Linq;
 using NUnit.Framework;
 using StreamVideo.Core;
 using StreamVideo.Core.LowLevelClient;
+using Unity.WebRTC;
 using SfuTrackType = StreamVideo.v1.Sfu.Models.TrackType;
 
 namespace StreamVideo.Tests.Editor
@@ -84,6 +86,49 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(PublisherPeerConnection.TrySelectPublishQualityTarget(SfuTrackType.Audio, out _), Is.False,
                 "Audio quality updates are ignored.");
+        }
+
+        [Test]
+        public void When_building_screenshare_encodings_expect_single_full_resolution_layer()
+        {
+            var settings = new PublisherVideoSettings
+            {
+                FrameRate = 15,
+                MaxResolution = new VideoResolution(888, 1920)
+            };
+
+            var encodings = PublisherPeerConnection
+                .GetVideoEncodingParameters(TrackKind.Video, settings, screenShare: true)
+                .ToArray();
+
+            Assert.That(encodings.Length, Is.EqualTo(1),
+                "Screen share must publish a single full-resolution layer so small viewports cannot drop it to a quarter/half simulcast layer.");
+            Assert.That(encodings[0].active, Is.True, "The screen share encoding must be active.");
+            Assert.That(encodings[0].scaleResolutionDownBy, Is.EqualTo(1.0),
+                "The screen share encoding must keep native resolution.");
+            Assert.That(encodings[0].maxBitrate, Is.EqualTo(PublisherPeerConnection.FullPublishScreenShareBitrate),
+                "The screen share encoding must use the screen share bitrate.");
+            Assert.That(encodings[0].maxFramerate, Is.EqualTo(15u),
+                "The screen share encoding must keep the configured frame rate.");
+            Assert.That(encodings[0].rid, Is.EqualTo("f"),
+                "The single screen share layer uses the full-quality rid.");
+        }
+
+        [Test]
+        public void When_building_camera_encodings_expect_three_simulcast_layers()
+        {
+            var settings = new PublisherVideoSettings
+            {
+                FrameRate = 30,
+                MaxResolution = VideoResolution.Res_720p
+            };
+
+            var encodings = PublisherPeerConnection
+                .GetVideoEncodingParameters(TrackKind.Video, settings, screenShare: false)
+                .ToArray();
+
+            Assert.That(encodings.Select(e => e.rid).ToArray(), Is.EqualTo(new[] { "q", "h", "f" }),
+                "Camera video keeps its three-layer q/h/f simulcast ladder.");
         }
 
         private static void AssertResolution(VideoResolution actual, int expectedWidth, int expectedHeight,

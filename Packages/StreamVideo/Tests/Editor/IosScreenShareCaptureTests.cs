@@ -56,6 +56,17 @@ namespace StreamVideo.Tests.Editor
                 "The old nearest-neighbor copy must not remain on the capture path.");
         }
 
+        [Test]
+        public void When_reading_ios_screenshare_plugin_expect_throttled_reusable_buffers()
+        {
+            var source = File.ReadAllText(PackageFile("Runtime", "Core", "Platform", "iosScreenShare.mm"));
+
+            Assert.That(source, Does.Contain("MinConvertIntervalMs"),
+                "ReplayKit callbacks must be throttled near the capture frame rate instead of converting at 60 fps.");
+            Assert.That(source, Does.Contain("EnsureBuffer"),
+                "Conversion buffers should be reused across frames instead of allocating and freeing per frame.");
+        }
+
         private static string PackageFile(params string[] parts)
         {
             var path = Path.Combine(Directory.GetParent(Application.dataPath).FullName, "Packages", "StreamVideo");

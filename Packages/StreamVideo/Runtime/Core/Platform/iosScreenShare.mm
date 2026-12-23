@@ -3,8 +3,14 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+
+// ReplayKit fires up to 60 fps while Unity reads frames at 15 fps (~66.7 ms).
+// Throttle conversion slightly faster than 15 fps so Unity never misses a slot
+// without burning CPU on 4x redundant YUV->RGBA conversions and heap churn.
+static constexpr int64_t MinConvertIntervalMs = 60;
 
 static std::atomic<int> startState{2};
 static std::atomic<bool> capturing{false};
@@ -12,27 +18,71 @@ static std::atomic<int> frameWidth{0};
 static std::atomic<int> frameHeight{0};
 static std::atomic<bool> audioActive{false};
 static std::atomic<int> sessionGeneration{0};
+static std::atomic<int64_t> lastConvertMs{0};
 
 static NSObject *frameLock = nil;
+static NSObject *convertLock = nil;
 static uint8_t *latestFrame = nullptr;
 static size_t latestFrameBytes = 0;
+static uint8_t *stagingFrame = nullptr;
+static size_t stagingFrameBytes = 0;
+static uint8_t *argbScratch = nullptr;
+static size_t argbScratchBytes = 0;
+
+static int64_t NowSteadyMs()
+{
+    auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+}
 
 static void EnsureLock()
 {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         frameLock = [NSObject new];
+        convertLock = [NSObject new];
     });
+}
+
+static uint8_t *EnsureBuffer(uint8_t **buffer, size_t *capacity, size_t requiredBytes)
+{
+    if (*buffer != nullptr && *capacity >= requiredBytes)
+    {
+        return *buffer;
+    }
+
+    uint8_t *resized = (uint8_t *)malloc(requiredBytes);
+    if (resized == nullptr)
+    {
+        return nullptr;
+    }
+
+    free(*buffer);
+    *buffer = resized;
+    *capacity = requiredBytes;
+    return resized;
 }
 
 static void ClearFrame()
 {
     EnsureLock();
-    @synchronized (frameLock)
+    lastConvertMs.store(0);
+    frameWidth.store(0);
+    frameHeight.store(0);
+    @synchronized (convertLock)
     {
-        free(latestFrame);
-        latestFrame = nullptr;
-        latestFrameBytes = 0;
+        @synchronized (frameLock)
+        {
+            free(latestFrame);
+            latestFrame = nullptr;
+            latestFrameBytes = 0;
+        }
+        free(stagingFrame);
+        stagingFrame = nullptr;
+        stagingFrameBytes = 0;
+        free(argbScratch);
+        argbScratch = nullptr;
+        argbScratchBytes = 0;
     }
 }
 
@@ -105,7 +155,7 @@ static bool ConvertBiPlanarToRgba(CVPixelBufferRef pixelBuffer, uint8_t *packed,
         return false;
     }
 
-    uint8_t *argb = (uint8_t *)malloc(width * height * 4);
+    uint8_t *argb = EnsureBuffer(&argbScratch, &argbScratchBytes, width * height * 4);
     if (argb == nullptr)
     {
         return false;
@@ -148,51 +198,31 @@ static bool ConvertBiPlanarToRgba(CVPixelBufferRef pixelBuffer, uint8_t *packed,
             kvImageNoFlags);
     }
 
-    free(argb);
     return conversionError == kvImageNoError;
 }
 
-static bool CopyPixelBufferToRgba(CVPixelBufferRef pixelBuffer, uint8_t **outPacked, size_t *outWidth, size_t *outHeight)
+static bool CopyPixelBufferToRgba(CVPixelBufferRef pixelBuffer, uint8_t *packed, size_t width, size_t height)
 {
-    size_t width = CVPixelBufferGetWidth(pixelBuffer);
-    size_t height = CVPixelBufferGetHeight(pixelBuffer);
-    if (width == 0 || height == 0)
-    {
-        return false;
-    }
-
-    size_t packedBytes = width * height * 4;
-    uint8_t *packed = (uint8_t *)malloc(packedBytes);
-    if (packed == nullptr)
+    if (packed == nullptr || width == 0 || height == 0)
     {
         return false;
     }
 
     OSType format = CVPixelBufferGetPixelFormatType(pixelBuffer);
-    bool copied = false;
     if (format == kCVPixelFormatType_32BGRA || format == kCVPixelFormatType_32RGBA)
     {
-        copied = CopyPackedRgbaFromBgra(pixelBuffer, packed, width, height);
+        return CopyPackedRgbaFromBgra(pixelBuffer, packed, width, height);
     }
-    else if (format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+    if (format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
     {
-        copied = ConvertBiPlanarToRgba(pixelBuffer, packed, width, height, true);
+        return ConvertBiPlanarToRgba(pixelBuffer, packed, width, height, true);
     }
-    else if (format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+    if (format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
     {
-        copied = ConvertBiPlanarToRgba(pixelBuffer, packed, width, height, false);
+        return ConvertBiPlanarToRgba(pixelBuffer, packed, width, height, false);
     }
 
-    if (!copied)
-    {
-        free(packed);
-        return false;
-    }
-
-    *outPacked = packed;
-    *outWidth = width;
-    *outHeight = height;
-    return true;
+    return false;
 }
 
 extern "C" void StreamVideoScreenShareStart(int includeAudio)
@@ -201,6 +231,7 @@ extern "C" void StreamVideoScreenShareStart(int includeAudio)
     startState.store(0);
     capturing.store(false);
     audioActive.store(false);
+    lastConvertMs.store(0);
     dispatch_async(dispatch_get_main_queue(), ^{
         if (generation != sessionGeneration.load())
         {
@@ -268,8 +299,22 @@ static void BeginCapture(int generation, int includeAudio)
                 return;
             }
 
+            int64_t nowMs = NowSteadyMs();
+            int64_t previousMs = lastConvertMs.load();
+            if (previousMs != 0 && (nowMs - previousMs) < MinConvertIntervalMs)
+            {
+                return;
+            }
+
             CVPixelBufferRef pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
             if (pixelBuffer == nil)
+            {
+                return;
+            }
+
+            size_t width = CVPixelBufferGetWidth(pixelBuffer);
+            size_t height = CVPixelBufferGetHeight(pixelBuffer);
+            if (width == 0 || height == 0)
             {
                 return;
             }
@@ -279,25 +324,36 @@ static void BeginCapture(int generation, int includeAudio)
                 return;
             }
 
-            uint8_t *packed = nullptr;
-            size_t width = 0;
-            size_t height = 0;
-            bool copied = CopyPixelBufferToRgba(pixelBuffer, &packed, &width, &height);
-            CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
-            if (!copied)
-            {
-                return;
-            }
-
             EnsureLock();
-            @synchronized (frameLock)
+            bool copied = false;
+            @synchronized (convertLock)
             {
-                free(latestFrame);
-                latestFrame = packed;
-                latestFrameBytes = width * height * 4;
-                frameWidth.store((int)width);
-                frameHeight.store((int)height);
+                if (generation == sessionGeneration.load())
+                {
+                    size_t requiredBytes = width * height * 4;
+                    uint8_t *packed = EnsureBuffer(&stagingFrame, &stagingFrameBytes, requiredBytes);
+                    if (packed != nullptr)
+                    {
+                        copied = CopyPixelBufferToRgba(pixelBuffer, packed, width, height);
+                    }
+                    if (copied)
+                    {
+                        @synchronized (frameLock)
+                        {
+                            uint8_t *previous = latestFrame;
+                            size_t previousBytes = latestFrameBytes;
+                            latestFrame = stagingFrame;
+                            latestFrameBytes = stagingFrameBytes;
+                            stagingFrame = previous;
+                            stagingFrameBytes = previousBytes;
+                            frameWidth.store((int)width);
+                            frameHeight.store((int)height);
+                        }
+                        lastConvertMs.store(nowMs);
+                    }
+                }
             }
+            CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
             (void)includeAudio;
         } completionHandler:^(NSError *error) {
             if (generation != sessionGeneration.load())

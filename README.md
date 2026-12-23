@@ -28,7 +28,7 @@ Stream provides state handling that make it easy to build video calling for your
 
 ## Current Version
 
-**1.0.** The public API is stable from this version. Upgrade notes: [Upgrade to 1.0](https://getstream.io/video/docs/unity/guides/upgrade-to-1-0/). Read the [documentation](https://getstream.io/video/docs/unity/), and find the latest release on the [releases page](https://github.com/GetStream/stream-video-unity/releases).
+The latest release is **0.11.0**. The SDK is pre-1.0. Read the [documentation](https://getstream.io/video/docs/unity/), and find the latest release on the [releases page](https://github.com/GetStream/stream-video-unity/releases).
 
 What you get:
 
@@ -60,18 +60,16 @@ The minimum editor is Unity 2021.3. CI tests Android IL2CPP on 2021.3.36f1, 2021
 
 ## &#9889; How to install
 
-Pin version `1.0.0`.
-
 Unity Package Manager, **Add package from git URL**:
 
 ```
-https://github.com/GetStream/stream-video-unity.git?path=/Packages/StreamVideo#1.0.0
+https://github.com/GetStream/stream-video-unity.git?path=/Packages/StreamVideo
 ```
 
 Or in `Packages/manifest.json`:
 
 ```
-"io.getstream.video": "https://github.com/GetStream/stream-video-unity.git?path=/Packages/StreamVideo#1.0.0"
+"io.getstream.video": "https://github.com/GetStream/stream-video-unity.git?path=/Packages/StreamVideo"
 ```
 
 More information is in the [installation guide](https://getstream.io/video/docs/unity/basics/installation/).
@@ -86,7 +84,7 @@ From the main thread, in this order:
 4. Bind tracks with `GetTracks`, then `TrackAdded`
 5. `RequestCapturePermissionAsync` on mobile devices before capture
 
-What 1.0 does not do is listed in [Limits](https://getstream.io/video/docs/unity/guides/limits/).
+What this client does not do is listed in [Limits](https://getstream.io/video/docs/unity/guides/limits/).
 
 ```csharp
 var client = StreamVideoClient.CreateDefaultClient();
@@ -128,7 +126,7 @@ For more details, check out the [Maker Account](https://getstream.io/maker-accou
 
 ## 💡 Supported features 💡
 
-The 1.0 Unity client supports:
+The Unity client supports:
 
 - Calls and audio rooms
 - Create, join, and end a call by ID

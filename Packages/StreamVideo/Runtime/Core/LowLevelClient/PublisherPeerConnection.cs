@@ -36,8 +36,6 @@ namespace StreamVideo.Core.LowLevelClient
         public const ulong HalfPublishVideoBitrate = MaxPublishVideoBitrate / 2;
         public const ulong QuarterPublishVideoBitrate = MaxPublishVideoBitrate / 4;
         public const ulong FullPublishScreenShareBitrate = 3_000_000;
-        public const ulong HalfPublishScreenShareBitrate = FullPublishScreenShareBitrate / 2;
-        public const ulong QuarterPublishScreenShareBitrate = FullPublishScreenShareBitrate / 4;
 
         public MediaStream PublisherVideoMediaStream { get; private set; }
         public MediaStream PublisherAudioMediaStream { get; private set; }
@@ -424,17 +422,21 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
-            RTCRtpSender sender;
             if (isScreenShare)
             {
                 ScreenShareQualityRequestCount++;
-                sender = ScreenShareSender;
+                if (ScreenShareSender != null && Logs != null && videoSenderSettings.Layers != null)
+                {
+                    PublishQualityDebugLogger.LogSfuRequest(Logs, PeerType.ToString(), videoSenderSettings);
+                }
+                // Align with Stream's native SDKs (e.g. Swift): screen share publishes a single
+                // full-resolution layer and stays active/unscaled rather than letting SFU layer
+                // selection drop it to a blurry half/quarter layer for small subscriber viewports.
+                return;
             }
-            else
-            {
-                CameraQualityRequestCount++;
-                sender = VideoSender;
-            }
+
+            CameraQualityRequestCount++;
+            var sender = VideoSender;
 
             if (sender == null)
             {
@@ -853,7 +855,9 @@ namespace StreamVideo.Core.LowLevelClient
             {
                 switch (encodings.maxBitrate)
                 {
-                    case FullPublishVideoBitrate: return VideoQuality.High;
+                    case FullPublishVideoBitrate:
+                    case FullPublishScreenShareBitrate:
+                        return VideoQuality.High;
                     case HalfPublishVideoBitrate: return VideoQuality.Mid;
                     default: return VideoQuality.LowUnspecified;
                 }
@@ -1096,7 +1100,7 @@ namespace StreamVideo.Core.LowLevelClient
             };
         }
 
-        private static IEnumerable<RTCRtpEncodingParameters> GetVideoEncodingParameters(TrackKind trackKind,
+        internal static IEnumerable<RTCRtpEncodingParameters> GetVideoEncodingParameters(TrackKind trackKind,
             PublisherVideoSettings publisherVideoSettings, bool screenShare = false)
         {
             switch (trackKind)
@@ -1116,18 +1120,30 @@ namespace StreamVideo.Core.LowLevelClient
                     break;
                 case TrackKind.Video:
 
+                    if (screenShare)
+                    {
+                        // Align with Stream's native SDKs (e.g. Swift): publish screen share as a single
+                        // full-resolution layer so small subscriber viewports (such as a portrait phone
+                        // share in a landscape browser) cannot drop it to a blurry half/quarter layer.
+                        yield return new RTCRtpEncodingParameters
+                        {
+                            active = true,
+                            maxBitrate = FullPublishScreenShareBitrate,
+                            maxFramerate = publisherVideoSettings.FrameRate,
+                            scaleResolutionDownBy = 1.0,
+                            rid = "f"
+                        };
+                        yield break;
+                    }
+
                     //StreamTodo: construct fewer layer when the target resolution is small. Android video encoder crashes when requesting very small resolution
                     // We're currently forcing the smallest safe resolution that the user can request so that the quarter layer doesn't reach too small resolution
                     // But we should allow setting small resolution and just produce fewer layers in that case
 
-                    var fullBitrate = screenShare ? FullPublishScreenShareBitrate : FullPublishVideoBitrate;
-                    var halfBitrate = screenShare ? HalfPublishScreenShareBitrate : HalfPublishVideoBitrate;
-                    var quarterBitrate = screenShare ? QuarterPublishScreenShareBitrate : QuarterPublishVideoBitrate;
-
                     var fullQuality = new RTCRtpEncodingParameters
                     {
                         active = true,
-                        maxBitrate = fullBitrate,
+                        maxBitrate = FullPublishVideoBitrate,
                         maxFramerate = publisherVideoSettings.FrameRate,
                         scaleResolutionDownBy = 1.0,
                         rid = "f"
@@ -1135,7 +1151,7 @@ namespace StreamVideo.Core.LowLevelClient
                     var halfQuality = new RTCRtpEncodingParameters
                     {
                         active = true,
-                        maxBitrate = halfBitrate,
+                        maxBitrate = HalfPublishVideoBitrate,
                         maxFramerate = publisherVideoSettings.FrameRate,
                         scaleResolutionDownBy = 2.0,
                         rid = "h"
@@ -1144,7 +1160,7 @@ namespace StreamVideo.Core.LowLevelClient
                     var quarterQuality = new RTCRtpEncodingParameters
                     {
                         active = true,
-                        maxBitrate = quarterBitrate,
+                        maxBitrate = QuarterPublishVideoBitrate,
                         maxFramerate = publisherVideoSettings.FrameRate,
                         scaleResolutionDownBy = 4.0,
                         rid = "q"

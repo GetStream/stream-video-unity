@@ -126,10 +126,9 @@ namespace StreamVideo.Core.ScreenShare
             var handle = GCHandle.Alloc(_buffer, GCHandleType.Pinned);
             try
             {
-                if (StreamVideoScreenShareCopyFrame(handle.AddrOfPinnedObject(), _texture.width, _texture.height) != 0)
+                if (StreamVideoScreenShareCopyFrame(handle.AddrOfPinnedObject(), _texture.width, _texture.height) != 0
+                    && ScreenShareTextureCopy.LoadTopDownRgba(_texture, _buffer, ref _uploadScratch))
                 {
-                    _texture.LoadRawTextureData(_buffer);
-                    _texture.Apply(false);
                     _nextCopyTime = now + (1f / _maxFps);
                 }
             }
@@ -148,6 +147,7 @@ namespace StreamVideo.Core.ScreenShare
 
         private Texture2D _texture;
         private byte[] _buffer;
+        private byte[] _uploadScratch;
         private bool _capturing;
         private bool _shareAudioActive;
         private int _startGeneration;

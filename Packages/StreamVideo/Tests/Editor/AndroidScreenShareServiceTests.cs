@@ -1,4 +1,5 @@
 #if STREAM_TESTS_ENABLED
+using System;
 using System.IO;
 using System.Linq;
 using System.Xml.Linq;
@@ -8,7 +9,8 @@ using UnityEngine;
 namespace StreamVideo.Tests.Editor
 {
     /// <summary>
-    /// Tests for the Android screen-share library manifest. The microphone library stays separate.
+    /// Tests for the Android screen-share library manifest and capture sources.
+    /// The microphone library stays separate.
     /// </summary>
     internal sealed class AndroidScreenShareServiceTests
     {
@@ -59,6 +61,48 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(permissions, Does.Not.Contain("android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"),
                 "The microphone library must stay free of media projection.");
+        }
+
+        [Test]
+        public void When_reading_android_capturer_expect_copy_without_waiting_for_frame_id()
+        {
+            var source = File.ReadAllText(PackageFile("Runtime", "Core", "ScreenShare", "AndroidScreenShareCapturer.cs"));
+
+            Assert.That(source, Does.Contain("AndroidScreenShareBridge.CopyLatestFrame(_texture)"),
+                "The Android capturer must copy frames from the native reader.");
+            Assert.That(source, Does.Not.Contain("LatestFrameId"),
+                "Gating the copy on LatestFrameId deadlocks because Java increments the id only inside copyLatestFrame.");
+        }
+
+        [Test]
+        public void When_reading_android_capture_java_expect_null_when_no_new_image()
+        {
+            var source = File.ReadAllText(PackageFile("Runtime", "Libs", "DeviceManagers", "Plugins", "Android",
+                "StreamScreenShare.androidlib", "src", "main", "java", "io", "getstream", "video", "unity",
+                "screenshare", "ScreenShareCapture.java"));
+
+            Assert.That(source, Does.Contain("imageReader.acquireLatestImage()"),
+                "Capture must pull the latest MediaProjection image.");
+
+            var nullImage = source.IndexOf("if (image == null)", StringComparison.Ordinal);
+            Assert.That(nullImage, Is.GreaterThanOrEqualTo(0),
+                "copyLatestFrame must handle a missing ImageReader frame.");
+            var nullBranch = source.Substring(nullImage, Math.Min(80, source.Length - nullImage));
+            Assert.That(nullBranch, Does.Contain("return null;"),
+                "copyLatestFrame must return null when ImageReader has no new frame.");
+            Assert.That(nullBranch, Does.Not.Contain("return latest;"),
+                "Returning the previous buffer would marshal a redundant JNI copy.");
+        }
+
+        [Test]
+        public void When_reading_android_bridge_expect_top_down_upload_flip()
+        {
+            var source = File.ReadAllText(PackageFile("Runtime", "Core", "ScreenShare", "AndroidScreenShareBridge.cs"));
+
+            Assert.That(source, Does.Contain("ScreenShareTextureCopy.LoadTopDownRgba"),
+                "MediaProjection frames are top-down and must be flipped into Unity texture orientation.");
+            Assert.That(source, Does.Not.Contain("texture.LoadRawTextureData(bytes)"),
+                "Uploading ImageReader rows unchanged publishes an upside-down screen share.");
         }
 
         private static string PackageFile(params string[] parts)

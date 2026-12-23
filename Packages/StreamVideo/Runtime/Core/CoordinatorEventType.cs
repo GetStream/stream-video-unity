@@ -6,6 +6,9 @@ namespace StreamVideo.Core
         public const string CallBlockedUser = "call.blocked_user";
         public const string CallBroadcastingStarted = "call.broadcasting_started";
         public const string CallBroadcastingStopped = "call.broadcasting_stopped";
+        public const string CallHLSBroadcastingFailed = "call.hls_broadcasting_failed";
+        public const string CallHLSBroadcastingStarted = "call.hls_broadcasting_started";
+        public const string CallHLSBroadcastingStopped = "call.hls_broadcasting_stopped";
         public const string CallCreated = "call.created";
         public const string CallEnded = "call.ended";
         public const string CallLiveStarted = "call.live_started";
@@ -17,6 +20,8 @@ namespace StreamVideo.Core
         public const string CallPermissionRequest = "call.permission_request";
         public const string CallPermissionsUpdated = "call.permissions_updated";
         public const string CallReactionNew = "call.reaction_new";
+        public const string CallRecordingFailed = "call.recording_failed";
+        public const string CallRecordingReady = "call.recording_ready";
         public const string CallRecordingStarted = "call.recording_started";
         public const string CallRecordingStopped = "call.recording_stopped";
         public const string CallRejected = "call.rejected";

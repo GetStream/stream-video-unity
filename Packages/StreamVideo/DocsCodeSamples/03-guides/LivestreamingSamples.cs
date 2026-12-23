@@ -1,12 +1,13 @@
 using StreamVideo.Core;
 using StreamVideo.Core.Models;
+using StreamVideo.Core.StatefulModels;
 using UnityEngine;
 
 namespace StreamVideoDocsCodeSamples._03_guides
 {
     internal class LivestreamingSamples
     {
-        public async void GoLiveAndStop()
+        public async void HostBackstageGoLiveAndStop()
         {
             var call = await _client.JoinCallAsync(
                 StreamCallType.Livestream,
@@ -15,12 +16,48 @@ namespace StreamVideoDocsCodeSamples._03_guides
                 ring: false,
                 notify: false);
 
+            // Camera and microphone stay customer-controlled. Join does not publish by itself.
+            _client.VideoDeviceManager.SetEnabled(true);
+            _client.AudioDeviceManager.SetEnabled(true);
+
             if (call.Backstage && call.HasPermissions(OwnCapability.JoinBackstage))
             {
                 await call.GoLiveAsync();
+                // Optional: await call.GoLiveAsync(new GoLiveOptions { StartHls = true, StartRecording = true });
             }
 
             await call.StopLiveAsync();
+        }
+
+        public async void WatchThenJoinAsViewer()
+        {
+            // GetCallAsync watches the call. Backstage, join-ahead, and ParticipantCount stay current.
+            var watched = await _client.GetCallAsync(StreamCallType.Livestream, "my-livestream-id");
+            Debug.Log($"Join ahead seconds: {watched.JoinAheadTimeSeconds}");
+            Debug.Log($"Watching participants: {watched.ParticipantCount?.Total}");
+
+            watched.LiveStarted += () => Debug.Log("Livestream is live");
+
+            while (watched.Backstage)
+            {
+                await System.Threading.Tasks.Task.Delay(500);
+            }
+
+            // Viewers do not enable camera or microphone.
+            var call = await _client.JoinCallAsync(
+                StreamCallType.Livestream,
+                "my-livestream-id",
+                create: false,
+                ring: false,
+                notify: false);
+
+            Debug.Log($"Joined live call. Backstage: {call.Backstage}");
+        }
+
+        public void SetAndroidViewerAudioMode()
+        {
+            // Call before joining. Hosts typically keep VoiceCommunication.
+            _client.SetAndroidAudioUsageMode(AndroidAudioUsageMode.Media);
         }
 
         public async void Recording()
@@ -28,21 +65,35 @@ namespace StreamVideoDocsCodeSamples._03_guides
             var call = _client.ActiveCall;
             call.RecordingStarted += () => Debug.Log("Recording started");
             call.RecordingStopped += () => Debug.Log("Recording stopped");
+            call.RecordingReady += recording => Debug.Log($"Recording ready: {recording.Filename}");
+            call.RecordingFailed += () => Debug.Log("Recording failed");
 
             await call.StartRecordingAsync();
 
             Debug.Log(call.Recording);
 
             await call.StopRecordingAsync();
+
+            var recordings = await call.ListRecordingsAsync();
+            foreach (var recording in recordings)
+            {
+                Debug.Log($"Recording file: {recording.Filename}");
+            }
         }
 
         public async void Hls()
         {
             var call = _client.ActiveCall;
+            call.HLSBroadcastingStarted += () =>
+                Debug.Log($"HLS started. Status: {call.Egress?.Hls?.Status}");
+            call.HLSBroadcastingStopped += () => Debug.Log("HLS stopped");
+            call.HLSBroadcastingFailed += () => Debug.Log("HLS failed");
+
             await call.StartHLSAsync();
 
+            // The playlist URL can still be empty until the first segment. Prefer the started event or Status == running.
             var playlistUrl = call.Egress?.Hls?.PlaylistUrl;
-            Debug.Log($"HLS playlist URL: {playlistUrl}");
+            Debug.Log($"HLS playlist present: {!string.IsNullOrEmpty(playlistUrl)}");
 
             await call.StopHLSAsync();
         }

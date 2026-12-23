@@ -302,9 +302,12 @@ namespace StreamVideo.Core.LowLevelClient
         internal event Action<CallReactionEventInternalDTO> InternalCallReactionEvent;
         internal event Action<CallRecordingStartedEventInternalDTO> InternalCallRecordingStartedEvent;
         internal event Action<CallRecordingStoppedEventInternalDTO> InternalCallRecordingStoppedEvent;
+        internal event Action<CallRecordingReadyEventInternalDTO> InternalCallRecordingReadyEvent;
+        internal event Action<CallRecordingFailedEventInternalDTO> InternalCallRecordingFailedEvent;
         internal event Action<BlockedUserEventInternalDTO> InternalBlockedUserEvent;
         internal event Action<CallHLSBroadcastingStartedEventInternalDTO> InternalCallBroadcastingStartedEvent;
         internal event Action<CallHLSBroadcastingStoppedEventInternalDTO> InternalCallBroadcastingStoppedEvent;
+        internal event Action<CallHLSBroadcastingFailedEventInternalDTO> InternalCallBroadcastingFailedEvent;
         internal event Action<CallRingEventInternalDTO> InternalCallRingEvent;
         internal event Action<CallSessionEndedEventInternalDTO> InternalCallSessionEndedEvent;
         internal event Action<CallSessionStartedEventInternalDTO> InternalCallSessionStartedEvent;
@@ -664,17 +667,35 @@ namespace StreamVideo.Core.LowLevelClient
             _coordinatorWS.RegisterEventType<CallRecordingStoppedEventInternalDTO>(
                 CoordinatorEventType.CallRecordingStopped,
                 e => InternalCallRecordingStoppedEvent?.Invoke(e));
+            _coordinatorWS.RegisterEventType<CallRecordingReadyEventInternalDTO>(
+                CoordinatorEventType.CallRecordingReady,
+                e => InternalCallRecordingReadyEvent?.Invoke(e));
+            _coordinatorWS.RegisterEventType<CallRecordingFailedEventInternalDTO>(
+                CoordinatorEventType.CallRecordingFailed,
+                e => InternalCallRecordingFailedEvent?.Invoke(e));
 
             _coordinatorWS.RegisterEventType<BlockedUserEventInternalDTO>(CoordinatorEventType.CallBlockedUser,
                 e => InternalBlockedUserEvent?.Invoke(e));
 
+            // T01 observed only the hls_ names. Keep the old broadcasting_* names registered in case a
+            // deployment still emits them.
             _coordinatorWS.RegisterEventType<CallHLSBroadcastingStartedEventInternalDTO>(
                 CoordinatorEventType.CallBroadcastingStarted,
+                e => InternalCallBroadcastingStartedEvent?.Invoke(e));
+            _coordinatorWS.RegisterEventType<CallHLSBroadcastingStartedEventInternalDTO>(
+                CoordinatorEventType.CallHLSBroadcastingStarted,
                 e => InternalCallBroadcastingStartedEvent?.Invoke(e));
 
             _coordinatorWS.RegisterEventType<CallHLSBroadcastingStoppedEventInternalDTO>(
                 CoordinatorEventType.CallBroadcastingStopped,
                 e => InternalCallBroadcastingStoppedEvent?.Invoke(e));
+            _coordinatorWS.RegisterEventType<CallHLSBroadcastingStoppedEventInternalDTO>(
+                CoordinatorEventType.CallHLSBroadcastingStopped,
+                e => InternalCallBroadcastingStoppedEvent?.Invoke(e));
+
+            _coordinatorWS.RegisterEventType<CallHLSBroadcastingFailedEventInternalDTO>(
+                CoordinatorEventType.CallHLSBroadcastingFailed,
+                e => InternalCallBroadcastingFailedEvent?.Invoke(e));
 
             _coordinatorWS.RegisterEventType<CallRingEventInternalDTO>(CoordinatorEventType.CallRing,
                 e => InternalCallRingEvent?.Invoke(e));

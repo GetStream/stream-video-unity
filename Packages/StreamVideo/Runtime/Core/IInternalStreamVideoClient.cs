@@ -1,6 +1,7 @@
 ﻿using System.Collections.Generic;
 using System.Threading.Tasks;
 using StreamVideo.Core.LowLevelClient;
+using StreamVideo.Core.Models;
 using StreamVideo.Core.StatefulModels;
 using UnityEngine;
 
@@ -18,9 +19,9 @@ namespace StreamVideo.Core
 
         Task StopHLSAsync(IStreamCall call);
 
-        Task GoLiveAsync(IStreamCall call);
+        Task GoLiveAsync(IStreamCall call, GoLiveOptions options);
 
-        Task StopLiveAsync(IStreamCall call);
+        Task StopLiveAsync(IStreamCall call, StopLiveOptions options);
 
         Task StartRecordingAsync(IStreamCall call);
 

@@ -21,6 +21,26 @@ namespace StreamVideo.Core.Models
             rtmps.TryReplaceFromDtoCollection(dto.Rtmps, cache);
         }
 
+        internal void ApplyHlsPlaylistUrl(string playlistUrl)
+        {
+            if (Hls == null)
+            {
+                Hls = new CallEgressHLS();
+            }
+
+            Hls.ApplyPlaylistUrl(playlistUrl);
+            if (!string.IsNullOrEmpty(playlistUrl))
+            {
+                Broadcasting = true;
+            }
+        }
+
+        internal void MarkHlsBroadcastStopped()
+        {
+            Broadcasting = false;
+            Hls?.MarkStopped();
+        }
+
         private readonly List<CallEgressRTMP> rtmps = new List<CallEgressRTMP>();
     }
 }

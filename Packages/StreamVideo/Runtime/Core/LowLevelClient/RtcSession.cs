@@ -5056,6 +5056,7 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             _publisherScreenShareTrackIsEnabled = false;
+            _screenShareController?.BindNativeVideoSource(0);
             Publisher?.DisableScreenShareSender();
             SendLatestMuteState(TrackType.ScreenShare, false);
         }
@@ -5065,6 +5066,7 @@ namespace StreamVideo.Core.LowLevelClient
             _suppressScreenShareCapturerStop = true;
             try
             {
+                _screenShareController?.BindNativeVideoSource(0);
                 _screenShareController?.Stop();
             }
             finally
@@ -5091,7 +5093,30 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
-            if (_screenShareController.CaptureTexture == null || Publisher == null || !Publisher.CanPublishScreenShare)
+            if (Publisher == null || !Publisher.CanPublishScreenShare)
+            {
+                return;
+            }
+
+            if (_screenShareController.UsesNativeVideoSource)
+            {
+                if (_screenShareController.CaptureWidth <= 0 || _screenShareController.CaptureHeight <= 0)
+                {
+                    return;
+                }
+
+                if (Publisher.PublisherScreenShareTrack != null
+                    && Publisher.PublisherScreenShareTrack.Enabled
+                    && Publisher.PublisherScreenShareTrack.ExternalSourceHandle != 0)
+                {
+                    return;
+                }
+
+                ApplyPublisherScreenShareOutputState();
+                return;
+            }
+
+            if (_screenShareController.CaptureTexture == null)
             {
                 return;
             }
@@ -5118,6 +5143,7 @@ namespace StreamVideo.Core.LowLevelClient
         {
             if (!_publisherScreenShareTrackIsEnabled)
             {
+                _screenShareController?.BindNativeVideoSource(0);
                 Publisher?.DisableScreenShareSender();
                 if (ActiveCall != null)
                 {
@@ -5127,9 +5153,28 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
-            var texture = ScreenShare.CaptureTexture;
             var request = ScreenShare.ActiveRequest;
-            if (texture == null || request == null || Publisher == null)
+            if (request == null || Publisher == null)
+            {
+                return;
+            }
+
+            if (ScreenShare.UsesNativeVideoSource)
+            {
+                if (ScreenShare.CaptureWidth <= 0 || ScreenShare.CaptureHeight <= 0)
+                {
+                    return;
+                }
+
+                var handle = Publisher.PublishNativeScreenShare(
+                    ScreenShare.CaptureWidth, ScreenShare.CaptureHeight, (uint)request.MaxFps);
+                ScreenShare.BindNativeVideoSource(handle);
+                SendLatestMuteState(TrackType.ScreenShare, true);
+                return;
+            }
+
+            var texture = ScreenShare.CaptureTexture;
+            if (texture == null)
             {
                 return;
             }

@@ -6,17 +6,26 @@ using UnityEngine;
 
 namespace StreamVideo.Core.ScreenShare
 {
-    internal sealed class AndroidScreenShareCapturer : IScreenShareCapturer
+    internal sealed class AndroidScreenShareCapturer : INativeVideoScreenShareCapturer
     {
         public bool IsSupported => true;
 
         public bool IsCapturing => _capturing;
 
-        public Texture CaptureTexture => _texture;
+        public Texture CaptureTexture => null;
 
         public bool IsShareAudioActive => _shareAudioActive;
 
+        public int CaptureWidth => _captureWidth;
+
+        public int CaptureHeight => _captureHeight;
+
         public event Action Stopped;
+
+        public void BindNativeVideoSource(ulong sourceHandle)
+        {
+            AndroidScreenShareBridge.SetNativeSourceHandle(sourceHandle);
+        }
 
         public async Task StartAsync(ScreenShareCaptureRequest request, CancellationToken cancellationToken)
         {
@@ -94,7 +103,8 @@ namespace StreamVideo.Core.ScreenShare
                 out var width,
                 out var height);
 
-            if (!AndroidScreenShareBridge.StartCapture(width, height, request.MaxFps, request.IncludeAudio))
+            if (!AndroidScreenShareBridge.StartCapture(
+                width, height, request.MaxWidth, request.MaxHeight, request.MaxFps, request.IncludeAudio))
             {
                 Stop();
                 throw new InvalidOperationException("Android MediaProjection capture failed to start.");
@@ -102,10 +112,9 @@ namespace StreamVideo.Core.ScreenShare
 
             ThrowIfStartCancelled(generation);
             AndroidScreenShareBridge.ClearConsent();
-            _texture = ScreenShareTextureCopy.EnsureTexture(_texture, width, height);
+            _captureWidth = width;
+            _captureHeight = height;
             _shareAudioActive = request.IncludeAudio && AndroidScreenShareBridge.IsShareAudioActive;
-            _maxFps = request.MaxFps > 0 ? request.MaxFps : ScreenShareCaptureSize.DefaultMaxFps;
-            _nextCopyTime = 0f;
             _capturing = true;
         }
 
@@ -114,10 +123,12 @@ namespace StreamVideo.Core.ScreenShare
             _startGeneration++;
             _capturing = false;
             _shareAudioActive = false;
+            _captureWidth = 0;
+            _captureHeight = 0;
+            AndroidScreenShareBridge.SetNativeSourceHandle(0);
             AndroidScreenShareBridge.StopCapture();
             AndroidScreenShareBridge.StopForegroundService();
             AndroidScreenShareBridge.CancelConsent();
-            ScreenShareTextureCopy.DestroyTexture(ref _texture);
         }
 
         public void Update()
@@ -131,23 +142,6 @@ namespace StreamVideo.Core.ScreenShare
             {
                 Stop();
                 Stopped?.Invoke();
-                return;
-            }
-
-            if (_texture == null)
-            {
-                return;
-            }
-
-            var now = Time.realtimeSinceStartup;
-            if (now < _nextCopyTime)
-            {
-                return;
-            }
-
-            if (AndroidScreenShareBridge.CopyLatestFrame(_texture))
-            {
-                _nextCopyTime = now + (1f / _maxFps);
             }
         }
 
@@ -165,12 +159,11 @@ namespace StreamVideo.Core.ScreenShare
         private const float ConsentTimeoutSeconds = 60f;
         private const float ServiceTimeoutSeconds = 5f;
 
-        private Texture2D _texture;
         private bool _capturing;
         private bool _shareAudioActive;
         private int _startGeneration;
-        private int _maxFps = ScreenShareCaptureSize.DefaultMaxFps;
-        private float _nextCopyTime;
+        private int _captureWidth;
+        private int _captureHeight;
     }
 }
 #endif

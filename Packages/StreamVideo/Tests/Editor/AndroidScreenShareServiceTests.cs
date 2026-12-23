@@ -64,14 +64,33 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
-        public void When_reading_android_capturer_expect_copy_without_waiting_for_frame_id()
+        public void When_reading_android_capturer_expect_native_background_video_source_push()
         {
-            var source = File.ReadAllText(PackageFile("Runtime", "Core", "ScreenShare", "AndroidScreenShareCapturer.cs"));
+            var capturer = File.ReadAllText(PackageFile("Runtime", "Core", "ScreenShare", "AndroidScreenShareCapturer.cs"));
+            var java = File.ReadAllText(PackageFile("Runtime", "Libs", "DeviceManagers", "Plugins", "Android",
+                "StreamScreenShare.androidlib", "src", "main", "java", "io", "getstream", "video", "unity",
+                "screenshare", "ScreenShareCapture.java"));
+            var publisher = File.ReadAllText(PackageFile("Runtime", "Core", "LowLevelClient", "PublisherPeerConnection.cs"));
+            var session = File.ReadAllText(PackageFile("Runtime", "Core", "LowLevelClient", "RtcSession.cs"));
 
-            Assert.That(source, Does.Contain("AndroidScreenShareBridge.CopyLatestFrame(_texture)"),
-                "The Android capturer must copy frames from the native reader.");
-            Assert.That(source, Does.Not.Contain("LatestFrameId"),
-                "Gating the copy on LatestFrameId deadlocks because Java increments the id only inside copyLatestFrame.");
+            Assert.That(capturer, Does.Contain("INativeVideoScreenShareCapturer"),
+                "Android screenshare must push frames through the native WebRTC source so background sharing continues when Unity pauses.");
+            Assert.That(capturer, Does.Contain("AndroidScreenShareBridge.SetNativeSourceHandle"),
+                "AndroidScreenShareCapturer must bind and clear the native source handle.");
+            Assert.That(capturer, Does.Not.Contain("LatestFrameId"),
+                "Gating capture on LatestFrameId deadlocks.");
+            Assert.That(java, Does.Contain("HandlerThread"),
+                "Android capture must run on a dedicated background HandlerThread independent of Unity's Update loop.");
+            Assert.That(java, Does.Contain("setOnImageAvailableListener"),
+                "ImageReader must push frames asynchronously as MediaProjection produces them.");
+            Assert.That(java, Does.Contain("nativePushRgbaBuffer"),
+                "Android capture should push direct ImageReader ByteBuffers into WebRTC without per-frame copies.");
+            Assert.That(java, Does.Contain("onCapturedContentResize"),
+                "Android 14+ single-app and rotation resizes must update VirtualDisplay and ImageReader in the background.");
+            Assert.That(publisher, Does.Contain("VideoStreamTrack.CreateExternal(isScreencast: true)"),
+                "Native screenshare publishing must create a screencast external VideoStreamTrack.");
+            Assert.That(session, Does.Contain("BindNativeVideoSource(0)"),
+                "Stopping or disabling screenshare must clear the native handle before tearing down the sender.");
         }
 
         [Test]

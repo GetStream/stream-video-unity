@@ -47,6 +47,27 @@ namespace StreamVideo.Core.DeviceManagers
 
         public override event DeviceEnabledChangeHandler IsEnabledChanged;
         public event AudioDeviceErrorHandler DeviceError;
+        public event SelectedOutputRouteChangeHandler SelectedOutputRouteChanged;
+
+        /// <inheritdoc />
+        public IReadOnlyList<AudioOutputRoute> AvailableOutputRoutes
+        {
+            get
+            {
+                EnsureHeadsetDisconnectFallback();
+                return AudioOutputRouteAvailability.BuildAvailableRoutes(_outputRouteBackend);
+            }
+        }
+
+        /// <inheritdoc />
+        public AudioOutputRoute SelectedOutputRoute
+        {
+            get
+            {
+                EnsureHeadsetDisconnectFallback();
+                return _selectedOutputRoute;
+            }
+        }
 
         public override bool IsEnabled
         {
@@ -147,6 +168,7 @@ namespace StreamVideo.Core.DeviceManagers
         /// Select microphone device to capture audio input. Available microphone devices are listed in <see cref="EnumerateDevices"/>.
         /// You can check the currently selected audio device with <see cref="DeviceManagerBase{TDeviceInfo}.SelectedDevice"/>, and
         /// get notified when the selected device changes by subscribing to <see cref="DeviceManagerBase{TDeviceInfo}.SelectedDeviceChanged"/>.
+        /// Output routing uses <see cref="SelectOutputRoute"/>.
         /// </summary>
         /// <param name="device">Device to set as currently selected one. Only devices obtained via <see cref="EnumerateDevices"/> are valid</param>
         /// <param name="enable">Should the device get enabled right away? For a microphone device, it means the audio capturing will start immediately</param>
@@ -199,6 +221,51 @@ namespace StreamVideo.Core.DeviceManagers
 
         //StreamTodo: https://docs.unity3d.com/ScriptReference/AudioSource-ignoreListenerPause.html perhaps this should be enabled so that AudioListener doesn't affect recorded audio
 
+        /// <inheritdoc />
+        public void SelectOutputRoute(AudioOutputRoute route)
+        {
+            if (!Enum.IsDefined(typeof(AudioOutputRoute), route))
+            {
+                throw new ArgumentOutOfRangeException(nameof(route), route, "Unknown audio output route.");
+            }
+
+            EnsureHeadsetDisconnectFallback();
+
+            if (_outputRouteBackend.IsSpeakerOnly)
+            {
+                return;
+            }
+
+            if (route == _selectedOutputRoute)
+            {
+                return;
+            }
+
+            if (route == AudioOutputRoute.Headset && !_outputRouteBackend.IsHeadsetAttached)
+            {
+                throw new InvalidOperationException(
+                    "Cannot select Headset because no wired, USB, or Bluetooth accessory is attached.");
+            }
+
+            if (route == AudioOutputRoute.Earpiece && !_outputRouteBackend.SupportsEarpiece)
+            {
+                throw new InvalidOperationException("Earpiece output is not available on this device.");
+            }
+
+            ApplySelectedOutputRoute(route, raiseEvent: true, restartAndroidAudio: true);
+        }
+
+        /// <summary>
+        /// Reapplies the stored output route after resume or audio restart.
+        /// If Headset was selected and the accessory is gone, falls back to Speaker.
+        /// </summary>
+        internal void ReapplySelectedOutputRoute()
+        {
+            EnsureHeadsetDisconnectFallback();
+            ApplyRouteToBackend(_selectedOutputRoute);
+            RestartAndroidAudioAfterRouteChange();
+        }
+
         internal StreamAudioDeviceManager(RtcSession rtcSession, IInternalStreamVideoClient client, ILogs logs)
             : this(rtcSession, client, logs, UnityMicrophoneAdapter.Instance, null, null)
         {
@@ -210,12 +277,15 @@ namespace StreamVideo.Core.DeviceManagers
             ILogs logs,
             IMicrophoneAdapter microphone,
             Func<float> getTime = null,
-            Func<bool> hasActiveAudioTrack = null)
+            Func<bool> hasActiveAudioTrack = null,
+            IAudioOutputRouteBackend outputRouteBackend = null)
             : base(rtcSession, client, logs)
         {
             _microphone = microphone ?? throw new ArgumentNullException(nameof(microphone));
             _getTime = getTime ?? (() => Time.realtimeSinceStartup);
             _hasActiveAudioTrack = hasActiveAudioTrack ?? (() => RtcSession.HasPublisherAudioTrack);
+            _outputRouteBackend = outputRouteBackend ?? AudioOutputRouteBackendFactory.CreateDefault();
+            _selectedOutputRoute = AudioOutputRoute.Speaker;
 
             RtcSession.PublisherAudioTrackIsEnabledChanged += OnPublisherAudioTrackIsEnabledChanged;
             RtcSession.PublisherAudioTrackChanged += OnPublisherAudioTrackChanged;
@@ -267,6 +337,15 @@ namespace StreamVideo.Core.DeviceManagers
                 _targetAudioSourceContainer = null;
             }
 
+            try
+            {
+                _outputRouteBackend.Reset();
+            }
+            catch (Exception e)
+            {
+                Logs.Exception(e);
+            }
+
             base.OnDisposing();
         }
 
@@ -276,6 +355,8 @@ namespace StreamVideo.Core.DeviceManagers
         private readonly IMicrophoneAdapter _microphone;
         private readonly Func<float> _getTime;
         private readonly Func<bool> _hasActiveAudioTrack;
+        private readonly IAudioOutputRouteBackend _outputRouteBackend;
+        private AudioOutputRoute _selectedOutputRoute = AudioOutputRoute.Speaker;
 
         private AudioSource _targetAudioSource;
         private GameObject _targetAudioSourceContainer;
@@ -323,6 +404,62 @@ namespace StreamVideo.Core.DeviceManagers
             await Task.Delay(500);
             Logs.WarningIfDebug($"{nameof(SelectedDevice)}. Setting preferred audio route to: " + SelectedDevice.Name +
                                 " RESTARTING OBOE");
+            RtcSession.TryRestartAudioRecording();
+            RtcSession.TryRestartAudioPlayback();
+        }
+
+        private void EnsureHeadsetDisconnectFallback()
+        {
+            if (_selectedOutputRoute != AudioOutputRoute.Headset || _outputRouteBackend.IsHeadsetAttached)
+            {
+                return;
+            }
+
+            ApplySelectedOutputRoute(AudioOutputRoute.Speaker, raiseEvent: true, restartAndroidAudio: true);
+        }
+
+        private void ApplySelectedOutputRoute(AudioOutputRoute route, bool raiseEvent, bool restartAndroidAudio)
+        {
+            var previous = _selectedOutputRoute;
+            ApplyRouteToBackend(route);
+            _selectedOutputRoute = route;
+
+            if (restartAndroidAudio)
+            {
+                RestartAndroidAudioAfterRouteChange();
+            }
+
+            if (raiseEvent && previous != route)
+            {
+                SelectedOutputRouteChanged.SafeInvoke(previous, route, Logs);
+            }
+        }
+
+        private void ApplyRouteToBackend(AudioOutputRoute route)
+        {
+            try
+            {
+                _outputRouteBackend.Apply(route);
+            }
+            catch (Exception e)
+            {
+                Logs.Exception(e);
+            }
+        }
+
+        private void RestartAndroidAudioAfterRouteChange()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (RtcSession.UseNativeAudioBindings)
+            {
+                RestartAndroidAudioAfterRouteChangeAsync().LogIfFailed();
+            }
+#endif
+        }
+
+        private async Task RestartAndroidAudioAfterRouteChangeAsync()
+        {
+            await Task.Delay(500);
             RtcSession.TryRestartAudioRecording();
             RtcSession.TryRestartAudioPlayback();
         }

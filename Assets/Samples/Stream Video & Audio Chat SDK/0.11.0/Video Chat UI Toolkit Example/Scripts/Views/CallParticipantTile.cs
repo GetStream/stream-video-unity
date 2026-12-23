@@ -46,23 +46,9 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
             }
             else
             {
-                var isVideoEnabled = Participant.IsVideoEnabled;
                 var texture = _videoTarget != null ? _videoTarget.texture : null;
-                if (!isVideoEnabled)
-                {
-                    _lastRemoteVideoTexture = null;
-                }
-                else if (texture != null)
-                {
-                    _lastRemoteVideoTexture = texture;
-                }
-                else if (_lastRemoteVideoTexture != null)
-                {
-                    texture = _lastRemoteVideoTexture;
-                }
-
                 // Frames are rotated upright before encoding, so received video needs no display rotation.
-                _view.SetVideo(texture, 0, isVideoEnabled);
+                _view.SetVideo(texture, 0, Participant.IsVideoEnabled);
                 UpdateRequestedResolution();
             }
 
@@ -86,8 +72,6 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
                 Object.Destroy(_videoTargetHost);
             }
 
-            _lastRemoteVideoTexture = null;
-
             Root.RemoveFromHierarchy();
         }
 
@@ -98,7 +82,6 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
         private GameObject _audioSourceHost;
         private GameObject _videoTargetHost;
         private RawImage _videoTarget;
-        private Texture _lastRemoteVideoTexture;
         private Vector2Int _lastRequestedResolution;
 
         private static string GetDisplayName(IStreamVideoCallParticipant participant)

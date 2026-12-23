@@ -126,7 +126,7 @@ namespace StreamVideo.Core.DeviceManagers
         /// </summary>
         /// <param name="route">Speaker, Earpiece, or Headset.</param>
         /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="route"/> is not a defined value.</exception>
-        /// <exception cref="InvalidOperationException">Thrown on phones when Headset is requested and no accessory is attached, or when Earpiece is requested and the device has no receiver.</exception>
+        /// <exception cref="InvalidOperationException">Thrown on Android and iOS when Headset is requested and no accessory is attached, or when Earpiece is requested and the device has no receiver.</exception>
         void SelectOutputRoute(AudioOutputRoute route);
 
         /// <summary>

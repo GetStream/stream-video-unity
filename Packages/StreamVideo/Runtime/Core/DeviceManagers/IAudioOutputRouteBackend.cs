@@ -17,7 +17,7 @@ namespace StreamVideo.Core.DeviceManagers
 
         bool IsHeadsetAttached { get; }
 
-        void Apply(AudioOutputRoute route);
+        bool Apply(AudioOutputRoute route);
 
         void Reset();
     }
@@ -44,9 +44,7 @@ namespace StreamVideo.Core.DeviceManagers
 
         public bool IsHeadsetAttached => false;
 
-        public void Apply(AudioOutputRoute route)
-        {
-        }
+        public bool Apply(AudioOutputRoute route) => false;
 
         public void Reset()
         {
@@ -61,7 +59,7 @@ namespace StreamVideo.Core.DeviceManagers
 
         public bool IsHeadsetAttached => NativeAudioDeviceManager.IsHeadsetOutputAttached();
 
-        public void Apply(AudioOutputRoute route)
+        public bool Apply(AudioOutputRoute route)
             => NativeAudioDeviceManager.ApplyOutputRoute((int)route);
 
         public void Reset()

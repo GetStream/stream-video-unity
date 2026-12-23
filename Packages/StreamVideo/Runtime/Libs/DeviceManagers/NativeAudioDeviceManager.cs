@@ -74,24 +74,30 @@ namespace StreamVideo.Libs.DeviceManagers
 
         /// <summary>
         /// Applies Speaker (0), Earpiece (1), or Headset (2) on Android and iOS players.
-        /// Editor and desktop builds ignore the request.
+        /// Returns true when native routing state changed. Editor and desktop builds ignore the request.
         /// </summary>
-        public static void ApplyOutputRoute(int route)
+        public static bool ApplyOutputRoute(int route)
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
-            AndroidAudioDeviceManager.ApplyOutputRoute(route);
+            return AndroidAudioDeviceManager.ApplyOutputRoute(route);
 #elif UNITY_IOS && !UNITY_EDITOR
             StreamVideo.Libs.iOSAudioManagers.IOSAudioManager.SetOutputRoute(route);
+            return true;
+#else
+            return false;
 #endif
         }
 
         /// <summary>
-        /// Clears SDK route state. Android leaves <c>AudioManager</c> unchanged so dispose
-        /// does not force speakerphone. iOS restores the default stored Speaker route.
+        /// Clears SDK route state after an explicit output route selection. Android stops Bluetooth SCO,
+        /// clears speakerphone override, and restores normal mode without forcing speakerphone.
+        /// iOS restores the default stored Speaker route.
         /// </summary>
         public static void ResetOutputRoute()
         {
-#if UNITY_IOS && !UNITY_EDITOR
+#if UNITY_ANDROID && !UNITY_EDITOR
+            AndroidAudioDeviceManager.ResetOutputRoute();
+#elif UNITY_IOS && !UNITY_EDITOR
             StreamVideo.Libs.iOSAudioManagers.IOSAudioManager.ResetOutputRoute();
 #endif
         }
@@ -101,7 +107,7 @@ namespace StreamVideo.Libs.DeviceManagers
 #if UNITY_ANDROID && !UNITY_EDITOR
             return AndroidAudioDeviceManager.SupportsEarpieceOutput();
 #elif UNITY_IOS && !UNITY_EDITOR
-            return true;
+            return StreamVideo.Libs.iOSAudioManagers.IOSAudioManager.SupportsEarpiece();
 #else
             return false;
 #endif

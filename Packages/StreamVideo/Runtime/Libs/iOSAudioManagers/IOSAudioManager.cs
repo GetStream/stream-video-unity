@@ -53,6 +53,9 @@ namespace StreamVideo.Libs.iOSAudioManagers
         private static extern int _StreamIsHeadsetAttached();
 
         [DllImport("__Internal")]
+        private static extern int _StreamSupportsEarpiece();
+
+        [DllImport("__Internal")]
         private static extern void _StreamResetOutputRoute();
 #endif
 
@@ -220,6 +223,15 @@ namespace StreamVideo.Libs.iOSAudioManagers
             return _StreamIsHeadsetAttached() == 1;
 #else
             throw NotSupported(nameof(IsHeadsetAttached));
+#endif
+        }
+
+        internal static bool SupportsEarpiece()
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            return _StreamSupportsEarpiece() == 1;
+#else
+            throw NotSupported(nameof(SupportsEarpiece));
 #endif
         }
 

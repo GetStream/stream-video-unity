@@ -25,9 +25,10 @@ namespace StreamVideo.Libs.DeviceManagers
         
         /// <summary>
         /// Applies Speaker (0), Earpiece (1), or Headset (2) through <c>android.media.AudioManager</c>.
+        /// Returns true when <c>AudioManager</c> mode, speakerphone, or Bluetooth SCO state changed.
         /// Does not change microphone enumeration.
         /// </summary>
-        public static void ApplyOutputRoute(int route)
+        public static bool ApplyOutputRoute(int route)
         {
             try
             {
@@ -36,39 +37,87 @@ namespace StreamVideo.Libs.DeviceManagers
                     if (audioManager == null)
                     {
                         Debug.LogError("[AndroidAudioDeviceManager] AudioManager is unavailable.");
-                        return;
+                        return false;
                     }
 
+                    var currentMode = audioManager.Call<int>("getMode");
+                    var currentSpeakerphoneOn = audioManager.Call<bool>("isSpeakerphoneOn");
+                    var currentBluetoothScoOn = audioManager.Call<bool>("isBluetoothScoOn");
+
                     var headset = QueryHeadsetKind(audioManager);
+                    int targetMode;
+                    bool targetSpeakerphoneOn;
+                    bool targetBluetoothScoOn;
                     switch (route)
                     {
                         case OutputRouteSpeaker:
+                            targetMode = ModeNormal;
+                            targetSpeakerphoneOn = true;
+                            targetBluetoothScoOn = false;
                             StopBluetoothSco(audioManager);
                             audioManager.Call("setMode", ModeNormal);
                             audioManager.Call("setSpeakerphoneOn", true);
                             break;
                         case OutputRouteEarpiece:
+                            targetMode = ModeInCommunication;
+                            targetSpeakerphoneOn = false;
+                            targetBluetoothScoOn = false;
                             StopBluetoothSco(audioManager);
                             audioManager.Call("setSpeakerphoneOn", false);
                             audioManager.Call("setMode", ModeInCommunication);
                             break;
                         case OutputRouteHeadset:
+                            targetMode = ModeInCommunication;
+                            targetSpeakerphoneOn = false;
                             audioManager.Call("setSpeakerphoneOn", false);
                             if (headset == HeadsetKind.Bluetooth)
                             {
+                                targetBluetoothScoOn = true;
                                 audioManager.Call("setMode", ModeInCommunication);
                                 StartBluetoothSco(audioManager);
                             }
                             else
                             {
+                                targetBluetoothScoOn = false;
                                 StopBluetoothSco(audioManager);
                                 audioManager.Call("setMode", ModeInCommunication);
                             }
                             break;
                         default:
                             Debug.LogError("[AndroidAudioDeviceManager] Unknown output route: " + route);
-                            break;
+                            return false;
                     }
+
+                    return currentMode != targetMode
+                           || currentSpeakerphoneOn != targetSpeakerphoneOn
+                           || currentBluetoothScoOn != targetBluetoothScoOn;
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Clears Bluetooth SCO, speakerphone override, and communication mode without forcing
+        /// the loudspeaker on.
+        /// </summary>
+        public static void ResetOutputRoute()
+        {
+            try
+            {
+                using (var audioManager = GetAudioManager())
+                {
+                    if (audioManager == null)
+                    {
+                        return;
+                    }
+
+                    StopBluetoothSco(audioManager);
+                    audioManager.Call("setSpeakerphoneOn", false);
+                    audioManager.Call("setMode", ModeNormal);
                 }
             }
             catch (Exception e)
@@ -295,9 +344,20 @@ namespace StreamVideo.Libs.DeviceManagers
 
                 var length = AndroidJNI.GetArrayLength(arrayPtr);
                 var deviceInfoClass = AndroidJNI.FindClass("android/media/AudioDeviceInfo");
-                var getType = AndroidJNI.GetMethodID(deviceInfoClass, "getType", "()I");
+                if (deviceInfoClass == IntPtr.Zero)
+                {
+                    return false;
+                }
+
                 try
                 {
+                    var getType = AndroidJNI.GetMethodID(deviceInfoClass, "getType", "()I");
+                    if (getType == IntPtr.Zero)
+                    {
+                        return false;
+                    }
+
+                    var emptyArgs = Array.Empty<jvalue>();
                     for (var i = 0; i < length; i++)
                     {
                         var element = AndroidJNI.GetObjectArrayElement(arrayPtr, i);
@@ -308,7 +368,7 @@ namespace StreamVideo.Libs.DeviceManagers
 
                         try
                         {
-                            types.Add(AndroidJNI.CallIntMethod(element, getType, new jvalue[0]));
+                            types.Add(AndroidJNI.CallIntMethod(element, getType, emptyArgs));
                         }
                         finally
                         {

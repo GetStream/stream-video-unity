@@ -1,4 +1,7 @@
 #import <AVFoundation/AVFoundation.h>
+#import <stdlib.h>
+#import <string.h>
+#import <sys/sysctl.h>
 
 // Single source of truth for AVAudioSession. The native WebRTC plugin (miniaudio)
 // is told not to touch the session. Configures PlayAndRecord + VideoChat (-> VPIO
@@ -80,6 +83,31 @@ static BOOL StreamIsHeadsetAttached() {
             return YES;
         }
     }
+    return NO;
+}
+
+static BOOL StreamSupportsEarpiece() {
+    AVAudioSession *audioSession = [AVAudioSession sharedInstance];
+    for (AVAudioSessionPortDescription *output in audioSession.currentRoute.outputs) {
+        if ([output.portType isEqualToString:AVAudioSessionPortBuiltInReceiver]) {
+            return YES;
+        }
+    }
+
+    // AVAudioSession does not expose available outputs; hw.machine stays accurate
+    // even for iPhone-only apps running in iPad compatibility mode.
+    size_t size = 0;
+    if (sysctlbyname("hw.machine", NULL, &size, NULL, 0) == 0 && size > 0) {
+        char *machine = (char *)malloc(size);
+        if (machine != NULL) {
+            BOOL isPhone = sysctlbyname("hw.machine", machine, &size, NULL, 0) == 0
+                && size >= 6
+                && strncmp(machine, "iPhone", 6) == 0;
+            free(machine);
+            return isPhone;
+        }
+    }
+
     return NO;
 }
 
@@ -320,6 +348,10 @@ int _StreamGetOutputRoute() {
 
 int _StreamIsHeadsetAttached() {
     return StreamIsHeadsetAttached() ? 1 : 0;
+}
+
+int _StreamSupportsEarpiece() {
+    return StreamSupportsEarpiece() ? 1 : 0;
 }
 
 void _StreamResetOutputRoute() {

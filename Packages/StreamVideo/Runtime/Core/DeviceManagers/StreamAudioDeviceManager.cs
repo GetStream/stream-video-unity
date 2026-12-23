@@ -265,14 +265,20 @@ namespace StreamVideo.Core.DeviceManagers
         /// </summary>
         internal void ReapplySelectedOutputRoute()
         {
-            EnsureHeadsetDisconnectFallback();
+            if (EnsureHeadsetDisconnectFallback())
+            {
+                return;
+            }
+
             if (!_outputRouteExplicitlySelected)
             {
                 return;
             }
 
-            ApplyRouteToBackend(_selectedOutputRoute);
-            RestartAndroidAudioAfterRouteChange();
+            if (ApplyRouteToBackend(_selectedOutputRoute))
+            {
+                RestartAndroidAudioAfterRouteChange();
+            }
         }
 
         internal StreamAudioDeviceManager(RtcSession rtcSession, IInternalStreamVideoClient client, ILogs logs)
@@ -287,13 +293,25 @@ namespace StreamVideo.Core.DeviceManagers
             IMicrophoneAdapter microphone,
             Func<float> getTime = null,
             Func<bool> hasActiveAudioTrack = null,
-            IAudioOutputRouteBackend outputRouteBackend = null)
+            IAudioOutputRouteBackend outputRouteBackend = null,
+            Func<bool> shouldRestartAndroidAudioAfterRouteChange = null,
+            Func<CancellationToken, Task> androidRouteRestartDelay = null)
             : base(rtcSession, client, logs)
         {
             _microphone = microphone ?? throw new ArgumentNullException(nameof(microphone));
             _getTime = getTime ?? (() => Time.realtimeSinceStartup);
             _hasActiveAudioTrack = hasActiveAudioTrack ?? (() => RtcSession.HasPublisherAudioTrack);
             _outputRouteBackend = outputRouteBackend ?? AudioOutputRouteBackendFactory.CreateDefault();
+            _shouldRestartAndroidAudioAfterRouteChange = shouldRestartAndroidAudioAfterRouteChange
+                ?? (() =>
+                {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                    return RtcSession.UseNativeAudioBindings;
+#else
+                    return false;
+#endif
+                });
+            _androidRouteRestartDelay = androidRouteRestartDelay ?? (ct => Task.Delay(500, ct));
             _selectedOutputRoute = AudioOutputRoute.Speaker;
 
             RtcSession.PublisherAudioTrackIsEnabledChanged += OnPublisherAudioTrackIsEnabledChanged;
@@ -337,6 +355,7 @@ namespace StreamVideo.Core.DeviceManagers
         {
             _outputRouteDisposed = true;
             _androidRouteRestartGeneration++;
+            CancelPendingAndroidRouteRestart();
 
             RtcSession.PublisherAudioTrackIsEnabledChanged -= OnPublisherAudioTrackIsEnabledChanged;
             RtcSession.PublisherAudioTrackChanged -= OnPublisherAudioTrackChanged;
@@ -349,13 +368,16 @@ namespace StreamVideo.Core.DeviceManagers
                 _targetAudioSourceContainer = null;
             }
 
-            try
+            if (_outputRouteExplicitlySelected)
             {
-                _outputRouteBackend.Reset();
-            }
-            catch (Exception e)
-            {
-                Logs.Exception(e);
+                try
+                {
+                    _outputRouteBackend.Reset();
+                }
+                catch (Exception e)
+                {
+                    Logs.Exception(e);
+                }
             }
 
             base.OnDisposing();
@@ -368,10 +390,13 @@ namespace StreamVideo.Core.DeviceManagers
         private readonly Func<float> _getTime;
         private readonly Func<bool> _hasActiveAudioTrack;
         private readonly IAudioOutputRouteBackend _outputRouteBackend;
+        private readonly Func<bool> _shouldRestartAndroidAudioAfterRouteChange;
+        private readonly Func<CancellationToken, Task> _androidRouteRestartDelay;
         private AudioOutputRoute _selectedOutputRoute = AudioOutputRoute.Speaker;
         private bool _outputRouteExplicitlySelected;
         private bool _outputRouteDisposed;
         private int _androidRouteRestartGeneration;
+        private CancellationTokenSource _androidRouteRestartCts;
 
         private AudioSource _targetAudioSource;
         private GameObject _targetAudioSourceContainer;
@@ -423,24 +448,25 @@ namespace StreamVideo.Core.DeviceManagers
             RtcSession.TryRestartAudioPlayback();
         }
 
-        private void EnsureHeadsetDisconnectFallback()
+        private bool EnsureHeadsetDisconnectFallback()
         {
             if (_selectedOutputRoute != AudioOutputRoute.Headset || _outputRouteBackend.IsHeadsetAttached)
             {
-                return;
+                return false;
             }
 
             ApplySelectedOutputRoute(AudioOutputRoute.Speaker, raiseEvent: true, restartAndroidAudio: true);
             _outputRouteExplicitlySelected = true;
+            return true;
         }
 
         private void ApplySelectedOutputRoute(AudioOutputRoute route, bool raiseEvent, bool restartAndroidAudio)
         {
             var previous = _selectedOutputRoute;
-            ApplyRouteToBackend(route);
+            var routeChanged = ApplyRouteToBackend(route);
             _selectedOutputRoute = route;
 
-            if (restartAndroidAudio)
+            if (restartAndroidAudio && routeChanged)
             {
                 RestartAndroidAudioAfterRouteChange();
             }
@@ -451,41 +477,84 @@ namespace StreamVideo.Core.DeviceManagers
             }
         }
 
-        private void ApplyRouteToBackend(AudioOutputRoute route)
+        private bool ApplyRouteToBackend(AudioOutputRoute route)
         {
             try
             {
-                _outputRouteBackend.Apply(route);
+                return _outputRouteBackend.Apply(route);
             }
             catch (Exception e)
             {
                 Logs.Exception(e);
+                return false;
             }
         }
 
         private void RestartAndroidAudioAfterRouteChange()
         {
-#if UNITY_ANDROID && !UNITY_EDITOR
-            if (RtcSession.UseNativeAudioBindings)
-            {
-                var generation = ++_androidRouteRestartGeneration;
-                RestartAndroidAudioAfterRouteChangeAsync(generation).LogIfFailed();
-            }
-#endif
-        }
-
-        private async Task RestartAndroidAudioAfterRouteChangeAsync(int generation)
-        {
-            await Task.Delay(500);
-            if (_outputRouteDisposed || generation != _androidRouteRestartGeneration)
+            if (_outputRouteDisposed
+                || !_shouldRestartAndroidAudioAfterRouteChange()
+                || !RtcSession.HasActiveNativeAudio)
             {
                 return;
             }
 
-            RtcSession.TryRestartAudioRecording();
-            if (RtcSession.IsNativeAudioPlaybackOpen)
+            CancelPendingAndroidRouteRestart();
+            var generation = ++_androidRouteRestartGeneration;
+            var cts = new CancellationTokenSource();
+            _androidRouteRestartCts = cts;
+            RestartAndroidAudioAfterRouteChangeAsync(generation, cts, cts.Token).LogIfFailed();
+        }
+
+        private async Task RestartAndroidAudioAfterRouteChangeAsync(
+            int generation,
+            CancellationTokenSource cts,
+            CancellationToken cancellationToken)
+        {
+            try
             {
-                RtcSession.TryRestartAudioPlayback();
+                await _androidRouteRestartDelay(cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            finally
+            {
+                if (ReferenceEquals(_androidRouteRestartCts, cts))
+                {
+                    _androidRouteRestartCts = null;
+                    cts.Dispose();
+                }
+            }
+
+            if (_outputRouteDisposed
+                || cancellationToken.IsCancellationRequested
+                || generation != _androidRouteRestartGeneration
+                || !RtcSession.HasActiveNativeAudio)
+            {
+                return;
+            }
+
+            RtcSession.RestartAudioDevicesAfterResume();
+        }
+
+        private void CancelPendingAndroidRouteRestart()
+        {
+            var cts = _androidRouteRestartCts;
+            _androidRouteRestartCts = null;
+            if (cts == null)
+            {
+                return;
+            }
+
+            try
+            {
+                cts.Cancel();
+            }
+            finally
+            {
+                cts.Dispose();
             }
         }
 

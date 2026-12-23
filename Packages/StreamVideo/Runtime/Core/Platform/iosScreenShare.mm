@@ -46,6 +46,8 @@ static void StopRecorderIfNeeded()
     }
 }
 
+static void BeginCapture(int generation, int includeAudio);
+
 extern "C" void StreamVideoScreenShareStart(int includeAudio)
 {
     int generation = ++sessionGeneration;
@@ -65,8 +67,37 @@ extern "C" void StreamVideoScreenShareStart(int includeAudio)
             return;
         }
 
-        recorder.microphoneEnabled = NO;
-        [recorder startCaptureWithHandler:^(CMSampleBufferRef sampleBuffer, RPSampleBufferType type, NSError *error) {
+        if (recorder.isRecording)
+        {
+            [recorder stopCaptureWithHandler:^(NSError *stopError) {
+                (void)stopError;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    BeginCapture(generation, includeAudio);
+                });
+            }];
+            return;
+        }
+
+        BeginCapture(generation, includeAudio);
+    });
+}
+
+static void BeginCapture(int generation, int includeAudio)
+{
+    if (generation != sessionGeneration.load())
+    {
+        return;
+    }
+
+    RPScreenRecorder *recorder = [RPScreenRecorder sharedRecorder];
+    if (!recorder.isAvailable)
+    {
+        startState.store(2);
+        return;
+    }
+
+    recorder.microphoneEnabled = NO;
+    [recorder startCaptureWithHandler:^(CMSampleBufferRef sampleBuffer, RPSampleBufferType type, NSError *error) {
             if (generation != sessionGeneration.load())
             {
                 return;
@@ -128,8 +159,8 @@ extern "C" void StreamVideoScreenShareStart(int includeAudio)
         } completionHandler:^(NSError *error) {
             if (generation != sessionGeneration.load())
             {
-                // A newer start owns the recorder. Only stop leftover capture when no share is active.
-                if (error == nil && startState.load() == 2)
+                // A newer start owns the recorder. Stop leftover capture unless that start is already live.
+                if (error == nil && startState.load() != 1)
                 {
                     StopRecorderIfNeeded();
                 }
@@ -146,7 +177,6 @@ extern "C" void StreamVideoScreenShareStart(int includeAudio)
             capturing.store(true);
             startState.store(1);
         }];
-    });
 }
 
 extern "C" void StreamVideoScreenShareStop()

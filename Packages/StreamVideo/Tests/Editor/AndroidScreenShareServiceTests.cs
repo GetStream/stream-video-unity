@@ -34,8 +34,8 @@ namespace StreamVideo.Tests.Editor
                 Is.EqualTo("io.getstream.video.unity.screenshare.ScreenShareConsentActivity"),
                 "The consent activity class must match the Java type the client starts.");
             Assert.That((string)activity.Attribute(android + "configChanges"),
-                Does.Contain("orientation").And.Contain("screenSize"),
-                "Rotation must not recreate the consent activity and launch a second prompt.");
+                Does.Contain("orientation").And.Contain("screenSize").And.Contain("uiMode").And.Contain("density"),
+                "Rotation and other listed config changes must not recreate the consent activity.");
             Assert.That((string)service.Attribute(android + "name"),
                 Is.EqualTo("io.getstream.video.unity.screenshare.ScreenShareForegroundService"),
                 "The service class must match the Java type the client starts.");

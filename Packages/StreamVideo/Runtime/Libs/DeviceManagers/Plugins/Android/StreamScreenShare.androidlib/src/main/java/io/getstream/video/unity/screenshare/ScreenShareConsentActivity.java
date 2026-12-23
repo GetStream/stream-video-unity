@@ -13,6 +13,9 @@ public final class ScreenShareConsentActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         if (savedInstanceState != null) {
+            if (ScreenShareConsent.getState() != ScreenShareConsent.STATE_PENDING) {
+                finish();
+            }
             return;
         }
 

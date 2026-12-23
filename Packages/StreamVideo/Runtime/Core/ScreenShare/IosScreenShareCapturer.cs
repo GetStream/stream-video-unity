@@ -56,7 +56,6 @@ namespace StreamVideo.Core.ScreenShare
 
             if (generation != _startGeneration)
             {
-                StreamVideoScreenShareStop();
                 throw new OperationCanceledException();
             }
 

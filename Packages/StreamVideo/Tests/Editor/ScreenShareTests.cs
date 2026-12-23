@@ -266,6 +266,34 @@ namespace StreamVideo.Tests.Editor
         }
 
         [UnityTest]
+        public IEnumerator When_stale_start_fails_after_newer_start_expect_newer_share_kept()
+            => When_stale_start_fails_after_newer_start_expect_newer_share_kept_Async().RunAsIEnumerator();
+
+        private async Task When_stale_start_fails_after_newer_start_expect_newer_share_kept_Async()
+        {
+            _capturer.IsSupported = true;
+            _capturer.HoldStart = true;
+            JoinCall(screenShareCapability: true, screensharingEnabled: true);
+
+            var firstStart = _session.StartScreenShareAsync(null, default);
+            await WaitForConditionAsync(() => _capturer.StartCount == 1);
+
+            await _session.StopScreenShareAsync();
+            var secondStart = _session.StartScreenShareAsync(null, default);
+            await WaitForConditionAsync(() => _capturer.StartCount == 2);
+
+            _capturer.ReleaseStart();
+            await IgnoreStartFailureAsync(firstStart);
+            await secondStart;
+
+            Assert.That(_session.IsLocalScreenSharing, Is.True,
+                "A stale start failure must not stop a newer screen share.");
+            Assert.That(_capturer.IsCapturing, Is.True,
+                "The newer start keeps capture running after the stale start fails.");
+            await DrainSfuRpcsAsync();
+        }
+
+        [UnityTest]
         public IEnumerator When_capability_lost_during_pending_start_expect_capture_stopped()
             => When_capability_lost_during_pending_start_expect_capture_stopped_Async().RunAsIEnumerator();
 
@@ -501,19 +529,19 @@ namespace StreamVideo.Tests.Editor
             public async Task StartAsync(ScreenShareCaptureRequest request, CancellationToken cancellationToken)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                _stopRequested = false;
+                var pending = new PendingStart();
+                _pendingStarts.Add(pending);
                 StartCount++;
                 if (HoldStart)
                 {
-                    _startHold = new TaskCompletionSource<bool>();
-                    using (cancellationToken.Register(() => _startHold.TrySetCanceled()))
+                    using (cancellationToken.Register(() => pending.Hold.TrySetCanceled()))
                     {
-                        await _startHold.Task;
+                        await pending.Hold.Task;
                     }
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
-                if (_stopRequested)
+                if (pending.Stopped)
                 {
                     throw new OperationCanceledException();
                 }
@@ -524,13 +552,19 @@ namespace StreamVideo.Tests.Editor
             public void ReleaseStart()
             {
                 HoldStart = false;
-                _startHold?.TrySetResult(true);
+                foreach (var pending in _pendingStarts)
+                {
+                    pending.Hold.TrySetResult(true);
+                }
             }
 
             public void Stop()
             {
-                _stopRequested = true;
-                _startHold?.TrySetCanceled();
+                foreach (var pending in _pendingStarts)
+                {
+                    pending.Stopped = true;
+                }
+
                 if (!IsCapturing && StopCount > 0)
                 {
                     return;
@@ -547,8 +581,13 @@ namespace StreamVideo.Tests.Editor
 
             public void Dispose() => Stop();
 
-            private TaskCompletionSource<bool> _startHold;
-            private bool _stopRequested;
+            private readonly List<PendingStart> _pendingStarts = new List<PendingStart>();
+
+            private sealed class PendingStart
+            {
+                public TaskCompletionSource<bool> Hold { get; } = new TaskCompletionSource<bool>();
+                public bool Stopped { get; set; }
+            }
         }
 
         private sealed class ScreenShareSfuHandler : HttpMessageHandler

@@ -1845,9 +1845,18 @@ namespace StreamVideo.Core.LowLevelClient
                 screensharing.TargetResolution,
                 options != null && options.IncludeAudio);
 
+            var previousGeneration = ScreenShare.StartGeneration;
+            var startTask = ScreenShare.StartAsync(request, cancellationToken);
+            var startGeneration = ScreenShare.StartGeneration;
             try
             {
-                await ScreenShare.StartAsync(request, cancellationToken);
+                await startTask;
+                if (startGeneration != ScreenShare.StartGeneration)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    throw new OperationCanceledException();
+                }
+
                 if (cancellationToken.IsCancellationRequested
                     || CallState != CallingState.Joined
                     || ActiveCall == null
@@ -1865,7 +1874,12 @@ namespace StreamVideo.Core.LowLevelClient
             }
             catch
             {
-                StopScreenShareCapture(notifySfu: false);
+                if (startGeneration != previousGeneration
+                    && startGeneration == ScreenShare.StartGeneration)
+                {
+                    StopScreenShareCapture(notifySfu: false);
+                }
+
                 throw;
             }
         }

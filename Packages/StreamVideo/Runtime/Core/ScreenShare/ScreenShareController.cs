@@ -25,6 +25,8 @@ namespace StreamVideo.Core.ScreenShare
 
         public bool IsSharing { get; private set; }
 
+        public int StartGeneration => _startGeneration;
+
         public bool IsShareAudioActive => _capturer.IsShareAudioActive;
 
         public Texture CaptureTexture => _capturer.CaptureTexture;

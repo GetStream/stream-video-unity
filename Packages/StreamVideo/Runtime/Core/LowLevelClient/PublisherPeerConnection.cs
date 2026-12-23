@@ -35,6 +35,7 @@ namespace StreamVideo.Core.LowLevelClient
         public const ulong FullPublishVideoBitrate = 1_200_000;
         public const ulong HalfPublishVideoBitrate = MaxPublishVideoBitrate / 2;
         public const ulong QuarterPublishVideoBitrate = MaxPublishVideoBitrate / 4;
+        public const ulong FullPublishScreenShareBitrate = 3_000_000;
 
         public MediaStream PublisherVideoMediaStream { get; private set; }
         public MediaStream PublisherAudioMediaStream { get; private set; }
@@ -249,6 +250,14 @@ namespace StreamVideo.Core.LowLevelClient
 
             if (_publisherScreenShareTexture != null && _screenShareSource != null)
             {
+                if (_publisherScreenShareTexture.width != _screenShareSource.width
+                    || _publisherScreenShareTexture.height != _screenShareSource.height)
+                {
+                    _screenShareWidth = _screenShareSource.width;
+                    _screenShareHeight = _screenShareSource.height;
+                    EnsureScreenShareTexture();
+                }
+
                 Graphics.Blit(_screenShareSource, _publisherScreenShareTexture);
             }
             
@@ -413,17 +422,21 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
-            RTCRtpSender sender;
             if (isScreenShare)
             {
                 ScreenShareQualityRequestCount++;
-                sender = ScreenShareSender;
+                if (ScreenShareSender != null && Logs != null && videoSenderSettings.Layers != null)
+                {
+                    PublishQualityDebugLogger.LogSfuRequest(Logs, PeerType.ToString(), videoSenderSettings);
+                }
+                // Align with Stream's native SDKs (e.g. Swift): screen share publishes a single
+                // full-resolution layer and stays active/unscaled rather than letting SFU layer
+                // selection drop it to a blurry half/quarter layer for small subscriber viewports.
+                return;
             }
-            else
-            {
-                CameraQualityRequestCount++;
-                sender = VideoSender;
-            }
+
+            CameraQualityRequestCount++;
+            var sender = VideoSender;
 
             if (sender == null)
             {
@@ -842,7 +855,9 @@ namespace StreamVideo.Core.LowLevelClient
             {
                 switch (encodings.maxBitrate)
                 {
-                    case FullPublishVideoBitrate: return VideoQuality.High;
+                    case FullPublishVideoBitrate:
+                    case FullPublishScreenShareBitrate:
+                        return VideoQuality.High;
                     case HalfPublishVideoBitrate: return VideoQuality.Mid;
                     default: return VideoQuality.LowUnspecified;
                 }
@@ -1074,9 +1089,9 @@ namespace StreamVideo.Core.LowLevelClient
         }
 
         private static RTCRtpTransceiverInit BuildTransceiverInit(TrackKind kind,
-            PublisherVideoSettings publisherVideoSettings)
+            PublisherVideoSettings publisherVideoSettings, bool screenShare = false)
         {
-            var encodings = GetVideoEncodingParameters(kind, publisherVideoSettings).ToArray();
+            var encodings = GetVideoEncodingParameters(kind, publisherVideoSettings, screenShare).ToArray();
 
             return new RTCRtpTransceiverInit
             {
@@ -1085,8 +1100,8 @@ namespace StreamVideo.Core.LowLevelClient
             };
         }
 
-        private static IEnumerable<RTCRtpEncodingParameters> GetVideoEncodingParameters(TrackKind trackKind,
-            PublisherVideoSettings publisherVideoSettings)
+        internal static IEnumerable<RTCRtpEncodingParameters> GetVideoEncodingParameters(TrackKind trackKind,
+            PublisherVideoSettings publisherVideoSettings, bool screenShare = false)
         {
             switch (trackKind)
             {
@@ -1104,6 +1119,22 @@ namespace StreamVideo.Core.LowLevelClient
 
                     break;
                 case TrackKind.Video:
+
+                    if (screenShare)
+                    {
+                        // Align with Stream's native SDKs (e.g. Swift): publish screen share as a single
+                        // full-resolution layer so small subscriber viewports (such as a portrait phone
+                        // share in a landscape browser) cannot drop it to a blurry half/quarter layer.
+                        yield return new RTCRtpEncodingParameters
+                        {
+                            active = true,
+                            maxBitrate = FullPublishScreenShareBitrate,
+                            maxFramerate = publisherVideoSettings.FrameRate,
+                            scaleResolutionDownBy = 1.0,
+                            rid = "f"
+                        };
+                        yield break;
+                    }
 
                     //StreamTodo: construct fewer layer when the target resolution is small. Android video encoder crashes when requesting very small resolution
                     // We're currently forcing the smallest safe resolution that the user can request so that the quarter layer doesn't reach too small resolution
@@ -1524,6 +1555,12 @@ namespace StreamVideo.Core.LowLevelClient
 
         internal Texture ScreenShareSource => _screenShareSource;
 
+        internal int ScreenShareOutputWidth
+            => _publisherScreenShareTexture != null ? _publisherScreenShareTexture.width : _screenShareWidth;
+
+        internal int ScreenShareOutputHeight
+            => _publisherScreenShareTexture != null ? _publisherScreenShareTexture.height : _screenShareHeight;
+
         internal void ReplaceScreenShareSource(Texture source)
         {
             _screenShareSource = source;
@@ -1542,8 +1579,8 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             _screenShareSource = source;
-            _screenShareWidth = width > 0 ? width : source.width;
-            _screenShareHeight = height > 0 ? height : source.height;
+            _screenShareWidth = source.width > 0 ? source.width : (width > 0 ? width : 1280);
+            _screenShareHeight = source.height > 0 ? source.height : (height > 0 ? height : 720);
             _screenShareFps = fps > 0 ? fps : 15;
 
             if (_screenShareTransceiver == null)
@@ -1560,6 +1597,51 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             _negotiateRequested = true;
+        }
+
+        internal ulong PublishNativeScreenShare(int width, int height, uint fps)
+        {
+            if (PeerConnection == null)
+            {
+                throw new InvalidOperationException("Cannot publish a screen share before the publisher peer connection exists.");
+            }
+
+            _screenShareSource = null;
+            _screenShareWidth = width > 0 ? width : 1280;
+            _screenShareHeight = height > 0 ? height : 720;
+            _screenShareFps = fps > 0 ? fps : 15;
+
+            if (_screenShareTransceiver == null)
+            {
+                CreatePublisherScreenShareTransceiver(negotiate: true, useNativeSource: true);
+                return PublisherScreenShareTrack != null ? PublisherScreenShareTrack.ExternalSourceHandle : 0;
+            }
+
+            if (PublisherScreenShareTrack != null && PublisherScreenShareTrack.ExternalSourceHandle != 0)
+            {
+                PublisherScreenShareTrack.Enabled = true;
+                _negotiateRequested = true;
+                return PublisherScreenShareTrack.ExternalSourceHandle;
+            }
+
+            // Switching from a texture-backed track to an external native track on the same transceiver.
+            var replacement = VideoStreamTrack.CreateExternal(isScreencast: true);
+            replacement.Enabled = true;
+            var previousTrack = PublisherScreenShareTrack;
+            PublisherScreenShareMediaStream?.AddTrack(replacement);
+            ScreenShareSender?.ReplaceTrack(replacement);
+            if (previousTrack != null)
+            {
+                previousTrack.Stop();
+                PublisherScreenShareMediaStream?.RemoveTrack(previousTrack);
+                previousTrack.Dispose();
+            }
+
+            DestroyRenderTexture(_publisherScreenShareTexture);
+            _publisherScreenShareTexture = null;
+            PublisherScreenShareTrack = replacement;
+            _negotiateRequested = true;
+            return replacement.ExternalSourceHandle;
         }
 
         internal void DisableScreenShareSender()
@@ -1606,7 +1688,7 @@ namespace StreamVideo.Core.LowLevelClient
                 ? new VideoResolution(_publisherScreenShareTexture.width, _publisherScreenShareTexture.height)
                 : new VideoResolution(_screenShareWidth, _screenShareHeight);
 
-        private void CreatePublisherScreenShareTransceiver(bool negotiate)
+        private void CreatePublisherScreenShareTransceiver(bool negotiate, bool useNativeSource = false)
         {
             if (_screenShareTransceiver != null)
             {
@@ -1618,14 +1700,19 @@ namespace StreamVideo.Core.LowLevelClient
                 FrameRate = _screenShareFps,
                 MaxResolution = new VideoResolution(_screenShareWidth, _screenShareHeight)
             };
-            var init = BuildTransceiverInit(TrackKind.Video, settings);
+            var init = BuildTransceiverInit(TrackKind.Video, settings, screenShare: true);
             PublisherScreenShareMediaStream = new MediaStream();
-            EnsureScreenShareTexture();
+            if (!useNativeSource)
+            {
+                EnsureScreenShareTexture();
+            }
 
             VideoStreamTrack track;
             try
             {
-                track = new VideoStreamTrack(_publisherScreenShareTexture);
+                track = useNativeSource
+                    ? VideoStreamTrack.CreateExternal(isScreencast: true)
+                    : new VideoStreamTrack(_publisherScreenShareTexture);
                 track.Enabled = true;
                 PublisherScreenShareMediaStream.AddTrack(track);
                 init.streams = new[] { PublisherScreenShareMediaStream };

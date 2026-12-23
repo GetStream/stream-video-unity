@@ -6,17 +6,26 @@ using UnityEngine;
 
 namespace StreamVideo.Core.ScreenShare
 {
-    internal sealed class AndroidScreenShareCapturer : IScreenShareCapturer
+    internal sealed class AndroidScreenShareCapturer : INativeVideoScreenShareCapturer
     {
         public bool IsSupported => true;
 
         public bool IsCapturing => _capturing;
 
-        public Texture CaptureTexture => _texture;
+        public Texture CaptureTexture => null;
 
         public bool IsShareAudioActive => _shareAudioActive;
 
+        public int CaptureWidth => _captureWidth;
+
+        public int CaptureHeight => _captureHeight;
+
         public event Action Stopped;
+
+        public void BindNativeVideoSource(ulong sourceHandle)
+        {
+            AndroidScreenShareBridge.SetNativeSourceHandle(sourceHandle);
+        }
 
         public async Task StartAsync(ScreenShareCaptureRequest request, CancellationToken cancellationToken)
         {
@@ -31,15 +40,25 @@ namespace StreamVideo.Core.ScreenShare
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            var generation = ++_startGeneration;
             AndroidScreenShareBridge.ResetConsent();
             AndroidScreenShareBridge.LaunchConsent();
 
+            var consentStarted = Time.realtimeSinceStartup;
             while (AndroidScreenShareBridge.ConsentState == AndroidScreenShareBridge.ConsentPending)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                await Task.Yield();
+                ThrowIfStartCancelled(generation);
+                if (Time.realtimeSinceStartup - consentStarted > ConsentTimeoutSeconds)
+                {
+                    Stop();
+                    throw new TimeoutException("Timed out waiting for screen share consent.");
+                }
+
+                await Task.Delay(ConsentPollMs, cancellationToken);
             }
 
+            ThrowIfStartCancelled(generation);
             if (AndroidScreenShareBridge.ConsentState != AndroidScreenShareBridge.ConsentGranted)
             {
                 AndroidScreenShareBridge.ClearConsent();
@@ -54,10 +73,11 @@ namespace StreamVideo.Core.ScreenShare
                 throw new InvalidOperationException("Android could not start the screen share foreground service.");
             }
 
-            var waitedMs = 0;
+            var serviceStarted = Time.realtimeSinceStartup;
             while (!AndroidScreenShareBridge.IsForegroundServiceRunning)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                ThrowIfStartCancelled(generation);
                 if (AndroidScreenShareBridge.HasForegroundServiceFailed)
                 {
                     Stop();
@@ -65,15 +85,16 @@ namespace StreamVideo.Core.ScreenShare
                         "Android screen share foreground service failed to start.");
                 }
 
-                await Task.Yield();
-                waitedMs += 16;
-                if (waitedMs > 5000)
+                if (Time.realtimeSinceStartup - serviceStarted > ServiceTimeoutSeconds)
                 {
                     Stop();
                     throw new TimeoutException("Timed out waiting for the screen share foreground service.");
                 }
+
+                await Task.Delay(ConsentPollMs, cancellationToken);
             }
 
+            ThrowIfStartCancelled(generation);
             ScreenShareCaptureSize.Fit(
                 AndroidScreenShareBridge.DisplayWidth,
                 AndroidScreenShareBridge.DisplayHeight,
@@ -82,26 +103,32 @@ namespace StreamVideo.Core.ScreenShare
                 out var width,
                 out var height);
 
-            if (!AndroidScreenShareBridge.StartCapture(width, height, request.MaxFps, request.IncludeAudio))
+            if (!AndroidScreenShareBridge.StartCapture(
+                width, height, request.MaxWidth, request.MaxHeight, request.MaxFps, request.IncludeAudio))
             {
                 Stop();
                 throw new InvalidOperationException("Android MediaProjection capture failed to start.");
             }
 
+            ThrowIfStartCancelled(generation);
             AndroidScreenShareBridge.ClearConsent();
-            _texture = ScreenShareTextureCopy.EnsureTexture(_texture, width, height);
+            _captureWidth = width;
+            _captureHeight = height;
             _shareAudioActive = request.IncludeAudio && AndroidScreenShareBridge.IsShareAudioActive;
             _capturing = true;
         }
 
         public void Stop()
         {
+            _startGeneration++;
             _capturing = false;
             _shareAudioActive = false;
+            _captureWidth = 0;
+            _captureHeight = 0;
+            AndroidScreenShareBridge.SetNativeSourceHandle(0);
             AndroidScreenShareBridge.StopCapture();
             AndroidScreenShareBridge.StopForegroundService();
-            AndroidScreenShareBridge.ClearConsent();
-            ScreenShareTextureCopy.DestroyTexture(ref _texture);
+            AndroidScreenShareBridge.CancelConsent();
         }
 
         public void Update()
@@ -115,20 +142,28 @@ namespace StreamVideo.Core.ScreenShare
             {
                 Stop();
                 Stopped?.Invoke();
-                return;
-            }
-
-            if (_texture != null)
-            {
-                AndroidScreenShareBridge.CopyLatestFrame(_texture);
             }
         }
 
         public void Dispose() => Stop();
 
-        private Texture2D _texture;
+        private void ThrowIfStartCancelled(int generation)
+        {
+            if (generation != _startGeneration)
+            {
+                throw new OperationCanceledException();
+            }
+        }
+
+        private const int ConsentPollMs = 50;
+        private const float ConsentTimeoutSeconds = 60f;
+        private const float ServiceTimeoutSeconds = 5f;
+
         private bool _capturing;
         private bool _shareAudioActive;
+        private int _startGeneration;
+        private int _captureWidth;
+        private int _captureHeight;
     }
 }
 #endif

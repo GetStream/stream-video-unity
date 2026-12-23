@@ -1577,6 +1577,8 @@ namespace Unity.WebRTC
         [DllImport(WebRTC.Lib)]
         public static extern IntPtr ContextCreateVideoTrackSource(IntPtr ptr);
         [DllImport(WebRTC.Lib)]
+        public static extern IntPtr ContextCreateExternalVideoTrackSource(IntPtr ptr, [MarshalAs(UnmanagedType.U1)] bool isScreencast);
+        [DllImport(WebRTC.Lib)]
         public static extern IntPtr ContextCreateVideoTrack(IntPtr ptr, [MarshalAs(UnmanagedType.LPStr, SizeConst = 256)] string label, IntPtr trackSource);
         [DllImport(WebRTC.Lib)]
         public static extern IntPtr ContextCreateAudioTrack(IntPtr ptr, [MarshalAs(UnmanagedType.LPStr, SizeConst = 256)] string label, IntPtr trackSource);
@@ -1855,6 +1857,13 @@ namespace Unity.WebRTC
         public static extern bool VideoSourceGetSyncApplicationFramerate(IntPtr source);
         [DllImport(WebRTC.Lib)]
         public static extern void VideoSourceSetSyncApplicationFramerate(IntPtr source, [MarshalAs(UnmanagedType.U1)] bool value);
+        [DllImport(WebRTC.Lib)]
+        public static extern ulong VideoSourceRegisterExternalHandle(IntPtr source);
+        [DllImport(WebRTC.Lib)]
+        public static extern void VideoSourceUnregisterExternalHandle(ulong handle);
+        [DllImport(WebRTC.Lib)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        public static extern bool VideoSourcePushRgbaFrame(ulong handle, IntPtr rgba, int rowStride, int width, int height, long timestampUs);
         [DllImport(WebRTC.Lib)]
         public static extern IntPtr StatsGetJson(IntPtr stats);
         [DllImport(WebRTC.Lib)]

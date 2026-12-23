@@ -15,22 +15,24 @@ namespace StreamVideo.Core.ScreenShare
 
         public static ScreenShareCaptureRequest CreateRequest(TargetResolution targetResolution, bool includeAudio)
         {
-            var maxWidth = DefaultMaxWidth;
-            var maxHeight = DefaultMaxHeight;
+            // Store the cap as a landscape box. Fit swaps it for a portrait source so a
+            // phone share keeps its long side instead of being crushed to 1080 px tall.
+            var maxLong = DefaultMaxWidth;
+            var maxShort = DefaultMaxHeight;
             if (targetResolution != null && targetResolution.Width > 0 && targetResolution.Height > 0)
             {
-                maxWidth = Mathf.Min(maxWidth, targetResolution.Width);
-                maxHeight = Mathf.Min(maxHeight, targetResolution.Height);
+                maxLong = Mathf.Min(maxLong, Mathf.Max(targetResolution.Width, targetResolution.Height));
+                maxShort = Mathf.Min(maxShort, Mathf.Min(targetResolution.Width, targetResolution.Height));
             }
 
-            ClampToPixelCap(ref maxWidth, ref maxHeight);
-            Align(ref maxWidth);
-            Align(ref maxHeight);
+            ClampToPixelCap(ref maxLong, ref maxShort);
+            Align(ref maxLong);
+            Align(ref maxShort);
 
             return new ScreenShareCaptureRequest
             {
-                MaxWidth = maxWidth,
-                MaxHeight = maxHeight,
+                MaxWidth = maxLong,
+                MaxHeight = maxShort,
                 MaxFps = DefaultMaxFps,
                 IncludeAudio = includeAudio
             };
@@ -39,6 +41,8 @@ namespace StreamVideo.Core.ScreenShare
         public static void Fit(int sourceWidth, int sourceHeight, int maxWidth, int maxHeight,
             out int width, out int height)
         {
+            OrientMaxToSource(sourceWidth, sourceHeight, ref maxWidth, ref maxHeight);
+
             if (sourceWidth <= 0 || sourceHeight <= 0)
             {
                 width = maxWidth;
@@ -54,6 +58,25 @@ namespace StreamVideo.Core.ScreenShare
             ClampToPixelCap(ref width, ref height);
             Align(ref width);
             Align(ref height);
+        }
+
+        private static void OrientMaxToSource(int sourceWidth, int sourceHeight, ref int maxWidth, ref int maxHeight)
+        {
+            if (sourceWidth <= 0 || sourceHeight <= 0 || maxWidth == maxHeight)
+            {
+                return;
+            }
+
+            var sourcePortrait = sourceHeight > sourceWidth;
+            var maxPortrait = maxHeight > maxWidth;
+            if (sourcePortrait == maxPortrait)
+            {
+                return;
+            }
+
+            var swapped = maxWidth;
+            maxWidth = maxHeight;
+            maxHeight = swapped;
         }
 
         private static void ClampToPixelCap(ref int width, ref int height)

@@ -54,43 +54,57 @@ namespace StreamVideo.Libs.DeviceManagers
                             targetMode = ModeNormal;
                             targetSpeakerphoneOn = true;
                             targetBluetoothScoOn = false;
-                            StopBluetoothSco(audioManager);
-                            audioManager.Call("setMode", ModeNormal);
-                            audioManager.Call("setSpeakerphoneOn", true);
                             break;
                         case OutputRouteEarpiece:
                             targetMode = ModeInCommunication;
                             targetSpeakerphoneOn = false;
                             targetBluetoothScoOn = false;
-                            StopBluetoothSco(audioManager);
-                            audioManager.Call("setSpeakerphoneOn", false);
-                            audioManager.Call("setMode", ModeInCommunication);
                             break;
                         case OutputRouteHeadset:
                             targetMode = ModeInCommunication;
                             targetSpeakerphoneOn = false;
-                            audioManager.Call("setSpeakerphoneOn", false);
-                            if (headset == HeadsetKind.Bluetooth)
-                            {
-                                targetBluetoothScoOn = true;
-                                audioManager.Call("setMode", ModeInCommunication);
-                                StartBluetoothSco(audioManager);
-                            }
-                            else
-                            {
-                                targetBluetoothScoOn = false;
-                                StopBluetoothSco(audioManager);
-                                audioManager.Call("setMode", ModeInCommunication);
-                            }
+                            targetBluetoothScoOn = headset == HeadsetKind.Bluetooth;
                             break;
                         default:
                             Debug.LogError("[AndroidAudioDeviceManager] Unknown output route: " + route);
                             return false;
                     }
 
-                    return currentMode != targetMode
-                           || currentSpeakerphoneOn != targetSpeakerphoneOn
-                           || currentBluetoothScoOn != targetBluetoothScoOn;
+                    if (currentMode == targetMode
+                        && currentSpeakerphoneOn == targetSpeakerphoneOn
+                        && currentBluetoothScoOn == targetBluetoothScoOn)
+                    {
+                        return false;
+                    }
+
+                    switch (route)
+                    {
+                        case OutputRouteSpeaker:
+                            StopBluetoothSco(audioManager);
+                            audioManager.Call("setMode", ModeNormal);
+                            audioManager.Call("setSpeakerphoneOn", true);
+                            break;
+                        case OutputRouteEarpiece:
+                            StopBluetoothSco(audioManager);
+                            audioManager.Call("setSpeakerphoneOn", false);
+                            audioManager.Call("setMode", ModeInCommunication);
+                            break;
+                        case OutputRouteHeadset:
+                            audioManager.Call("setSpeakerphoneOn", false);
+                            if (targetBluetoothScoOn)
+                            {
+                                audioManager.Call("setMode", ModeInCommunication);
+                                StartBluetoothSco(audioManager);
+                            }
+                            else
+                            {
+                                StopBluetoothSco(audioManager);
+                                audioManager.Call("setMode", ModeInCommunication);
+                            }
+                            break;
+                    }
+
+                    return true;
                 }
             }
             catch (Exception e)

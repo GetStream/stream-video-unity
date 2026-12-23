@@ -368,6 +368,10 @@ namespace StreamVideo.Core
             if (pauseStatus)
             {
                 CancelAudioDeviceCheck();
+                if (suspendAudio)
+                {
+                    _audioDeviceManager.CancelPendingOutputRouteRestart();
+                }
                 // Only iOS exposes the duplex callback counter. Never tear down a working
                 // background call just because Unity resumes its player loop.
                 _iosFramesAtPause = _backgroundAudio.KeepsAudioAlive

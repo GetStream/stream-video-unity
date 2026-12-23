@@ -255,8 +255,8 @@ namespace StreamVideo.Core.DeviceManagers
 
             // Default Speaker is reported before the app selects a route. The first
             // SelectOutputRoute(Speaker) still applies the loudspeaker force.
-            ApplySelectedOutputRoute(route, raiseEvent: !alreadySelected, restartAndroidAudio: true);
             _outputRouteExplicitlySelected = true;
+            ApplySelectedOutputRoute(route, raiseEvent: !alreadySelected, restartAndroidAudio: true);
         }
 
         /// <summary>
@@ -265,6 +265,11 @@ namespace StreamVideo.Core.DeviceManagers
         /// </summary>
         internal void ReapplySelectedOutputRoute()
         {
+            if (_outputRouteDisposed)
+            {
+                return;
+            }
+
             if (EnsureHeadsetDisconnectFallback())
             {
                 return;
@@ -275,10 +280,20 @@ namespace StreamVideo.Core.DeviceManagers
                 return;
             }
 
-            if (ApplyRouteToBackend(_selectedOutputRoute))
+            if (_shouldRestartAndroidAudioAfterRouteChange()
+                && ApplyRouteToBackend(_selectedOutputRoute))
             {
                 RestartAndroidAudioAfterRouteChange();
             }
+        }
+
+        /// <summary>
+        /// Cancels any delayed Android audio restart scheduled for an output-route change.
+        /// </summary>
+        internal void CancelPendingOutputRouteRestart()
+        {
+            _androidRouteRestartGeneration++;
+            CancelPendingAndroidRouteRestart();
         }
 
         internal StreamAudioDeviceManager(RtcSession rtcSession, IInternalStreamVideoClient client, ILogs logs)
@@ -370,6 +385,7 @@ namespace StreamVideo.Core.DeviceManagers
 
             if (_outputRouteExplicitlySelected)
             {
+                _outputRouteExplicitlySelected = false;
                 try
                 {
                     _outputRouteBackend.Reset();
@@ -455,8 +471,8 @@ namespace StreamVideo.Core.DeviceManagers
                 return false;
             }
 
-            ApplySelectedOutputRoute(AudioOutputRoute.Speaker, raiseEvent: true, restartAndroidAudio: true);
             _outputRouteExplicitlySelected = true;
+            ApplySelectedOutputRoute(AudioOutputRoute.Speaker, raiseEvent: true, restartAndroidAudio: true);
             return true;
         }
 

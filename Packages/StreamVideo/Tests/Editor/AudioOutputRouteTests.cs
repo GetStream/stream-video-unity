@@ -170,7 +170,24 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
-        public void When_reapply_expect_stored_route_applied_again()
+        public void When_android_reapply_expect_stored_route_applied_again()
+        {
+            _androidManager = CreateAndroidManager(_backend, _ => Task.CompletedTask);
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            var applyCountAfterSelect = _backend.ApplyCount;
+
+            _androidManager.ReapplySelectedOutputRoute();
+
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Earpiece),
+                "Reapply must keep the stored Earpiece route.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Earpiece),
+                "Android reapply must apply the stored route on the backend.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(applyCountAfterSelect + 1),
+                "Android reapply must apply the stored route again.");
+        }
+
+        [Test]
+        public void When_ios_reapply_expect_stored_route_not_reapplied_to_backend()
         {
             _manager.SelectOutputRoute(AudioOutputRoute.Earpiece);
             var applyCountAfterSelect = _backend.ApplyCount;
@@ -179,10 +196,8 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Earpiece),
                 "Reapply must keep the stored Earpiece route.");
-            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Earpiece),
-                "Reapply must apply the stored route on the backend.");
-            Assert.That(_backend.ApplyCount, Is.EqualTo(applyCountAfterSelect + 1),
-                "Reapply must apply the stored route again.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(applyCountAfterSelect),
+                "iOS resume must not reapply the route to the backend because native session reapply already restores it.");
         }
 
         [Test]
@@ -235,6 +250,21 @@ namespace StreamVideo.Tests.Editor
                 "Dispose must not apply Speaker on the backend.");
             Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Earpiece),
                 "Dispose must leave the last applied route unchanged.");
+        }
+
+        [Test]
+        public void When_dispose_called_inside_route_changed_event_expect_backend_reset()
+        {
+            _manager.SelectedOutputRouteChanged += (_, __) =>
+            {
+                _manager.Dispose();
+            };
+
+            _manager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            _manager = null;
+
+            Assert.That(_backend.ResetCount, Is.EqualTo(1),
+                "Disposing inside the first SelectedOutputRouteChanged callback must still reset the backend.");
         }
 
         [Test]
@@ -396,6 +426,48 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(_rtcSession.RestartCount, Is.EqualTo(0),
                 "Restart must not run after call audio closed during the route-change delay.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_audio_suspended_during_android_route_restart_delay_expect_no_restart()
+        {
+            var gate = new TaskCompletionSource<bool>();
+            _androidManager = CreateAndroidManager(_backend, _ => gate.Task);
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            _rtcSession.SetAudioPlaybackSuspended(true);
+            gate.SetResult(true);
+            yield return null;
+
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(0),
+                "Restart must not run while call audio is suspended in background.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_pending_android_route_restart_cancelled_expect_delay_cancelled_and_no_restart()
+        {
+            var cancelled = false;
+            var gate = new TaskCompletionSource<bool>();
+            _androidManager = CreateAndroidManager(_backend, ct =>
+            {
+                ct.Register(() =>
+                {
+                    cancelled = true;
+                    gate.TrySetCanceled(ct);
+                });
+                return gate.Task;
+            });
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            _androidManager.CancelPendingOutputRouteRestart();
+            yield return null;
+
+            Assert.That(cancelled, Is.True,
+                "Cancelling a pending Android route restart must cancel the delay token.");
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(0),
+                "A cancelled Android route restart must not restart audio devices.");
         }
 
         [Test]

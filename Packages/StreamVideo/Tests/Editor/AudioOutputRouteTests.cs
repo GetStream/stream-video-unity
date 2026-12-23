@@ -65,6 +65,25 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_select_speaker_from_default_expect_backend_apply_without_event()
+        {
+            _manager.SelectOutputRoute(AudioOutputRoute.Speaker);
+
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "Selecting Speaker from the default must keep SelectedOutputRoute as Speaker.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Speaker),
+                "The first Speaker selection must apply Speaker on the backend.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(1),
+                "The first Speaker selection must apply the route once.");
+            Assert.That(_routeChanges, Is.Empty,
+                "Selecting Speaker while it is already the reported route must not raise SelectedOutputRouteChanged.");
+
+            _manager.SelectOutputRoute(AudioOutputRoute.Speaker);
+            Assert.That(_backend.ApplyCount, Is.EqualTo(1),
+                "Selecting Speaker after it was already applied must be a no-op.");
+        }
+
+        [Test]
         public void When_select_earpiece_expect_selected_route_and_event_once()
         {
             _manager.SelectOutputRoute(AudioOutputRoute.Earpiece);
@@ -83,6 +102,26 @@ namespace StreamVideo.Tests.Editor
             _manager.SelectOutputRoute(AudioOutputRoute.Earpiece);
             Assert.That(_routeChanges, Has.Count.EqualTo(1),
                 "Selecting the already selected route must not raise the event again.");
+        }
+
+        [Test]
+        public void When_earpiece_unsupported_expect_throw_and_previous_route_kept()
+        {
+            _backend.EarpieceSupported = false;
+
+            var exception = Assert.Throws<InvalidOperationException>(
+                () => _manager.SelectOutputRoute(AudioOutputRoute.Earpiece));
+
+            Assert.That(exception.Message, Does.Contain("Earpiece"),
+                "The failure must say Earpiece is unavailable.");
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "A failed Earpiece selection must leave the previous route selected.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(0),
+                "A failed Earpiece selection must not apply a route on the backend.");
+            Assert.That(_routeChanges, Is.Empty,
+                "A failed Earpiece selection must not raise SelectedOutputRouteChanged.");
+            Assert.That(_manager.AvailableOutputRoutes, Has.No.Member(AudioOutputRoute.Earpiece),
+                "Earpiece must leave AvailableOutputRoutes when the device has no receiver.");
         }
 
         [Test]
@@ -118,6 +157,17 @@ namespace StreamVideo.Tests.Editor
                 "Selecting Headset must succeed while an accessory is attached.");
             Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Headset),
                 "Selecting Headset must apply Headset on the backend.");
+        }
+
+        [Test]
+        public void When_reapply_before_explicit_select_expect_backend_not_applied()
+        {
+            _manager.ReapplySelectedOutputRoute();
+
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "Reapply before an explicit selection must keep the default Speaker route.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(0),
+                "Reapply before an explicit selection must not apply a route on the backend.");
         }
 
         [Test]
@@ -160,6 +210,23 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_dispose_expect_backend_reset_without_applying_speaker()
+        {
+            _manager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            var applyCountAfterSelect = _backend.ApplyCount;
+
+            _manager.Dispose();
+            _manager = null;
+
+            Assert.That(_backend.ResetCount, Is.EqualTo(1),
+                "Disposing the manager must reset the output-route backend once.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(applyCountAfterSelect),
+                "Dispose must not apply Speaker on the backend.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Earpiece),
+                "Dispose must leave the last applied route unchanged.");
+        }
+
+        [Test]
         public void When_editor_backend_expect_speaker_only_and_other_routes_ignored()
         {
             _editorManager = CreateManager(SpeakerOnlyAudioOutputRouteBackend.Instance);
@@ -193,13 +260,17 @@ namespace StreamVideo.Tests.Editor
         {
             public bool HeadsetAttached { get; set; }
 
+            public bool EarpieceSupported { get; set; } = true;
+
             public AudioOutputRoute LastApplied { get; private set; } = AudioOutputRoute.Speaker;
 
             public int ApplyCount { get; private set; }
 
+            public int ResetCount { get; private set; }
+
             public bool IsSpeakerOnly => false;
 
-            public bool SupportsEarpiece => true;
+            public bool SupportsEarpiece => EarpieceSupported;
 
             public bool IsHeadsetAttached => HeadsetAttached;
 
@@ -211,7 +282,7 @@ namespace StreamVideo.Tests.Editor
 
             public void Reset()
             {
-                LastApplied = AudioOutputRoute.Speaker;
+                ResetCount++;
             }
         }
 

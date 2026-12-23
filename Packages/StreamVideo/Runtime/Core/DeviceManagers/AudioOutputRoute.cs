@@ -7,6 +7,7 @@ namespace StreamVideo.Core.DeviceManagers
     {
         /// <summary>
         /// Built-in loudspeaker. This is the default until the app selects another route.
+        /// Default Speaker still allows a connected headset. Selecting Speaker forces the loudspeaker.
         /// </summary>
         Speaker = 0,
 

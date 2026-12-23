@@ -65,7 +65,7 @@ namespace StreamVideo.Core.DeviceManagers
             => NativeAudioDeviceManager.ApplyOutputRoute((int)route);
 
         public void Reset()
-            => NativeAudioDeviceManager.ApplyOutputRoute((int)AudioOutputRoute.Speaker);
+            => NativeAudioDeviceManager.ResetOutputRoute();
     }
 
     internal static class AudioOutputRouteAvailability

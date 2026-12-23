@@ -1672,6 +1672,11 @@ namespace StreamVideo.Core.LowLevelClient
         private AudioStreamTrack ResumeAudioTrack
             => Publisher?.PublisherAudioTrack ?? _migratingFromPublisher?.PublisherAudioTrack;
 
+        /// <summary>
+        /// True while native playback started for the current call is still open.
+        /// </summary>
+        internal bool IsNativeAudioPlaybackOpen => _nativeAudioPlaybackOpen;
+
         private bool HasNativePlaybackForThisCall() => _nativeAudioPlaybackOpen;
 
         private void NoteNativeAudioPlaybackOpened() => _nativeAudioPlaybackOpen = true;

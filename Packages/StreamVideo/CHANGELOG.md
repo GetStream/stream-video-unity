@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Added `AvailableOutputRoutes`, `SelectedOutputRoute`, `SelectedOutputRouteChanged`, and `SelectOutputRoute` on `IStreamAudioDeviceManager` so the app can choose Speaker, Earpiece, or an attached Headset. The default route stays Speaker. Returning from background restores the selected route. `SelectDevice` remains microphone selection.
+- Added `AvailableOutputRoutes`, `SelectedOutputRoute`, `SelectedOutputRouteChanged`, and `SelectOutputRoute` on `IStreamAudioDeviceManager` so the app can choose Speaker, Earpiece, or an attached Headset. The default route stays Speaker and still allows a connected headset. `SelectOutputRoute(Speaker)` forces the loudspeaker. Returning from background restores an explicitly selected route. `SelectDevice` remains microphone selection.
 
 **Upgrade notice:** Android and iOS calls now keep audio and connection health checks running by default when the screen locks or the app enters the background. `STREAM_VIDEO_BACKGROUND_AUDIO` is no longer required. Review your app's microphone disclosures and store declarations before shipping.
 

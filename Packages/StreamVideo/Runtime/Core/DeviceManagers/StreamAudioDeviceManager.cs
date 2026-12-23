@@ -236,11 +236,6 @@ namespace StreamVideo.Core.DeviceManagers
                 return;
             }
 
-            if (route == _selectedOutputRoute)
-            {
-                return;
-            }
-
             if (route == AudioOutputRoute.Headset && !_outputRouteBackend.IsHeadsetAttached)
             {
                 throw new InvalidOperationException(
@@ -252,7 +247,16 @@ namespace StreamVideo.Core.DeviceManagers
                 throw new InvalidOperationException("Earpiece output is not available on this device.");
             }
 
-            ApplySelectedOutputRoute(route, raiseEvent: true, restartAndroidAudio: true);
+            var alreadySelected = route == _selectedOutputRoute;
+            if (alreadySelected && _outputRouteExplicitlySelected)
+            {
+                return;
+            }
+
+            // Default Speaker is reported before the app selects a route. The first
+            // SelectOutputRoute(Speaker) still applies the loudspeaker force.
+            ApplySelectedOutputRoute(route, raiseEvent: !alreadySelected, restartAndroidAudio: true);
+            _outputRouteExplicitlySelected = true;
         }
 
         /// <summary>
@@ -262,6 +266,11 @@ namespace StreamVideo.Core.DeviceManagers
         internal void ReapplySelectedOutputRoute()
         {
             EnsureHeadsetDisconnectFallback();
+            if (!_outputRouteExplicitlySelected)
+            {
+                return;
+            }
+
             ApplyRouteToBackend(_selectedOutputRoute);
             RestartAndroidAudioAfterRouteChange();
         }
@@ -326,6 +335,9 @@ namespace StreamVideo.Core.DeviceManagers
 
         protected override void OnDisposing()
         {
+            _outputRouteDisposed = true;
+            _androidRouteRestartGeneration++;
+
             RtcSession.PublisherAudioTrackIsEnabledChanged -= OnPublisherAudioTrackIsEnabledChanged;
             RtcSession.PublisherAudioTrackChanged -= OnPublisherAudioTrackChanged;
 
@@ -357,6 +369,9 @@ namespace StreamVideo.Core.DeviceManagers
         private readonly Func<bool> _hasActiveAudioTrack;
         private readonly IAudioOutputRouteBackend _outputRouteBackend;
         private AudioOutputRoute _selectedOutputRoute = AudioOutputRoute.Speaker;
+        private bool _outputRouteExplicitlySelected;
+        private bool _outputRouteDisposed;
+        private int _androidRouteRestartGeneration;
 
         private AudioSource _targetAudioSource;
         private GameObject _targetAudioSourceContainer;
@@ -416,6 +431,7 @@ namespace StreamVideo.Core.DeviceManagers
             }
 
             ApplySelectedOutputRoute(AudioOutputRoute.Speaker, raiseEvent: true, restartAndroidAudio: true);
+            _outputRouteExplicitlySelected = true;
         }
 
         private void ApplySelectedOutputRoute(AudioOutputRoute route, bool raiseEvent, bool restartAndroidAudio)
@@ -452,16 +468,25 @@ namespace StreamVideo.Core.DeviceManagers
 #if UNITY_ANDROID && !UNITY_EDITOR
             if (RtcSession.UseNativeAudioBindings)
             {
-                RestartAndroidAudioAfterRouteChangeAsync().LogIfFailed();
+                var generation = ++_androidRouteRestartGeneration;
+                RestartAndroidAudioAfterRouteChangeAsync(generation).LogIfFailed();
             }
 #endif
         }
 
-        private async Task RestartAndroidAudioAfterRouteChangeAsync()
+        private async Task RestartAndroidAudioAfterRouteChangeAsync(int generation)
         {
             await Task.Delay(500);
+            if (_outputRouteDisposed || generation != _androidRouteRestartGeneration)
+            {
+                return;
+            }
+
             RtcSession.TryRestartAudioRecording();
-            RtcSession.TryRestartAudioPlayback();
+            if (RtcSession.IsNativeAudioPlaybackOpen)
+            {
+                RtcSession.TryRestartAudioPlayback();
+            }
         }
 
         private void UpdateAudioHandling()

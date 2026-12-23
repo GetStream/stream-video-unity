@@ -17,6 +17,9 @@ static const int kStreamOutputRouteSpeaker = 0;
 static const int kStreamOutputRouteEarpiece = 1;
 static const int kStreamOutputRouteHeadset = 2;
 static int s_streamOutputRoute = kStreamOutputRouteSpeaker;
+// Default Speaker keeps DefaultToSpeaker and does not override a headset.
+// SelectOutputRoute(Speaker) sets this so the loudspeaker can be forced.
+static BOOL s_streamOutputRouteExplicit = NO;
 
 extern "C" {
 
@@ -83,7 +86,8 @@ static BOOL StreamIsHeadsetAttached() {
 static void StreamApplyStoredOutputRoute() {
     AVAudioSession *audioSession = [AVAudioSession sharedInstance];
     NSError *error = nil;
-    AVAudioSessionPortOverride overridePort = (s_streamOutputRoute == kStreamOutputRouteSpeaker)
+    BOOL forceSpeaker = s_streamOutputRouteExplicit && s_streamOutputRoute == kStreamOutputRouteSpeaker;
+    AVAudioSessionPortOverride overridePort = forceSpeaker
         ? AVAudioSessionPortOverrideSpeaker
         : AVAudioSessionPortOverrideNone;
     BOOL success = [audioSession overrideOutputAudioPort:overridePort error:&error];
@@ -302,6 +306,7 @@ void _StreamSetOutputRoute(int route) {
     }
 
     s_streamOutputRoute = route;
+    s_streamOutputRouteExplicit = YES;
     if (s_streamSessionConfigured) {
         // Category options depend on the stored route, and setCategory clears the port override.
         StreamApplyVideoChatCategory();
@@ -319,6 +324,7 @@ int _StreamIsHeadsetAttached() {
 
 void _StreamResetOutputRoute() {
     s_streamOutputRoute = kStreamOutputRouteSpeaker;
+    s_streamOutputRouteExplicit = NO;
     if (s_streamSessionConfigured) {
         StreamApplyVideoChatCategory();
         StreamApplyStoredOutputRoute();

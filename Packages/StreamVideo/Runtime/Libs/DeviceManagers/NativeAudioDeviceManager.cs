@@ -85,6 +85,17 @@ namespace StreamVideo.Libs.DeviceManagers
 #endif
         }
 
+        /// <summary>
+        /// Clears SDK route state. Android leaves <c>AudioManager</c> unchanged so dispose
+        /// does not force speakerphone. iOS restores the default stored Speaker route.
+        /// </summary>
+        public static void ResetOutputRoute()
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            StreamVideo.Libs.iOSAudioManagers.IOSAudioManager.ResetOutputRoute();
+#endif
+        }
+
         public static bool SupportsEarpieceOutput()
         {
 #if UNITY_ANDROID && !UNITY_EDITOR

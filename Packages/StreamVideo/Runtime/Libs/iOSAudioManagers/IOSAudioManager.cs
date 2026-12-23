@@ -110,8 +110,8 @@ namespace StreamVideo.Libs.iOSAudioManagers
         /// <summary>
         /// Hard-override the output to the built-in loudspeaker even if a wired or
         /// Bluetooth headset is connected. Use sparingly: this overrides the user's
-        /// headphone choice. The stored Speaker route already applies this override
-        /// after session configure. Use <see cref="ClearOutputOverride"/> to undo.
+        /// headphone choice. The default stored Speaker route does not apply this
+        /// override; an explicit Speaker selection does. Use <see cref="ClearOutputOverride"/> to undo.
         /// </summary>
         /// <exception cref="PlatformNotSupportedException">Thrown on non-iOS targets.</exception>
         public static void ForceLoudspeaker()
@@ -193,12 +193,6 @@ namespace StreamVideo.Libs.iOSAudioManagers
         }
 
         /// <summary>
-        /// Returns a human-readable dump of the current iOS audio session state
-        /// (category, mode, options, route, sample rate, IO buffer, latencies).
-        /// Useful for diagnostics.
-        /// </summary>
-        /// <exception cref="PlatformNotSupportedException">Thrown on non-iOS targets.</exception>
-        /// <summary>
         /// Stores and, if the session is already configured, applies Speaker (0), Earpiece (1), or Headset (2).
         /// Interruption reapply restores this stored route.
         /// </summary>
@@ -238,6 +232,12 @@ namespace StreamVideo.Libs.iOSAudioManagers
 #endif
         }
 
+        /// <summary>
+        /// Returns a human-readable dump of the current iOS audio session state
+        /// (category, mode, options, route, sample rate, IO buffer, latencies).
+        /// Useful for diagnostics.
+        /// </summary>
+        /// <exception cref="PlatformNotSupportedException">Thrown on non-iOS targets.</exception>
         public static string GetCurrentSettings()
         {
 #if UNITY_IOS && !UNITY_EDITOR

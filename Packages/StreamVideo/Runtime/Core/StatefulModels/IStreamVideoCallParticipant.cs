@@ -82,6 +82,12 @@ namespace StreamVideo.Core.StatefulModels
         IStreamTrack VideoTrack { get; } //StreamTOdo: change to IVideoStreamTrack
         IStreamTrack AudioTrack { get; }
         IStreamTrack ScreenShareTrack { get; }
+
+        /// <summary>
+        /// Remote screenshare audio, when the publisher sent <c>TRACK_TYPE_SCREEN_SHARE_AUDIO</c>.
+        /// Null until that stream arrives. Playback is independent of <see cref="AudioTrack"/>.
+        /// </summary>
+        IStreamTrack ScreenShareAudioTrack { get; }
         DateTimeOffset JoinedAt { get; }
         float AudioLevel { get; }
         bool IsSpeaking { get; }

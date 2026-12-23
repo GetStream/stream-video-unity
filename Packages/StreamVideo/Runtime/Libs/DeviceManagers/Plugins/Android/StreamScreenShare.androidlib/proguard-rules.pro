@@ -1,0 +1,5 @@
+-keep class io.getstream.video.unity.screenshare.ScreenShareConsent { *; }
+-keep class io.getstream.video.unity.screenshare.ScreenShareConsentActivity { *; }
+-keep class io.getstream.video.unity.screenshare.ScreenShareCapture { *; }
+-keep class io.getstream.video.unity.screenshare.ScreenShareForegroundService { *; }
+-keep class io.getstream.video.unity.screenshare.ScreenShareStopReceiver { *; }

@@ -32,7 +32,23 @@ namespace StreamVideo.Core.StatefulModels
 
         public bool IsPinned { get; private set; }
 
-        public bool IsScreenSharing => ScreenShareTrack?.IsEnabled ?? false;
+        public bool IsScreenSharing
+        {
+            get
+            {
+                if (IsLocalParticipant)
+                {
+                    return LowLevelClient.RtcSession.PublisherScreenShareTrackIsEnabled;
+                }
+
+                if (_screenShareTrack != null)
+                {
+                    return _screenShareTrack.IsEnabled;
+                }
+
+                return IsPublishingTrack(TrackType.ScreenShare);
+            }
+        }
 
         public bool IsVideoEnabled
         {
@@ -66,6 +82,7 @@ namespace StreamVideo.Core.StatefulModels
         public IStreamTrack AudioTrack => _audioTrack;
         public IStreamTrack VideoTrack => _videoTrack;
         public IStreamTrack ScreenShareTrack => _screenShareTrack;
+        public IStreamTrack ScreenShareAudioTrack => _screenShareAudioTrack;
 
         #endregion
 
@@ -162,6 +179,11 @@ namespace StreamVideo.Core.StatefulModels
             if (_screenShareTrack != null)
             {
                 yield return _screenShareTrack;
+            }
+
+            if (_screenShareAudioTrack != null)
+            {
+                yield return _screenShareAudioTrack;
             }
         }
         
@@ -264,6 +286,7 @@ namespace StreamVideo.Core.StatefulModels
             _audioTrack?.Update();
             _videoTrack?.Update();
             _screenShareTrack?.Update();
+            _screenShareAudioTrack?.Update();
         }
 
         //StreamTodo: solve this better. IL2CPP fails to generate C++ code for TryConvertTo and fails with

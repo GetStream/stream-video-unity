@@ -134,7 +134,8 @@ The 1.0 Unity client supports:
 - Create, join, and end a call by ID
 - Ring members when joining, and accept or reject a ringing call
 - Livestream go-live
-- Receiving a screen share
+- Receiving a screen share, including a separate screenshare audio track when the publisher sends one
+- Publishing a screen share from Android and iOS device builds. Windows, macOS, and Linux publish are not in this build. iOS shares the app only, not the whole device.
 - Enabling and disabling the camera and microphone during a call
 - Local and server mute
 - Active speaker

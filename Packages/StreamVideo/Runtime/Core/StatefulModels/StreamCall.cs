@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using StreamVideo.v1.Sfu.Events;
 using StreamVideo.v1.Sfu.Models;
@@ -484,6 +485,24 @@ namespace StreamVideo.Core.StatefulModels
         public void SetBackgroundFilter(BackgroundFilter filter)
             => FilterController?.SetFilter(filter);
 
+        public bool IsScreenShareSupported => LowLevelClient.RtcSession.IsScreenShareSupported;
+
+        public bool IsLocalScreenSharing => LowLevelClient.RtcSession.IsLocalScreenSharing;
+
+        public Task StartScreenShareAsync(CancellationToken cancellationToken = default)
+            => StartScreenShareAsync(null, cancellationToken);
+
+        public Task StartScreenShareAsync(ScreenShareOptions options, CancellationToken cancellationToken = default)
+            => LowLevelClient.RtcSession.StartScreenShareAsync(options, cancellationToken);
+
+        public Task StopScreenShareAsync() => LowLevelClient.RtcSession.StopScreenShareAsync();
+
+        private void TryStopScreenShareIfCapabilityLost()
+        {
+            var session = Client?.InternalLowLevelClient?.RtcSession;
+            session?.StopScreenShareIfCapabilityLost();
+        }
+
         public IStreamVideoCallParticipant GetLocalParticipant()
         {
             if (Participants.Count == 0)
@@ -921,6 +940,7 @@ namespace StreamVideo.Core.StatefulModels
             }
 
             _ownCapabilities.TryReplaceEnumStructsFromDtoCollection(updatedCallPermissionsEvent.OwnCapabilities);
+            TryStopScreenShareIfCapabilityLost();
         }
 
         /// <summary>
@@ -952,6 +972,7 @@ namespace StreamVideo.Core.StatefulModels
             SetCapability(OwnCapability.SendAudio, grants.CanPublishAudio);
             SetCapability(OwnCapability.SendVideo, grants.CanPublishVideo);
             SetCapability(OwnCapability.ScreenShare, grants.CanScreenshare);
+            TryStopScreenShareIfCapabilityLost();
         }
 
         internal void InternalHandleCallRecordingStartedEvent(CallReactionEventInternalDTO callReactionEvent)

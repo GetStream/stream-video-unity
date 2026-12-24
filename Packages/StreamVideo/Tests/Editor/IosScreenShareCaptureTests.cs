@@ -23,6 +23,12 @@ namespace StreamVideo.Tests.Editor
                 "Planar ReplayKit frames must be converted instead of copied as packed BGRA.");
             Assert.That(source, Does.Not.Contain("memcpy(packed + y * width * 4, base + y * bytesPerRow, width * 4)"),
                 "Copying width*4 bytes from a planar stride walks off the ReplayKit buffer.");
+            Assert.That(source, Does.Not.Contain("(width % 2) != 0 || (height % 2) != 0"),
+                "Odd-dimension ReplayKit frames (e.g. 1125px / 1179px iPhones) must not be dropped.");
+            Assert.That(source, Does.Contain("pixelRange.YpMin = 0;"),
+                "Full-range YpCbCr pixel range should assign fields explicitly with YpMin = 0.");
+            Assert.That(source, Does.Contain("startState.load() == StartFailed"),
+                "A stale ReplayKit start completion must only force-stop when no newer start is pending or live.");
         }
 
         [Test]

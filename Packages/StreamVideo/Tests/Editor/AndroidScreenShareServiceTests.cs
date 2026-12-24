@@ -87,6 +87,10 @@ namespace StreamVideo.Tests.Editor
                 "Android capture should push direct ImageReader ByteBuffers into WebRTC without per-frame copies.");
             Assert.That(java, Does.Contain("onCapturedContentResize"),
                 "Android 14+ single-app and rotation resizes must update VirtualDisplay and ImageReader in the background.");
+            Assert.That(java, Does.Contain("unregisterCallback"),
+                "Stopping MediaProjection must unregister its callback so a stale onStop cannot tear down a newer capture.");
+            Assert.That(java, Does.Contain("projection != expectedProjection"),
+                "MediaProjection onStop must verify projection identity before tearing down capture or the foreground service.");
             Assert.That(publisher, Does.Contain("VideoStreamTrack.CreateExternal(isScreencast: true)"),
                 "Native screenshare publishing must create a screencast external VideoStreamTrack.");
             Assert.That(session, Does.Contain("BindNativeVideoSource(0)"),

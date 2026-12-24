@@ -77,7 +77,11 @@ namespace StreamVideo.Core.ScreenShare
                 cancellationToken.ThrowIfCancellationRequested();
                 if (generation != _startGeneration)
                 {
-                    _capturer.Stop();
+                    if (!IsStarting && !IsSharing)
+                    {
+                        _capturer.Stop();
+                    }
+
                     throw new OperationCanceledException();
                 }
             }

@@ -346,6 +346,39 @@ namespace StreamVideo.Tests.Editor
         }
 
         [UnityTest]
+        public IEnumerator When_stale_start_succeeds_after_newer_start_expect_newer_share_kept()
+            => When_stale_start_succeeds_after_newer_start_expect_newer_share_kept_Async().RunAsIEnumerator();
+
+        private async Task When_stale_start_succeeds_after_newer_start_expect_newer_share_kept_Async()
+        {
+            _capturer.IsSupported = true;
+            _capturer.HoldStart = true;
+            _capturer.CompleteStoppedStart = true;
+            JoinCall(screenShareCapability: true, screensharingEnabled: true);
+
+            var firstStart = _session.StartScreenShareAsync(null, default);
+            await WaitForConditionAsync(() => _capturer.StartCount == 1);
+
+            await _session.StopScreenShareAsync();
+            var stopCountBeforeSecondStart = _capturer.StopCount;
+
+            var secondStart = _session.StartScreenShareAsync(null, default);
+            await WaitForConditionAsync(() => _capturer.StartCount == 2);
+
+            _capturer.ReleaseStart();
+            await IgnoreStartFailureAsync(firstStart);
+            await secondStart;
+
+            Assert.That(_session.IsLocalScreenSharing, Is.True,
+                "A stale start resolving cleanly must not tear down a newer screen share.");
+            Assert.That(_capturer.IsCapturing, Is.True,
+                "The newer start must keep capture running when a stale start resolves.");
+            Assert.That(_capturer.StopCount, Is.EqualTo(stopCountBeforeSecondStart),
+                "A stale start resolving while a newer start is active must not call Stop() on the shared capturer.");
+            await DrainSfuRpcsAsync();
+        }
+
+        [UnityTest]
         public IEnumerator When_capability_lost_during_pending_start_expect_capture_stopped()
             => When_capability_lost_during_pending_start_expect_capture_stopped_Async().RunAsIEnumerator();
 
@@ -574,6 +607,7 @@ namespace StreamVideo.Tests.Editor
             public Texture CaptureTexture => null;
             public bool IsShareAudioActive => false;
             public bool HoldStart { get; set; }
+            public bool CompleteStoppedStart { get; set; }
             public int StartCount { get; private set; }
             public int StopCount { get; private set; }
             public event Action Stopped;
@@ -593,7 +627,7 @@ namespace StreamVideo.Tests.Editor
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
-                if (pending.Stopped)
+                if (pending.Stopped && !CompleteStoppedStart)
                 {
                     throw new OperationCanceledException();
                 }

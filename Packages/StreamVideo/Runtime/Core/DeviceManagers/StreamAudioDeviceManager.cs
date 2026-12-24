@@ -54,7 +54,17 @@ namespace StreamVideo.Core.DeviceManagers
         {
             get
             {
+                if (_outputRouteDisposed)
+                {
+                    return SpeakerOnlyRoutes;
+                }
+
                 EnsureHeadsetDisconnectFallback();
+                if (_outputRouteDisposed)
+                {
+                    return SpeakerOnlyRoutes;
+                }
+
                 return AudioOutputRouteAvailability.BuildAvailableRoutes(_outputRouteBackend);
             }
         }
@@ -64,6 +74,11 @@ namespace StreamVideo.Core.DeviceManagers
         {
             get
             {
+                if (_outputRouteDisposed)
+                {
+                    return _selectedOutputRoute;
+                }
+
                 EnsureHeadsetDisconnectFallback();
                 return _selectedOutputRoute;
             }
@@ -229,7 +244,16 @@ namespace StreamVideo.Core.DeviceManagers
                 throw new ArgumentOutOfRangeException(nameof(route), route, "Unknown audio output route.");
             }
 
+            if (_outputRouteDisposed)
+            {
+                return;
+            }
+
             EnsureHeadsetDisconnectFallback();
+            if (_outputRouteDisposed)
+            {
+                return;
+            }
 
             if (_outputRouteBackend.IsSpeakerOnly)
             {
@@ -369,6 +393,7 @@ namespace StreamVideo.Core.DeviceManagers
         protected override void OnDisposing()
         {
             _outputRouteDisposed = true;
+            _selectedOutputRoute = AudioOutputRoute.Speaker;
             _androidRouteRestartGeneration++;
             CancelPendingAndroidRouteRestart();
 
@@ -401,6 +426,8 @@ namespace StreamVideo.Core.DeviceManagers
 
         //StreamTodo: wrap all operations on the Microphone devices + monitor for devices list changes
         //We could also allow to smart pick device -> sample each device and check which of them are actually gathering any input
+
+        private static readonly AudioOutputRoute[] SpeakerOnlyRoutes = { AudioOutputRoute.Speaker };
 
         private readonly IMicrophoneAdapter _microphone;
         private readonly Func<float> _getTime;
@@ -466,7 +493,9 @@ namespace StreamVideo.Core.DeviceManagers
 
         private bool EnsureHeadsetDisconnectFallback()
         {
-            if (_selectedOutputRoute != AudioOutputRoute.Headset || _outputRouteBackend.IsHeadsetAttached)
+            if (_outputRouteDisposed
+                || _selectedOutputRoute != AudioOutputRoute.Headset
+                || _outputRouteBackend.IsHeadsetAttached)
             {
                 return false;
             }

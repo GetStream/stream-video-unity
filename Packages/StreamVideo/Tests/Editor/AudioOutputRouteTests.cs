@@ -268,6 +268,68 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_disposed_after_headset_selected_and_unplugged_expect_no_route_reapply_or_event()
+        {
+            _backend.HeadsetAttached = true;
+            _manager.SelectOutputRoute(AudioOutputRoute.Headset);
+            var applyCountAfterSelect = _backend.ApplyCount;
+            _routeChanges.Clear();
+
+            var disposedManager = _manager;
+            disposedManager.Dispose();
+            _manager = null;
+
+            _backend.HeadsetAttached = false;
+
+            Assert.That(disposedManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "A disposed manager must report Speaker after reset.");
+            Assert.That(disposedManager.AvailableOutputRoutes, Is.EqualTo(new[] { AudioOutputRoute.Speaker }),
+                "A disposed manager must not trigger headset fallback or query native routes.");
+            Assert.DoesNotThrow(() => disposedManager.SelectOutputRoute(AudioOutputRoute.Earpiece),
+                "Selecting Earpiece on a disposed manager must be a no-op.");
+            Assert.DoesNotThrow(() => disposedManager.SelectOutputRoute(AudioOutputRoute.Headset),
+                "Selecting Headset on a disposed manager must be a no-op.");
+            Assert.DoesNotThrow(() => disposedManager.SelectOutputRoute(AudioOutputRoute.Speaker),
+                "Selecting Speaker on a disposed manager must be a no-op.");
+            disposedManager.ReapplySelectedOutputRoute();
+
+            Assert.That(_backend.ApplyCount, Is.EqualTo(applyCountAfterSelect),
+                "Reading or selecting routes after dispose must never reapply a route to the backend.");
+            Assert.That(_backend.ResetCount, Is.EqualTo(1),
+                "Backend reset must run only once during dispose.");
+            Assert.That(_routeChanges, Is.Empty,
+                "Reading or selecting routes after dispose must not raise SelectedOutputRouteChanged.");
+        }
+
+        [Test]
+        public void When_dispose_called_inside_headset_fallback_during_select_expect_no_further_apply()
+        {
+            _backend.HeadsetAttached = true;
+            _manager.SelectOutputRoute(AudioOutputRoute.Headset);
+            var applyCountBeforeDisconnect = _backend.ApplyCount;
+            _routeChanges.Clear();
+
+            var manager = _manager;
+            manager.SelectedOutputRouteChanged += (_, __) =>
+            {
+                manager.Dispose();
+            };
+
+            _backend.HeadsetAttached = false;
+            manager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            _manager = null;
+
+            Assert.That(_backend.ApplyCount, Is.EqualTo(applyCountBeforeDisconnect + 1),
+                "Only the headset disconnect fallback may apply before the event handler disposes the manager.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Speaker),
+                "SelectOutputRoute must not apply Earpiece after the fallback handler disposed the manager.");
+            Assert.That(_backend.ResetCount, Is.EqualTo(1),
+                "Disposing inside the fallback callback must reset the backend.");
+            Assert.That(manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "SelectedOutputRoute must stay Speaker after dispose.");
+        }
+
+        [Test]
         public void When_reapply_after_headset_disconnect_expect_single_fallback_apply()
         {
             _backend.HeadsetAttached = true;

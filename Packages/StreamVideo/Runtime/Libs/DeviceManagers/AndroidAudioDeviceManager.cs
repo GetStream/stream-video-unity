@@ -309,7 +309,7 @@ namespace StreamVideo.Libs.DeviceManagers
             using (var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
             using (var currentActivity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity"))
             {
-                return currentActivity.Call<AndroidJavaObject>("getSystemService", "audio");
+                return currentActivity?.Call<AndroidJavaObject>("getSystemService", "audio");
             }
         }
 

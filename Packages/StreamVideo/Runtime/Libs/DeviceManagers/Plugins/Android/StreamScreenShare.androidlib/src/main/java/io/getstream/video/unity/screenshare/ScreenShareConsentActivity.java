@@ -9,31 +9,48 @@ import android.os.Bundle;
 public final class ScreenShareConsentActivity extends Activity {
     private static final int REQUEST_CAPTURE = 43535;
 
+    private long attemptGeneration;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Intent launchIntent = getIntent();
+        attemptGeneration = launchIntent != null
+                ? launchIntent.getLongExtra(ScreenShareConsent.EXTRA_GENERATION, 0L)
+                : 0L;
+
         if (savedInstanceState != null) {
-            if (ScreenShareConsent.getState() != ScreenShareConsent.STATE_PENDING) {
-                finish();
+            if (!ScreenShareConsent.attach(this, attemptGeneration)) {
+                dismissConsentDialogAndFinish();
             }
+            return;
+        }
+
+        if (!ScreenShareConsent.attach(this, attemptGeneration)) {
+            finish();
             return;
         }
 
         MediaProjectionManager manager =
                 (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         if (manager == null) {
-            ScreenShareConsent.complete(RESULT_CANCELED, null);
+            ScreenShareConsent.complete(attemptGeneration, RESULT_CANCELED, null);
             finish();
             return;
         }
 
-        startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_CAPTURE);
+        try {
+            startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_CAPTURE);
+        } catch (RuntimeException exception) {
+            ScreenShareConsent.complete(attemptGeneration, RESULT_CANCELED, null);
+            finish();
+        }
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (requestCode == REQUEST_CAPTURE) {
-            ScreenShareConsent.complete(resultCode, data);
+            ScreenShareConsent.complete(attemptGeneration, resultCode, data);
         }
 
         finish();
@@ -41,11 +58,18 @@ public final class ScreenShareConsentActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (isFinishing()
-                && !isChangingConfigurations()
-                && ScreenShareConsent.getState() == ScreenShareConsent.STATE_PENDING) {
-            ScreenShareConsent.complete(RESULT_CANCELED, null);
+        ScreenShareConsent.detach(this);
+        if (isFinishing() && !isChangingConfigurations()) {
+            ScreenShareConsent.complete(attemptGeneration, RESULT_CANCELED, null);
         }
         super.onDestroy();
+    }
+
+    void dismissConsentDialogAndFinish() {
+        try {
+            finishActivity(REQUEST_CAPTURE);
+        } catch (RuntimeException ignored) {
+        }
+        finish();
     }
 }

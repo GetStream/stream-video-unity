@@ -118,6 +118,30 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_reading_android_consent_java_expect_cancel_finishes_activity_and_guards_stale_results()
+        {
+            var consent = File.ReadAllText(PackageFile("Runtime", "Libs", "DeviceManagers", "Plugins", "Android",
+                "StreamScreenShare.androidlib", "src", "main", "java", "io", "getstream", "video", "unity",
+                "screenshare", "ScreenShareConsent.java"));
+            var activity = File.ReadAllText(PackageFile("Runtime", "Libs", "DeviceManagers", "Plugins", "Android",
+                "StreamScreenShare.androidlib", "src", "main", "java", "io", "getstream", "video", "unity",
+                "screenshare", "ScreenShareConsentActivity.java"));
+
+            Assert.That(consent, Does.Contain("WeakReference<ScreenShareConsentActivity> activeActivity"),
+                "ScreenShareConsent must track the live consent activity so cancel() can finish it.");
+            Assert.That(consent, Does.Contain("dismissConsentDialogAndFinish()"),
+                "Cancelling or superseding consent must dismiss the open consent activity.");
+            Assert.That(consent, Does.Contain("attemptGeneration != generation || state != STATE_PENDING"),
+                "Late results from cancelled or older consent attempts must be ignored.");
+            Assert.That(activity, Does.Contain("ScreenShareConsent.attach(this, attemptGeneration)"),
+                "The consent activity must attach to the active consent generation and exit if already cancelled.");
+            Assert.That(activity, Does.Contain("ScreenShareConsent.detach(this)"),
+                "The consent activity must clear its static reference in onDestroy.");
+            Assert.That(activity, Does.Contain("finishActivity(REQUEST_CAPTURE)"),
+                "Dismissing a cancelled consent activity must also close the child MediaProjection dialog.");
+        }
+
+        [Test]
         public void When_reading_android_bridge_expect_top_down_upload_flip()
         {
             var source = File.ReadAllText(PackageFile("Runtime", "Core", "ScreenShare", "AndroidScreenShareBridge.cs"));

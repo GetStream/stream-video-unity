@@ -15,9 +15,14 @@ namespace StreamVideo.Tests.Shared
     {
         public IStreamVideoClient Client { get; }
 
-        public TestClient(IStreamVideoClient client)
+        public string UserId { get; }
+
+        public TestClient(IStreamVideoClient client, string userId = null)
         {
             Client = client ?? throw new ArgumentNullException(nameof(client));
+            UserId = !string.IsNullOrEmpty(userId)
+                ? userId
+                : client.LocalUser?.Id ?? $"DemoUser-{Guid.NewGuid():N}";
         }
 
         public async Task<IStreamCall> JoinRandomCallAsync()
@@ -54,7 +59,7 @@ namespace StreamVideo.Tests.Shared
             var factory = new StreamDependenciesFactory();
             var provider = factory.CreateDemoCredentialsProvider();
 
-            var getCredentialsTask = provider.GetDemoCredentialsAsync("DemoUser", StreamEnvironment.Demo);
+            var getCredentialsTask = provider.GetDemoCredentialsAsync(UserId, StreamEnvironment.Demo);
             while (!getCredentialsTask.IsCompleted)
             {
                 await Task.Delay(1);

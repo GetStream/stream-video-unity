@@ -8,7 +8,6 @@ using StreamVideo.Core.Exceptions;
 using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.Models;
 using StreamVideo.Core.StatefulModels;
-using StreamVideo.Libs;
 using StreamVideo.Tests.Shared;
 using UnityEngine;
 using UnityEngine.TestTools;
@@ -77,37 +76,26 @@ namespace StreamVideo.Tests.Runtime
         private async Task When_viewer_joins_before_live_expect_unrecoverable_error_Async(ITestClient host,
             ITestClient viewer)
         {
-            await UseDistinctViewerAsync(viewer);
+            var hostCall = await JoinLivestreamAsHostAsync(host);
+            StreamApiException error = null;
             try
             {
-                var hostCall = await JoinLivestreamAsHostAsync(host);
-                StreamApiException error = null;
-                try
-                {
-                    await viewer.Client.JoinCallAsync(StreamCallType.Livestream, hostCall.Id, create: false, ring: false,
-                        notify: false);
-                }
-                catch (StreamApiException e)
-                {
-                    error = e;
-                }
-
-                Assert.That(error, Is.Not.Null, "Joining a backstage livestream without permission must fail.");
-                Assert.That(error.Unrecoverable, Is.True, "Backstage join rejection must not retry as a generic join.");
-                await host.Client.ActiveCall.LeaveAsync();
+                await viewer.Client.JoinCallAsync(StreamCallType.Livestream, hostCall.Id, create: false, ring: false,
+                    notify: false);
             }
-            finally
+            catch (StreamApiException e)
             {
-                await RestoreDemoUserAsync(viewer);
+                error = e;
             }
+
+            Assert.That(error, Is.Not.Null, "Joining a backstage livestream without permission must fail.");
+            Assert.That(error.Unrecoverable, Is.True, "Backstage join rejection must not retry as a generic join.");
+            await host.Client.ActiveCall.LeaveAsync();
         }
 
         private async Task When_host_goes_live_expect_waiting_viewer_sees_backstage_false_Async(ITestClient host,
             ITestClient viewer)
         {
-            await UseDistinctViewerAsync(viewer);
-            try
-            {
             var hostCall = await JoinLivestreamAsHostAsync(host);
             var watched = await viewer.Client.GetCallAsync(StreamCallType.Livestream, hostCall.Id);
             Assert.That(watched.Backstage, Is.True);
@@ -126,19 +114,11 @@ namespace StreamVideo.Tests.Runtime
             Assert.That(liveStarted, Is.True, "LiveStarted must fire after the watched call is updated.");
 
             await host.Client.ActiveCall.LeaveAsync();
-            }
-            finally
-            {
-                await RestoreDemoUserAsync(viewer);
-            }
         }
 
         private async Task When_waiting_viewer_watches_expect_participant_count_updates_Async(ITestClient host,
             ITestClient viewer)
         {
-            await UseDistinctViewerAsync(viewer);
-            try
-            {
             var callId = Guid.NewGuid().ToString();
             await host.Client.GetOrCreateCallAsync(StreamCallType.Livestream, callId);
             var watched = await viewer.Client.GetCallAsync(StreamCallType.Livestream, callId);
@@ -152,76 +132,60 @@ namespace StreamVideo.Tests.Runtime
                 "A waiting viewer must see participant count changes after GetCall watch.");
 
             await host.Client.ActiveCall.LeaveAsync();
-            }
-            finally
-            {
-                await RestoreDemoUserAsync(viewer);
-            }
         }
 
         private async Task When_waiting_viewer_reconnects_expect_watch_restored_Async(ITestClient host,
             ITestClient viewer)
         {
-            await UseDistinctViewerAsync(viewer);
-            try
-            {
-                var hostCall = await JoinLivestreamAsHostAsync(host);
-                var watched = await viewer.Client.GetCallAsync(StreamCallType.Livestream, hostCall.Id);
-                Assert.That(watched.Backstage, Is.True, "The waiting viewer should see backstage before go-live.");
+            var hostCall = await JoinLivestreamAsHostAsync(host);
+            var watched = await viewer.Client.GetCallAsync(StreamCallType.Livestream, hostCall.Id);
+            Assert.That(watched.Backstage, Is.True, "The waiting viewer should see backstage before go-live.");
 
-                var updatedAfterDrop = false;
-                var liveStartedAfterDrop = false;
-                watched.Updated += () => updatedAfterDrop = true;
-                watched.LiveStarted += () => liveStartedAfterDrop = true;
+            var updatedAfterDrop = false;
+            var liveStartedAfterDrop = false;
+            watched.Updated += () => updatedAfterDrop = true;
+            watched.LiveStarted += () => liveStartedAfterDrop = true;
 
-                var viewerLowLevel = ((IInternalStreamVideoClient)viewer.Client).InternalLowLevelClient;
-                var previousConnectionId = ((IConnectionProvider)viewerLowLevel).ConnectionId;
-                Assert.That(previousConnectionId, Is.Not.Null.And.Not.Empty,
-                    "The waiting viewer must have a coordinator connection ID before dropping.");
+            var viewerLowLevel = ((IInternalStreamVideoClient)viewer.Client).InternalLowLevelClient;
+            var previousConnectionId = ((IConnectionProvider)viewerLowLevel).ConnectionId;
+            Assert.That(previousConnectionId, Is.Not.Null.And.Not.Empty,
+                "The waiting viewer must have a coordinator connection ID before dropping.");
 
-                viewerLowLevel.DropCoordinatorConnectionForTests("Test reconnect watch restore");
-                Assert.That(viewer.Client.IsConnected, Is.False,
-                    "Dropping the coordinator socket must disconnect the waiting viewer before go-live.");
+            viewerLowLevel.DropCoordinatorConnectionForTests("Test reconnect watch restore");
+            Assert.That(viewer.Client.IsConnected, Is.False,
+                "Dropping the coordinator socket must disconnect the waiting viewer before go-live.");
 
-                await hostCall.GoLiveAsync();
-                Assert.That(hostCall.Backstage, Is.False, "GoLiveAsync must apply the response immediately.");
+            await hostCall.GoLiveAsync();
+            Assert.That(hostCall.Backstage, Is.False, "GoLiveAsync must apply the response immediately.");
 
-                await WaitForConditionAsync(
-                    () => viewer.Client.IsConnected &&
-                          !string.IsNullOrEmpty(((IConnectionProvider)viewerLowLevel).ConnectionId) &&
-                          ((IConnectionProvider)viewerLowLevel).ConnectionId != previousConnectionId,
-                    timeoutMs: 15000);
-                Assert.That(viewer.Client.IsConnected, Is.True, "The waiting viewer must automatically reconnect.");
-                Assert.That(((IConnectionProvider)viewerLowLevel).ConnectionId, Is.Not.EqualTo(previousConnectionId),
-                    "Automatic coordinator reconnect must establish a new connection ID.");
+            await WaitForConditionAsync(
+                () => viewer.Client.IsConnected &&
+                      !string.IsNullOrEmpty(((IConnectionProvider)viewerLowLevel).ConnectionId) &&
+                      ((IConnectionProvider)viewerLowLevel).ConnectionId != previousConnectionId,
+                timeoutMs: 15000);
+            Assert.That(viewer.Client.IsConnected, Is.True, "The waiting viewer must automatically reconnect.");
+            Assert.That(((IConnectionProvider)viewerLowLevel).ConnectionId, Is.Not.EqualTo(previousConnectionId),
+                "Automatic coordinator reconnect must establish a new connection ID.");
 
-                await WaitForConditionAsync(() => !watched.Backstage, timeoutMs: 15000);
-                Assert.That(watched.Backstage, Is.False,
-                    "Reconnect must restore watch so the waiting viewer sees go-live without joining.");
-                await WaitForConditionAsync(() => updatedAfterDrop && liveStartedAfterDrop, timeoutMs: 15000);
-                Assert.That(updatedAfterDrop, Is.True,
-                    "Reconnect watch restore must raise Updated on the watched call.");
-                Assert.That(liveStartedAfterDrop, Is.True,
-                    "Reconnect watch restore must raise LiveStarted when the watched call went live.");
+            await WaitForConditionAsync(() => !watched.Backstage, timeoutMs: 15000);
+            Assert.That(watched.Backstage, Is.False,
+                "Reconnect must restore watch so the waiting viewer sees go-live without joining.");
+            await WaitForConditionAsync(() => updatedAfterDrop && liveStartedAfterDrop, timeoutMs: 15000);
+            Assert.That(updatedAfterDrop, Is.True,
+                "Reconnect watch restore must raise Updated on the watched call.");
+            Assert.That(liveStartedAfterDrop, Is.True,
+                "Reconnect watch restore must raise LiveStarted when the watched call went live.");
 
-                await hostCall.StopLiveAsync();
-                await WaitForConditionAsync(() => watched.Backstage, timeoutMs: 15000);
-                Assert.That(watched.Backstage, Is.True,
-                    "After reconnect, the restored watch must still receive later backstage updates.");
+            await hostCall.StopLiveAsync();
+            await WaitForConditionAsync(() => watched.Backstage, timeoutMs: 15000);
+            Assert.That(watched.Backstage, Is.True,
+                "After reconnect, the restored watch must still receive later backstage updates.");
 
-                await host.Client.ActiveCall.LeaveAsync();
-            }
-            finally
-            {
-                await RestoreDemoUserAsync(viewer);
-            }
+            await host.Client.ActiveCall.LeaveAsync();
         }
 
         private async Task When_viewer_joins_after_live_expect_call_joined_Async(ITestClient host, ITestClient viewer)
         {
-            await UseDistinctViewerAsync(viewer);
-            try
-            {
             var hostCall = await JoinLivestreamAsHostAsync(host);
             await hostCall.GoLiveAsync();
 
@@ -232,19 +196,11 @@ namespace StreamVideo.Tests.Runtime
 
             await viewer.Client.ActiveCall.LeaveAsync();
             await host.Client.ActiveCall.LeaveAsync();
-            }
-            finally
-            {
-                await RestoreDemoUserAsync(viewer);
-            }
         }
 
         private async Task When_viewer_joins_after_live_expect_host_video_track_Async(ITestClient host,
             ITestClient viewer)
         {
-            await UseDistinctViewerAsync(viewer);
-            try
-            {
             var hostCall = await JoinLivestreamAsHostAsync(host);
             var cameraDevice = await TestUtils.TryGetFirstWorkingCameraDeviceAsync(host.Client);
             host.Client.VideoDeviceManager.SelectDevice(cameraDevice, enable: true);
@@ -285,19 +241,11 @@ namespace StreamVideo.Tests.Runtime
 
             await viewer.Client.ActiveCall.LeaveAsync();
             await host.Client.ActiveCall.LeaveAsync();
-            }
-            finally
-            {
-                await RestoreDemoUserAsync(viewer);
-            }
         }
 
         private async Task When_host_stops_live_expect_viewer_without_backstage_leaves_Async(ITestClient host,
             ITestClient viewer)
         {
-            await UseDistinctViewerAsync(viewer);
-            try
-            {
             var hostCall = await JoinLivestreamAsHostAsync(host);
             await hostCall.GoLiveAsync();
             await viewer.Client.JoinCallAsync(StreamCallType.Livestream, hostCall.Id, create: false, ring: false,
@@ -315,11 +263,6 @@ namespace StreamVideo.Tests.Runtime
             if (host.Client.ActiveCall != null)
             {
                 await host.Client.ActiveCall.LeaveAsync();
-            }
-            }
-            finally
-            {
-                await RestoreDemoUserAsync(viewer);
             }
         }
 
@@ -441,29 +384,6 @@ namespace StreamVideo.Tests.Runtime
             var callId = Guid.NewGuid().ToString();
             return await host.Client.JoinCallAsync(StreamCallType.Livestream, callId, create: true, ring: false,
                 notify: false);
-        }
-
-        // Runtime clients all connect as DemoUser, and that demo user can join backstage.
-        // Livestream viewer checks need a second user who does not have join-backstage.
-        private static Task UseDistinctViewerAsync(ITestClient viewer) => ReconnectAsync(viewer, "DemoViewer");
-
-        private static Task RestoreDemoUserAsync(ITestClient viewer) => ReconnectAsync(viewer, "DemoUser");
-
-        private static async Task ReconnectAsync(ITestClient client, string userId)
-        {
-            if (client.Client.ActiveCall != null)
-            {
-                await client.Client.ActiveCall.LeaveAsync();
-            }
-
-            if (client.Client.IsConnected)
-            {
-                await client.Client.DisconnectAsync();
-            }
-
-            var credentials = await new StreamDependenciesFactory().CreateDemoCredentialsProvider()
-                .GetDemoCredentialsAsync(userId);
-            await client.Client.ConnectUserAsync(credentials);
         }
     }
 }

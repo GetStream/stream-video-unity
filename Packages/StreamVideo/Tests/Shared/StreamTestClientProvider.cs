@@ -52,7 +52,7 @@ namespace StreamVideo.Tests.Shared
             TryStartUpdateTask();
 
             var clients = GetVideoClientsAsync(numberOfClients);
-            ITestClient[] testClients = clients.Select(c => new TestClient(c)).ToArray();
+            ITestClient[] testClients = clients.Select(c => new TestClient(c, _clientUserIds[c])).ToArray();
             var connectTasks = testClients.Select(c => c.ConnectAsync());
 
             await Task.WhenAll(connectTasks);
@@ -64,6 +64,8 @@ namespace StreamVideo.Tests.Shared
 
         private readonly HashSet<object> _locks = new HashSet<object>();
         private readonly List<IStreamVideoClient> _spawnedClients = new List<IStreamVideoClient>();
+        private readonly Dictionary<IStreamVideoClient, string> _clientUserIds =
+            new Dictionary<IStreamVideoClient, string>();
 
         private bool _runFinished;
         private Task _updateTask;
@@ -122,6 +124,7 @@ namespace StreamVideo.Tests.Shared
             });
 
             _spawnedClients.Add(client);
+            _clientUserIds[client] = $"DemoUser-{Guid.NewGuid():N}";
             return client;
         }
 
@@ -138,6 +141,7 @@ namespace StreamVideo.Tests.Shared
 
             await Task.WhenAll(tasks);
             _spawnedClients.Clear();
+            _clientUserIds.Clear();
         }
 
         private void TryStartUpdateTask()

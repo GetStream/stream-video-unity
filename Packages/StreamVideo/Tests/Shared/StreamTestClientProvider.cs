@@ -28,6 +28,17 @@ namespace StreamVideo.Tests.Shared
             await TryDisposeInstancesAsync();
         }
 
+        public void ResetCoordinatorReconnectPause()
+        {
+            foreach (var client in _spawnedClients)
+            {
+                if (client is IInternalStreamVideoClient internalClient)
+                {
+                    internalClient.InternalLowLevelClient?.SetCoordinatorReconnectPausedForTests(false);
+                }
+            }
+        }
+
         public Task LeaveAllActiveCallsAsync()
         {
             var tasks = new List<Task>();

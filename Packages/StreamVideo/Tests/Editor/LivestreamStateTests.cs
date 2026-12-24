@@ -1063,12 +1063,16 @@ namespace StreamVideo.Tests.Editor
 
             private Task<HttpResponse> HandleHttpRequest(HttpMethodType method, Uri uri)
             {
+                var segments = uri.AbsolutePath.Trim('/').Split('/');
                 if ((method == HttpMethodType.Get || method == HttpMethodType.Post) &&
-                    uri.AbsolutePath.Contains("/video/call/"))
+                    segments.Length == 4 &&
+                    segments[0] == "video" &&
+                    segments[1] == "call" &&
+                    !string.IsNullOrEmpty(segments[2]) &&
+                    !string.IsNullOrEmpty(segments[3]))
                 {
-                    var segments = uri.AbsolutePath.TrimEnd('/').Split('/');
-                    var callId = segments[segments.Length - 1];
-                    var callType = segments[segments.Length - 2];
+                    var callType = segments[2];
+                    var callId = segments[3];
                     if (method == HttpMethodType.Get)
                     {
                         RequestedGetCallIds.Add(callId);

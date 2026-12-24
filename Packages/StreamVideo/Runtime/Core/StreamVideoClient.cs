@@ -146,11 +146,11 @@ namespace StreamVideo.Core
             CancellationToken cancellationToken)
         {
             //StreamTodo: validate input
-            var sessionGeneration = _watchSessionGeneration;
+            var sessionGeneration = Volatile.Read(ref _watchSessionGeneration);
             var callData
                 = await InternalLowLevelClient.InternalVideoClientApi.GetCallAsync(callType, callId,
                     new GetOrCreateCallRequestInternalDTO(), cancellationToken);
-            if (sessionGeneration != _watchSessionGeneration || Volatile.Read(ref _disposed) != 0)
+            if (sessionGeneration != Volatile.Read(ref _watchSessionGeneration) || Volatile.Read(ref _disposed) != 0)
             {
                 return null;
             }
@@ -171,11 +171,11 @@ namespace StreamVideo.Core
             CancellationToken cancellationToken)
         {
             //StreamTodo: validate input
-            var sessionGeneration = _watchSessionGeneration;
+            var sessionGeneration = Volatile.Read(ref _watchSessionGeneration);
             var callData
                 = await InternalLowLevelClient.InternalVideoClientApi.GetOrCreateCallAsync(callType, callId,
                     new GetOrCreateCallRequestInternalDTO(), cancellationToken);
-            if (sessionGeneration != _watchSessionGeneration || Volatile.Read(ref _disposed) != 0)
+            if (sessionGeneration != Volatile.Read(ref _watchSessionGeneration) || Volatile.Read(ref _disposed) != 0)
             {
                 return null;
             }
@@ -976,8 +976,8 @@ namespace StreamVideo.Core
             }
 
             _lastConnectedConnectionId = connectionId;
-            _watchConnectionGeneration++;
-            RestoreWatchedCalls(_watchConnectionGeneration);
+            var connectionGeneration = Interlocked.Increment(ref _watchConnectionGeneration);
+            RestoreWatchedCalls(connectionGeneration);
         }
 
         private void OnInternalCallCreatedEvent(CallCreatedEventInternalDTO eventData)
@@ -1262,7 +1262,7 @@ namespace StreamVideo.Core
         private void OnLowLevelClientDisconnected()
         {
             _lastConnectedConnectionId = null;
-            _watchConnectionGeneration++;
+            Interlocked.Increment(ref _watchConnectionGeneration);
             Disconnected.SafeInvoke(DisconnectReason.CoordinatorWsDisconnected, _logs);
         }
 
@@ -1321,8 +1321,8 @@ namespace StreamVideo.Core
 
         private void ClearWatchedCalls()
         {
-            _watchSessionGeneration++;
-            _watchConnectionGeneration++;
+            Interlocked.Increment(ref _watchSessionGeneration);
+            Interlocked.Increment(ref _watchConnectionGeneration);
             _lastConnectedConnectionId = null;
             _watchedCallCids.Clear();
         }
@@ -1359,7 +1359,7 @@ namespace StreamVideo.Core
             var response = await InternalLowLevelClient.InternalVideoClientApi.GetCallAsync(
                 callType, callId, new GetOrCreateCallRequestInternalDTO(), CancellationToken.None);
 
-            if (connectionGeneration != _watchConnectionGeneration ||
+            if (connectionGeneration != Volatile.Read(ref _watchConnectionGeneration) ||
                 Volatile.Read(ref _disposed) != 0 ||
                 !IsConnected ||
                 userId != ((IAuthProvider)InternalLowLevelClient).UserId ||

@@ -115,30 +115,38 @@ namespace StreamVideo.Core
             bool notify, JoinCallOptions options, CancellationToken cancellationToken);
         
         /// <summary>
-        /// Gets <see cref="IStreamCall"/> information without joining it. Will return null if the call doesn't exist
+        /// Gets <see cref="IStreamCall"/> information without joining it. Returns null if the call doesn't exist,
+        /// or if <see cref="DisconnectAsync"/>, switching to another user, or <see cref="IDisposable.Dispose"/>
+        /// happens while the request is in flight.
         /// </summary>
         Task<IStreamCall> GetCallAsync(StreamCallType callType, string callId);
         
         /// <summary>
-        /// Gets <see cref="IStreamCall"/> information without joining it. Will return null if the call doesn't exist
+        /// Gets <see cref="IStreamCall"/> information without joining it. Returns null if the call doesn't exist,
+        /// or if <see cref="DisconnectAsync"/>, switching to another user, or <see cref="IDisposable.Dispose"/>
+        /// happens while the request is in flight.
         /// </summary>
         Task<IStreamCall> GetCallAsync(StreamCallType callType, string callId,
             CancellationToken cancellationToken);
 
         /// <summary>
         /// Get a call with a specified Type and ID. If such a call doesn't exist, it will be created.
+        /// Returns null if <see cref="DisconnectAsync"/>, switching to another user, or <see cref="IDisposable.Dispose"/>
+        /// happens while the request is in flight.
         /// </summary>
         /// <param name="callType">Call type - this defines the permissions and other settings for the call. Read more in the <a href="https://getstream.io/video/docs/unity/guides/call-types/">Call Types Docs</a></param>
         /// <param name="callId">Call ID</param>
-        /// <returns>Call object of type: <see cref="IStreamCall"/></returns>
+        /// <returns>Call object of type <see cref="IStreamCall"/>, or null if the session ended or switched before the request completed.</returns>
         Task<IStreamCall> GetOrCreateCallAsync(StreamCallType callType, string callId);
         
         /// <summary>
         /// Get a call with a specified Type and ID. If such a call doesn't exist, it will be created.
+        /// Returns null if <see cref="DisconnectAsync"/>, switching to another user, or <see cref="IDisposable.Dispose"/>
+        /// happens while the request is in flight.
         /// </summary>
         /// <param name="callType">Call type - this defines the permissions and other settings for the call. Read more in the <a href="https://getstream.io/video/docs/unity/guides/call-types/">Call Types Docs</a></param>
         /// <param name="callId">Call ID</param>
-        /// <returns>Call object of type: <see cref="IStreamCall"/></returns>
+        /// <returns>Call object of type <see cref="IStreamCall"/>, or null if the session ended or switched before the request completed.</returns>
         Task<IStreamCall> GetOrCreateCallAsync(StreamCallType callType, string callId, CancellationToken cancellationToken);
 
         /// <summary>

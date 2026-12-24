@@ -150,8 +150,13 @@ namespace StreamVideo.Core
             var callData
                 = await InternalLowLevelClient.InternalVideoClientApi.GetCallAsync(callType, callId,
                     new GetOrCreateCallRequestInternalDTO(), cancellationToken);
+            if (sessionGeneration != _watchSessionGeneration || Volatile.Read(ref _disposed) != 0)
+            {
+                return null;
+            }
+
             var call = _cache.TryCreateOrUpdate(callData);
-            if (sessionGeneration == _watchSessionGeneration && IsWatchSessionActive())
+            if (IsWatchSessionActive())
             {
                 TrackWatchedCall(call);
             }
@@ -170,9 +175,14 @@ namespace StreamVideo.Core
             var callData
                 = await InternalLowLevelClient.InternalVideoClientApi.GetOrCreateCallAsync(callType, callId,
                     new GetOrCreateCallRequestInternalDTO(), cancellationToken);
+            if (sessionGeneration != _watchSessionGeneration || Volatile.Read(ref _disposed) != 0)
+            {
+                return null;
+            }
+
             //StreamTodo: what if null?
             var call = _cache.TryCreateOrUpdate(callData);
-            if (sessionGeneration == _watchSessionGeneration && IsWatchSessionActive())
+            if (IsWatchSessionActive())
             {
                 TrackWatchedCall(call);
             }
@@ -234,9 +244,9 @@ namespace StreamVideo.Core
         public async Task<IStreamVideoUser> ConnectUserAsync(AuthCredentials credentials,
             CancellationToken cancellationToken)
         {
-            if (InternalLowLevelClient.ConnectionState.IsValidToConnect())
+            if (!credentials.IsAnyEmpty())
             {
-                ClearWatchedCalls();
+                ClearWatchedCallsIfSwitchingUser(credentials.ApiKey, credentials.UserId);
             }
 
             await InternalLowLevelClient.ConnectUserAsync(credentials, cancellationToken);
@@ -249,9 +259,9 @@ namespace StreamVideo.Core
         public async Task<IStreamVideoUser> ConnectUserAsync(string apiKey, string userId,
             ITokenProvider tokenProvider, CancellationToken cancellationToken)
         {
-            if (InternalLowLevelClient.ConnectionState.IsValidToConnect())
+            if (tokenProvider != null && !string.IsNullOrEmpty(apiKey) && !string.IsNullOrEmpty(userId))
             {
-                ClearWatchedCalls();
+                ClearWatchedCallsIfSwitchingUser(apiKey, userId);
             }
 
             await InternalLowLevelClient.ConnectUserAsync(apiKey, userId, tokenProvider, cancellationToken);
@@ -1290,6 +1300,22 @@ namespace StreamVideo.Core
             if (!string.IsNullOrEmpty(cid))
             {
                 _watchedCallCids.Remove(cid);
+            }
+        }
+
+        private void ClearWatchedCallsIfSwitchingUser(string apiKey, string userId)
+        {
+            if (!InternalLowLevelClient.ConnectionState.IsValidToConnect())
+            {
+                return;
+            }
+
+            var authProvider = (IAuthProvider)InternalLowLevelClient;
+            var hasPreviousUser = !string.IsNullOrEmpty(authProvider.UserId) ||
+                                  !string.IsNullOrEmpty(authProvider.ApiKey);
+            if (hasPreviousUser && (authProvider.UserId != userId || authProvider.ApiKey != apiKey))
+            {
+                ClearWatchedCalls();
             }
         }
 

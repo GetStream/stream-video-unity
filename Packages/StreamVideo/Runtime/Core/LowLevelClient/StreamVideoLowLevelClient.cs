@@ -330,6 +330,9 @@ namespace StreamVideo.Core.LowLevelClient
         internal void DropCoordinatorConnectionForTests(string reason)
             => _coordinatorWS.DropConnection(reason);
 
+        internal void SetCoordinatorReconnectPausedForTests(bool paused)
+            => _coordinatorWS.PauseReconnectForTests = paused;
+
         //internal Task StopCallSessionAsync() => RtcSession.StopAsync(); //StreamTodo: remove
 
         private const string DefaultStreamAuthType = "jwt";

@@ -151,12 +151,24 @@ namespace StreamVideo.Tests.Runtime
             Assert.That(previousConnectionId, Is.Not.Null.And.Not.Empty,
                 "The waiting viewer must have a coordinator connection ID before dropping.");
 
-            viewerLowLevel.DropCoordinatorConnectionForTests("Test reconnect watch restore");
-            Assert.That(viewer.Client.IsConnected, Is.False,
-                "Dropping the coordinator socket must disconnect the waiting viewer before go-live.");
+            viewerLowLevel.SetCoordinatorReconnectPausedForTests(true);
+            try
+            {
+                viewerLowLevel.DropCoordinatorConnectionForTests("Test reconnect watch restore");
+                Assert.That(viewer.Client.IsConnected, Is.False,
+                    "Dropping the coordinator socket must disconnect the waiting viewer before go-live.");
 
-            await hostCall.GoLiveAsync();
-            Assert.That(hostCall.Backstage, Is.False, "GoLiveAsync must apply the response immediately.");
+                await hostCall.GoLiveAsync();
+                Assert.That(hostCall.Backstage, Is.False, "GoLiveAsync must apply the response immediately.");
+                Assert.That(viewer.Client.IsConnected, Is.False,
+                    "The waiting viewer must remain disconnected while go-live completes so restore is tested deterministically.");
+                Assert.That(watched.Backstage, Is.True,
+                    "A disconnected waiting viewer must not receive go-live before reconnecting.");
+            }
+            finally
+            {
+                viewerLowLevel.SetCoordinatorReconnectPausedForTests(false);
+            }
 
             await WaitForConditionAsync(
                 () => viewer.Client.IsConnected &&

@@ -358,6 +358,31 @@ namespace StreamVideo.Tests.Editor
             => When_stale_watch_restore_completes_after_new_connection_expect_response_ignored_Async()
                 .RunAsIEnumerator();
 
+        [UnityTest]
+        public IEnumerator When_same_user_reconnects_via_connect_user_after_drop_expect_watched_calls_restored()
+            => When_same_user_reconnects_via_connect_user_after_drop_expect_watched_calls_restored_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_different_user_connects_after_drop_expect_watched_calls_cleared()
+            => When_different_user_connects_after_drop_expect_watched_calls_cleared_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_same_user_reconnects_after_explicit_disconnect_expect_watched_calls_not_restored()
+            => When_same_user_reconnects_after_explicit_disconnect_expect_watched_calls_not_restored_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_stale_get_call_completes_after_session_switch_expect_cache_not_overwritten()
+            => When_stale_get_call_completes_after_session_switch_expect_cache_not_overwritten_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_stale_get_or_create_call_completes_after_session_switch_expect_cache_not_overwritten()
+            => When_stale_get_or_create_call_completes_after_session_switch_expect_cache_not_overwritten_Async()
+                .RunAsIEnumerator();
+
         [Test]
         public void When_join_ahead_viewer_receives_backstage_call_updated_expect_viewer_stays_joined()
         {
@@ -567,6 +592,136 @@ namespace StreamVideo.Tests.Editor
                 "A stale watch restore must not raise LiveStarted.");
         }
 
+        private async Task When_same_user_reconnects_via_connect_user_after_drop_expect_watched_calls_restored_Async()
+        {
+            using var harness = new LivestreamClientHarness();
+            await harness.ConnectUserAsync("viewer-1", "conn-1");
+
+            harness.SetGetCallResponse("livestream", "call-same-user", backstage: true);
+            var watched = await harness.Client.GetCallAsync(StreamCallType.Livestream, "call-same-user");
+            Assert.That(watched.Backstage, Is.True);
+
+            var updatedCount = 0;
+            var liveStartedCount = 0;
+            watched.Updated += () => updatedCount++;
+            watched.LiveStarted += () => liveStartedCount++;
+
+            harness.SimulateCoordinatorDropIntoWaitToReconnect();
+            Assert.That(((IInternalStreamVideoClient)harness.Client).InternalLowLevelClient.ConnectionState,
+                Is.EqualTo(ConnectionState.WaitToReconnect),
+                "An unexpected drop must enter WaitToReconnect before caller-initiated reconnect.");
+
+            harness.RequestedGetCallIds.Clear();
+            harness.SetGetCallResponse("livestream", "call-same-user", backstage: false);
+            await harness.ConnectUserAsync("viewer-1", "conn-2");
+            await Task.Yield();
+
+            Assert.That(harness.RequestedGetCallIds, Is.EqualTo(new[] { "call-same-user" }),
+                "Same-user ConnectUserAsync during WaitToReconnect must preserve and restore watched calls.");
+            Assert.That(watched.Backstage, Is.False,
+                "Restored watch after same-user ConnectUserAsync must apply the live state.");
+            Assert.That(updatedCount, Is.EqualTo(1),
+                "Restored watch after same-user ConnectUserAsync must raise Updated.");
+            Assert.That(liveStartedCount, Is.EqualTo(1),
+                "Restored watch after same-user ConnectUserAsync must raise LiveStarted.");
+        }
+
+        private async Task When_different_user_connects_after_drop_expect_watched_calls_cleared_Async()
+        {
+            using var harness = new LivestreamClientHarness();
+            await harness.ConnectUserAsync("viewer-1", "conn-1");
+
+            harness.SetGetCallResponse("livestream", "call-old-user", backstage: true);
+            await harness.Client.GetCallAsync(StreamCallType.Livestream, "call-old-user");
+
+            harness.SimulateCoordinatorDropIntoWaitToReconnect();
+            harness.RequestedGetCallIds.Clear();
+
+            await harness.ConnectUserAsync("viewer-2", "conn-2");
+            await Task.Yield();
+
+            Assert.That(harness.RequestedGetCallIds, Is.Empty,
+                "Connecting a different user after a drop must clear the previous user's watched calls.");
+        }
+
+        private async Task When_same_user_reconnects_after_explicit_disconnect_expect_watched_calls_not_restored_Async()
+        {
+            using var harness = new LivestreamClientHarness();
+            await harness.ConnectUserAsync("viewer-1", "conn-1");
+
+            harness.SetGetCallResponse("livestream", "call-after-disconnect", backstage: true);
+            await harness.Client.GetCallAsync(StreamCallType.Livestream, "call-after-disconnect");
+
+            await harness.Client.DisconnectAsync();
+            harness.RequestedGetCallIds.Clear();
+
+            await harness.ConnectUserAsync("viewer-1", "conn-2");
+            await Task.Yield();
+
+            Assert.That(harness.RequestedGetCallIds, Is.Empty,
+                "Explicit DisconnectAsync must clear watched calls even when the same user reconnects later.");
+        }
+
+        private async Task When_stale_get_call_completes_after_session_switch_expect_cache_not_overwritten_Async()
+        {
+            using var harness = new LivestreamClientHarness();
+            await harness.ConnectUserAsync("host-1", "conn-1");
+
+            var staleResponseTcs = new TaskCompletionSource<HttpResponse>();
+            harness.NextGetCallTask = staleResponseTcs.Task;
+            var staleGetTask = harness.Client.GetCallAsync(StreamCallType.Livestream, "call-shared");
+
+            await harness.Client.DisconnectAsync();
+            await harness.ConnectUserAsync("viewer-2", "conn-2");
+
+            harness.SetGetCallResponse("livestream", "call-shared", backstage: true);
+            var currentCall = await harness.Client.GetCallAsync(StreamCallType.Livestream, "call-shared");
+            Assert.That(currentCall.Backstage, Is.True);
+            Assert.That(currentCall.HasPermissions(OwnCapability.JoinBackstage), Is.False);
+
+            staleResponseTcs.SetResult(harness.CreateGetCallHttpResponse(
+                "livestream", "call-shared", backstage: false,
+                new List<OwnCapabilityInternalEnumDTO> { OwnCapabilityInternalEnumDTO.Join_Backstage }));
+            var staleResult = await staleGetTask;
+
+            Assert.That(staleResult, Is.Null,
+                "A stale GetCallAsync completing after disconnect/user switch must return null.");
+            Assert.That(currentCall.Backstage, Is.True,
+                "A stale GetCallAsync response must not overwrite the next session's cached Backstage state.");
+            Assert.That(currentCall.HasPermissions(OwnCapability.JoinBackstage), Is.False,
+                "A stale GetCallAsync response must not overwrite the next session's cached capabilities.");
+        }
+
+        private async Task When_stale_get_or_create_call_completes_after_session_switch_expect_cache_not_overwritten_Async()
+        {
+            using var harness = new LivestreamClientHarness();
+            await harness.ConnectUserAsync("host-1", "conn-1");
+
+            var staleResponseTcs = new TaskCompletionSource<HttpResponse>();
+            harness.NextGetCallTask = staleResponseTcs.Task;
+            var staleGetOrCreateTask = harness.Client.GetOrCreateCallAsync(StreamCallType.Livestream, "call-shared-create");
+
+            await harness.Client.DisconnectAsync();
+            await harness.ConnectUserAsync("viewer-2", "conn-2");
+
+            harness.SetGetCallResponse("livestream", "call-shared-create", backstage: true);
+            var currentCall = await harness.Client.GetCallAsync(StreamCallType.Livestream, "call-shared-create");
+            Assert.That(currentCall.Backstage, Is.True);
+            Assert.That(currentCall.HasPermissions(OwnCapability.JoinBackstage), Is.False);
+
+            staleResponseTcs.SetResult(harness.CreateGetOrCreateCallHttpResponse(
+                "livestream", "call-shared-create", backstage: false,
+                new List<OwnCapabilityInternalEnumDTO> { OwnCapabilityInternalEnumDTO.Join_Backstage }));
+            var staleResult = await staleGetOrCreateTask;
+
+            Assert.That(staleResult, Is.Null,
+                "A stale GetOrCreateCallAsync completing after disconnect/user switch must return null.");
+            Assert.That(currentCall.Backstage, Is.True,
+                "A stale GetOrCreateCallAsync response must not overwrite the next session's cached Backstage state.");
+            Assert.That(currentCall.HasPermissions(OwnCapability.JoinBackstage), Is.False,
+                "A stale GetOrCreateCallAsync response must not overwrite the next session's cached capabilities.");
+        }
+
         private static StreamCall CreateCall()
         {
             var cache = Substitute.For<ICache>();
@@ -749,6 +904,13 @@ namespace StreamVideo.Tests.Editor
                 await connectTask;
             }
 
+            public void SimulateCoordinatorDropIntoWaitToReconnect()
+            {
+                _wsConnected = false;
+                _coordinatorWs.Disconnected += Raise.Event<Action>();
+                Client.Update();
+            }
+
             public void ReconnectCoordinator(string newConnectionId)
             {
                 _nextConnectionId = newConnectionId;
@@ -765,13 +927,26 @@ namespace StreamVideo.Tests.Editor
                 _getCallBackstageById[callId] = (callType, backstage);
             }
 
-            public HttpResponse CreateGetCallHttpResponse(string callType, string callId, bool backstage)
+            public HttpResponse CreateGetCallHttpResponse(string callType, string callId, bool backstage,
+                List<OwnCapabilityInternalEnumDTO> ownCapabilities = null)
             {
                 var dto = new GetCallResponseInternalDTO
                 {
                     Call = CreateCallDto(callType, callId, backstage),
                     Members = new List<MemberResponseInternalDTO>(),
-                    OwnCapabilities = new List<OwnCapabilityInternalEnumDTO>()
+                    OwnCapabilities = ownCapabilities ?? new List<OwnCapabilityInternalEnumDTO>()
+                };
+                return new HttpResponse(true, 200, _serializer.Serialize(dto));
+            }
+
+            public HttpResponse CreateGetOrCreateCallHttpResponse(string callType, string callId, bool backstage,
+                List<OwnCapabilityInternalEnumDTO> ownCapabilities = null)
+            {
+                var dto = new GetOrCreateCallResponseInternalDTO
+                {
+                    Call = CreateCallDto(callType, callId, backstage),
+                    Members = new List<MemberResponseInternalDTO>(),
+                    OwnCapabilities = ownCapabilities ?? new List<OwnCapabilityInternalEnumDTO>()
                 };
                 return new HttpResponse(true, 200, _serializer.Serialize(dto));
             }
@@ -888,12 +1063,16 @@ namespace StreamVideo.Tests.Editor
 
             private Task<HttpResponse> HandleHttpRequest(HttpMethodType method, Uri uri)
             {
-                if (method == HttpMethodType.Get && uri.AbsolutePath.Contains("/video/call/"))
+                if ((method == HttpMethodType.Get || method == HttpMethodType.Post) &&
+                    uri.AbsolutePath.Contains("/video/call/"))
                 {
                     var segments = uri.AbsolutePath.TrimEnd('/').Split('/');
                     var callId = segments[segments.Length - 1];
                     var callType = segments[segments.Length - 2];
-                    RequestedGetCallIds.Add(callId);
+                    if (method == HttpMethodType.Get)
+                    {
+                        RequestedGetCallIds.Add(callId);
+                    }
 
                     if (NextGetCallTask != null)
                     {
@@ -903,7 +1082,9 @@ namespace StreamVideo.Tests.Editor
                     }
 
                     var backstage = _getCallBackstageById.TryGetValue(callId, out var entry) && entry.Backstage;
-                    return Task.FromResult(CreateGetCallHttpResponse(callType, callId, backstage));
+                    return Task.FromResult(method == HttpMethodType.Post
+                        ? CreateGetOrCreateCallHttpResponse(callType, callId, backstage)
+                        : CreateGetCallHttpResponse(callType, callId, backstage));
                 }
 
                 return Task.FromResult(new HttpResponse(true, 200, "{}"));

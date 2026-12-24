@@ -68,6 +68,8 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
         public double? NextReconnectTime => _reconnectScheduler.NextReconnectTime;
 
+        internal bool PauseReconnectForTests { get; set; }
+
         public void Update()
         {
             // Background socket exceptions are queued until this runs. Nothing else calls it.
@@ -88,7 +90,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
         private void TryToReconnect()
         {
-            if (!ConnectionState.IsValidToConnect() || !NextReconnectTime.HasValue)
+            if (PauseReconnectForTests || !ConnectionState.IsValidToConnect() || !NextReconnectTime.HasValue)
             {
                 return;
             }

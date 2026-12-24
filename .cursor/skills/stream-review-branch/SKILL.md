@@ -142,7 +142,7 @@ Evaluate whether tests:
 - Would fail if the implementation were removed or broken.
 - Cover affected platforms or clearly identify platform coverage gaps.
 
-Run the most relevant available tests and static checks when practical. Do not claim safety from tests that were not run. State exactly what was and was not verified.
+Perform static verification and check the PR's GitHub Actions CI status when available. Do not run local Unity builds or local test runs unless explicitly requested. Do not claim safety from checks that were not run. State exactly what was and was not verified, and include a concise Build Request if local or device builds are needed before merge.
 
 ## Finding Quality
 

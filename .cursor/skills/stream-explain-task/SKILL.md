@@ -82,6 +82,10 @@ Within this conversation, responses such as "ok", "approved",
 "go ahead", or "implement" constitute explicit approval
 to proceed with Phase 4.
 
+If the investigation was long, recommend compacting context (`/compact`)
+or executing Phase 4 in a fresh conversation once approved so
+implementation does not carry full investigation history on every turn.
+
 If I ask questions or request adjustments, continue the
 discussion without implementing anything until approved.
 
@@ -98,11 +102,15 @@ After approval, proceed autonomously:
 6. Implement the approved solution.
 7. Follow existing project conventions and patterns.
 8. Add or update appropriate tests.
-9. Run relevant tests, linting, and type checks.
-10. Perform a thorough self-review of the complete diff.
-11. Fix any discovered issues and repeat validation.
+9. Run cheap static checks (`.asmdef` boundaries, `#if` guards,
+   oldest-supported Unity API/C# compatibility, `DocsCodeSamples/`
+   references, `link.xml`, and new `.meta` file requirements). Do not run
+   local Unity builds or local tests unless explicitly requested.
+10. Perform a focused self-review of the complete diff.
+11. Fix any discovered issues.
 12. Commit and push the changes.
-13. Create a pull request referencing the original task.
+13. Create a pull request referencing the original task so GitHub Actions
+    CI runs the test matrix.
 
 Do not request additional confirmation for routine
 implementation, commits, pushes, or PR creation.
@@ -117,7 +125,8 @@ approval for the revised approach.
 Report:
 - What was implemented.
 - Any deviations from the approved solution.
-- Tests and validation results.
+- Static checks performed, CI status (or triggered PR checks), and a
+  concise Build Request if local/device builds are required.
 - Known limitations or unresolved concerns.
 - Worktree path and branch name.
 - Pull request URL.

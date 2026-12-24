@@ -153,12 +153,20 @@ expected. Do not commit the rebuild in the native repo.
 Rebuild from the native worktree root, Android first, then iOS. The
 scripts share `Plugin~/build` and the platform unzip tracker, so they
 must not run at the same time. Release is the default. Do not pass
-`debug` or `profile`.
+`debug` or `profile`. When a lightweight/fast subagent is available,
+delegate the rebuild to it. Always redirect stdout and stderr to log
+files (or use a quiet build wrapper) so build output does not flood
+context — on exit 0 do **not** read the build logs; on failure inspect
+only the error lines and log tail:
 
 ```bash
-bash BuildScripts~/build_plugin_android.sh
-bash BuildScripts~/build_plugin_ios.sh
+bash BuildScripts~/build_plugin_android.sh > /tmp/webrtc-android-build-<stamp>.log 2>&1
+bash BuildScripts~/build_plugin_ios.sh > /tmp/webrtc-ios-build-<stamp>.log 2>&1
 ```
+
+If the user prefers to run the native builds themselves, stop after
+step 3, provide the exact worktree path and commands above, and resume
+at step 5 once the binaries are rebuilt.
 
 Run them from the worktree root. `$(pwd)` in those scripts is the repo
 root, not `BuildScripts~`.

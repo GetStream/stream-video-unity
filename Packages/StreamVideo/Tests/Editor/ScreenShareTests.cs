@@ -345,6 +345,9 @@ namespace StreamVideo.Tests.Editor
             await DrainSfuRpcsAsync();
         }
 
+        // Controller-only guard test: real Android/iOS capturers cancel stale starts themselves,
+        // so this uses CompleteStoppedStart to verify ScreenShareController does not tear down a
+        // newer share if any IScreenShareCapturer implementation resolves a stale start cleanly.
         [UnityTest]
         public IEnumerator When_stale_start_succeeds_after_newer_start_expect_newer_share_kept()
             => When_stale_start_succeeds_after_newer_start_expect_newer_share_kept_Async().RunAsIEnumerator();
@@ -607,6 +610,7 @@ namespace StreamVideo.Tests.Editor
             public Texture CaptureTexture => null;
             public bool IsShareAudioActive => false;
             public bool HoldStart { get; set; }
+            // Simulates an IScreenShareCapturer whose stale StartAsync resolves without throwing after Stop().
             public bool CompleteStoppedStart { get; set; }
             public int StartCount { get; private set; }
             public int StopCount { get; private set; }

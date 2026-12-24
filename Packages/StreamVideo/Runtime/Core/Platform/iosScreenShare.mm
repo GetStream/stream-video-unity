@@ -46,6 +46,8 @@ static uint8_t *latestFrame = nullptr;
 static size_t latestFrameBytes = 0;
 static uint8_t *stagingFrame = nullptr;
 static size_t stagingFrameBytes = 0;
+static uint8_t *argbScratch = nullptr;
+static size_t argbScratchBytes = 0;
 
 // Main-queue-only ReplayKit control-plane state.
 static bool recorderTouched = false;
@@ -123,6 +125,9 @@ static void ClearFrame()
         free(stagingFrame);
         stagingFrame = nullptr;
         stagingFrameBytes = 0;
+        free(argbScratch);
+        argbScratch = nullptr;
+        argbScratchBytes = 0;
     }
 }
 
@@ -542,8 +547,7 @@ static bool CopyPackedRgbaFromBgra(CVPixelBufferRef pixelBuffer, uint8_t *packed
 static bool ConvertBiPlanarToRgba(CVPixelBufferRef pixelBuffer, uint8_t *packed, size_t width, size_t height,
     bool fullRange)
 {
-    if (CVPixelBufferGetPlaneCount(pixelBuffer) < 2 || width < 2 || height < 2
-        || (width & 1) != 0 || (height & 1) != 0)
+    if (CVPixelBufferGetPlaneCount(pixelBuffer) < 2 || width == 0 || height == 0)
     {
         return false;
     }
@@ -556,8 +560,8 @@ static bool ConvertBiPlanarToRgba(CVPixelBufferRef pixelBuffer, uint8_t *packed,
     size_t uvHeight = CVPixelBufferGetHeightOfPlane(pixelBuffer, 1);
     size_t yStride = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0);
     size_t uvStride = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 1);
-    size_t requiredUvWidth = width / 2;
-    size_t requiredUvHeight = height / 2;
+    size_t requiredUvWidth = (width + 1) / 2;
+    size_t requiredUvHeight = (height + 1) / 2;
     if (yBase == nullptr || uvBase == nullptr || yWidth < width || yHeight < height
         || uvWidth < requiredUvWidth || uvHeight < requiredUvHeight
         || yStride < width || uvStride < requiredUvWidth * 2)
@@ -565,8 +569,15 @@ static bool ConvertBiPlanarToRgba(CVPixelBufferRef pixelBuffer, uint8_t *packed,
         return false;
     }
 
+    uint8_t *argb = EnsureBuffer(&argbScratch, &argbScratchBytes, width * height * 4);
+    if (argb == nullptr)
+    {
+        return false;
+    }
+
     vImage_Buffer yBuffer = { yBase, height, width, yStride };
     vImage_Buffer uvBuffer = { uvBase, requiredUvHeight, requiredUvWidth, uvStride };
+    vImage_Buffer argbBuffer = { argb, height, width, width * 4 };
     vImage_Buffer packedBuffer = { packed, height, width, width * 4 };
     vImage_YpCbCrPixelRange pixelRange = {};
     if (fullRange)
@@ -601,16 +612,24 @@ static bool ConvertBiPlanarToRgba(CVPixelBufferRef pixelBuffer, uint8_t *packed,
         kvImageNoFlags);
     if (conversionError == kvImageNoError)
     {
-        // vImage ARGB8888 is byte-order [A, R, G, B] (endian-independent; see vImage/Conversion.h).
-        // Permute directly to Unity TextureFormat.RGBA32 byte-order [R, G, B, A] in one pass.
-        const uint8_t permuteMap[4] = { 1, 2, 3, 0 };
         conversionError = vImageConvert_420Yp8_CbCr8ToARGB8888(
             &yBuffer,
             &uvBuffer,
-            &packedBuffer,
+            &argbBuffer,
             &conversionInfo,
-            permuteMap,
+            nullptr,
             255,
+            kvImageNoFlags);
+    }
+
+    if (conversionError == kvImageNoError)
+    {
+        // vImage ARGB8888 stores channels in memory as [A, R, G, B]; permute to Unity RGBA32 [R, G, B, A].
+        const uint8_t permuteMap[4] = { 1, 2, 3, 0 };
+        conversionError = vImagePermuteChannels_ARGB8888(
+            &argbBuffer,
+            &packedBuffer,
+            permuteMap,
             kvImageNoFlags);
     }
 
@@ -646,11 +665,6 @@ static void ResolveCaptureDimensions(CVPixelBufferRef pixelBuffer, size_t *width
         {
             resolvedHeight = uvHeight * 2;
         }
-        // vImageConvert_420Yp8_CbCr8ToARGB8888 reads 2x2 luma blocks (pairs of rows),
-        // so odd heights (e.g. landscape 2436x1125 / 2556x1179) overread the Y plane.
-        // Crop 1 pixel to even instead of dropping or overreading odd-sized frames.
-        resolvedWidth &= ~(size_t)1;
-        resolvedHeight &= ~(size_t)1;
     }
 
     *width = resolvedWidth;

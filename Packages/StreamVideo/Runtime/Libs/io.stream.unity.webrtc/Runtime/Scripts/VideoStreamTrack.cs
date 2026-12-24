@@ -158,6 +158,8 @@ namespace Unity.WebRTC
 
         /// <summary>
         ///     Pushes a top-down RGBA frame directly into an external video track created with <see cref="CreateExternal"/>.
+        ///     When <paramref name="timestampUs"/> is greater than zero, the capture timestamp in microseconds is aligned
+        ///     to WebRTC's clock; pass 0 to stamp with the current time.
         /// </summary>
         public bool PushRgbaFrame(IntPtr rgba, int rowStride, int width, int height, long timestampUs = 0)
         {
@@ -343,7 +345,8 @@ namespace Unity.WebRTC
                 return;
             }
 
-            if (self != IntPtr.Zero && !WebRTC.Context.IsNull)
+            var context = WebRTC.Context;
+            if (self != IntPtr.Zero && context != null && !context.IsNull)
             {
                 m_renderer?.Dispose();
                 m_source?.Dispose();
@@ -352,16 +355,34 @@ namespace Unity.WebRTC
                 {
                     // This buffer is referred from the rendering thread,
                     // so set the delay 100ms to wait the task of another thread.
+                    var dataPtr = m_dataptr;
+                    m_dataptr = IntPtr.Zero;
                     WebRTC.DelayActionOnMainThread(() =>
                     {
-                        Marshal.FreeHGlobal(m_dataptr);
-                        m_dataptr = IntPtr.Zero;
+                        Marshal.FreeHGlobal(dataPtr);
                     }, 0.1f);
                 }
 
                 s_tracks.TryRemove(self, out var value);
+                base.Dispose();
+                return;
             }
-            base.Dispose();
+
+            m_renderer?.Dispose();
+            m_source?.Dispose();
+            if (m_dataptr != IntPtr.Zero)
+            {
+                var dataPtr = m_dataptr;
+                m_dataptr = IntPtr.Zero;
+                Marshal.FreeHGlobal(dataPtr);
+            }
+            if (self != IntPtr.Zero)
+            {
+                s_tracks.TryRemove(self, out _);
+                self = IntPtr.Zero;
+            }
+            this.disposed = true;
+            GC.SuppressFinalize(this);
         }
 
         internal void OnVideoFrameResize(Texture texture)
@@ -413,6 +434,14 @@ namespace Unity.WebRTC
 
         static IntPtr CreateExternalVideoTrack(bool isScreencast, out VideoTrackSource source)
         {
+            // Linux still ships the deferred M116 libwebrtc.so which does not export the external source API.
+            if (Application.platform == RuntimePlatform.LinuxEditor ||
+                Application.platform == RuntimePlatform.LinuxPlayer)
+            {
+                throw new NotSupportedException(
+                    $"External video track sources are not supported on {Application.platform} in Unity WebRTC.");
+            }
+
             var label = Guid.NewGuid().ToString();
             source = new VideoTrackSource(isScreencast);
             return WebRTC.Context.CreateVideoTrack(label, source.GetSelfOrThrow());
@@ -483,7 +512,7 @@ namespace Unity.WebRTC
                 return;
             }
 
-            if (ExternalHandle != 0 && !WebRTC.Context.IsNull)
+            if (ExternalHandle != 0)
             {
                 NativeMethods.VideoSourceUnregisterExternalHandle(ExternalHandle);
                 ExternalHandle = 0;
@@ -499,11 +528,17 @@ namespace Unity.WebRTC
                 WebRTC.DestroyOnMainThread(destTexture_, 0.1f);
             }
 
-            if (self != IntPtr.Zero && !WebRTC.Context.IsNull)
+            var context = WebRTC.Context;
+            if (self != IntPtr.Zero && context != null && !context.IsNull)
             {
                 WebRTC.Table.Remove(self);
+                base.Dispose();
+                return;
             }
-            base.Dispose();
+
+            self = IntPtr.Zero;
+            this.disposed = true;
+            GC.SuppressFinalize(this);
         }
     }
 
@@ -590,10 +625,14 @@ namespace Unity.WebRTC
 
             if (self != IntPtr.Zero)
             {
-                IntPtr trackPtr = track.GetSelfOrThrow();
-                if (trackPtr != IntPtr.Zero)
+                var context = WebRTC.Context;
+                if (context != null && !context.IsNull)
                 {
-                    NativeMethods.VideoTrackRemoveSink(trackPtr, self);
+                    IntPtr trackPtr = track.self;
+                    if (trackPtr != IntPtr.Zero)
+                    {
+                        NativeMethods.VideoTrackRemoveSink(trackPtr, self);
+                    }
                 }
 
                 if (!ReferenceEquals(m_pendingTexture, null))
@@ -611,10 +650,10 @@ namespace Unity.WebRTC
                     TexturePtr = IntPtr.Zero;
                 }
 
-                if (WebRTC.Context != null && !WebRTC.Context.IsNull)
+                if (context != null && !context.IsNull)
                 {
-                    WebRTC.Context.DeleteVideoRenderer(self);
-                    WebRTC.Table.Remove(self);
+                    context.DeleteVideoRenderer(self);
+                    WebRTC.Table?.Remove(self);
                 }
                 self = IntPtr.Zero;
             }

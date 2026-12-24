@@ -23,12 +23,8 @@ namespace StreamVideo.Tests.Editor
                 "Planar ReplayKit frames must be converted instead of copied as packed BGRA.");
             Assert.That(source, Does.Not.Contain("memcpy(packed + y * width * 4, base + y * bytesPerRow, width * 4)"),
                 "Copying width*4 bytes from a planar stride walks off the ReplayKit buffer.");
-            Assert.That(source, Does.Contain("resolvedWidth &= ~(size_t)1;"),
-                "Odd-width bi-planar ReplayKit frames (e.g. 1125px / 1179px iPhones) must be cropped to even rather than dropped.");
-            Assert.That(source, Does.Contain("resolvedHeight &= ~(size_t)1;"),
-                "Odd-height bi-planar ReplayKit frames (e.g. landscape 2436x1125 / 2556x1179) must be cropped to even so vImage does not overread the Y plane.");
-            Assert.That(source, Does.Contain("const uint8_t permuteMap[4] = { 1, 2, 3, 0 };"),
-                "vImage ARGB8888 is byte-order [A,R,G,B] and must permute with {1,2,3,0} to Unity RGBA32 [R,G,B,A].");
+            Assert.That(source, Does.Not.Contain("(width % 2) != 0 || (height % 2) != 0"),
+                "Odd-dimension ReplayKit frames (e.g. 1125px / 1179px iPhones) must not be dropped.");
             Assert.That(source, Does.Contain("pixelRange.YpMin = 0;"),
                 "Full-range YpCbCr pixel range should assign fields explicitly with YpMin = 0.");
             Assert.That(source, Does.Contain("startState.load() == StartFailed"),

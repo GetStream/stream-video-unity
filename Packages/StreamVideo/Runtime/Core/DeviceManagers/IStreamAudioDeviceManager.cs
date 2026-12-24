@@ -99,6 +99,7 @@ namespace StreamVideo.Core.DeviceManagers
         /// Until the app selects a route, default Speaker prefers the loudspeaker and still allows a connected headset.
         /// If a headset is attached, the OS may keep the accessory even after Earpiece is requested.
         /// If Headset was selected and the accessory disconnects, this falls back to Speaker.
+        /// Disposing the manager resets this to Speaker without raising <see cref="SelectedOutputRouteChanged"/>.
         /// Call from the main thread.
         /// </summary>
         AudioOutputRoute SelectedOutputRoute { get; }
@@ -106,6 +107,7 @@ namespace StreamVideo.Core.DeviceManagers
         /// <summary>
         /// Raised when <see cref="SelectedOutputRoute"/> changes, including the Headset disconnect fallback to Speaker.
         /// Selecting the already selected route does not raise this event.
+        /// Disposing the manager resets <see cref="SelectedOutputRoute"/> to Speaker silently without raising this event.
         /// </summary>
         event SelectedOutputRouteChangeHandler SelectedOutputRouteChanged;
 

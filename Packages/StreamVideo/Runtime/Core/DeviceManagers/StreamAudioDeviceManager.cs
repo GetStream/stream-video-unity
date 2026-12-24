@@ -427,7 +427,8 @@ namespace StreamVideo.Core.DeviceManagers
         //StreamTodo: wrap all operations on the Microphone devices + monitor for devices list changes
         //We could also allow to smart pick device -> sample each device and check which of them are actually gathering any input
 
-        private static readonly AudioOutputRoute[] SpeakerOnlyRoutes = { AudioOutputRoute.Speaker };
+        private static readonly IReadOnlyList<AudioOutputRoute> SpeakerOnlyRoutes
+            = Array.AsReadOnly(new[] { AudioOutputRoute.Speaker });
 
         private readonly IMicrophoneAdapter _microphone;
         private readonly Func<float> _getTime;

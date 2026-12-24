@@ -302,6 +302,25 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_disposed_expect_available_output_routes_is_read_only()
+        {
+            var disposedManager = _manager;
+            disposedManager.Dispose();
+            _manager = null;
+
+            var routes = disposedManager.AvailableOutputRoutes;
+            var list = routes as IList<AudioOutputRoute>;
+            if (list != null)
+            {
+                Assert.Throws<NotSupportedException>(() => list[0] = AudioOutputRoute.Earpiece,
+                    "Disposed AvailableOutputRoutes must reject mutation through IList.");
+            }
+
+            Assert.That(disposedManager.AvailableOutputRoutes, Is.EqualTo(new[] { AudioOutputRoute.Speaker }),
+                "Disposed AvailableOutputRoutes must remain Speaker only.");
+        }
+
+        [Test]
         public void When_dispose_called_inside_headset_fallback_during_select_expect_no_further_apply()
         {
             _backend.HeadsetAttached = true;

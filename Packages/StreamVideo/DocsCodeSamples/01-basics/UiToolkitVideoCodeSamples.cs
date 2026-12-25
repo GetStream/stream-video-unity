@@ -9,6 +9,8 @@ namespace StreamVideoDocsCodeSamples._01_basics
     /// Binds a participant video track to a UI Toolkit Image.
     /// Size the element with USS (absolute fill or flex-grow). Otherwise it sizes itself to the texture
     /// and the layout jumps when the incoming resolution changes.
+    /// When the publisher turns video off, the SDK clears <see cref="Image.image"/> back to null; when
+    /// paused by the server (<see cref="IStreamTrack.IsPausedByServer"/>), the last frame remains visible.
     /// </summary>
     internal class UiToolkitVideoCodeSamples : MonoBehaviour
     {

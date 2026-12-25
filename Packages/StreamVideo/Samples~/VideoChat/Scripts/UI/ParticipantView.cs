@@ -66,9 +66,12 @@ namespace StreamVideo.ExampleProject.UI
         // Called by Unity Engine
         protected void Update()
         {
+            _video.enabled = Participant != null && _video.texture != null &&
+                             (!Participant.IsLocalParticipant || Participant.IsVideoEnabled);
+
             if (_screenShareTarget != null)
             {
-                _screenShareTarget.enabled = Participant != null && Participant.IsScreenSharing;
+                _screenShareTarget.enabled = Participant != null && _screenShareTarget.texture != null;
             }
 
             CropVideoToFillRect();

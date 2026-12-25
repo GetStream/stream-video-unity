@@ -27,6 +27,8 @@ namespace StreamVideo.Core.StatefulModels.Tracks
         /// </summary>
         public bool IsPausedByServer => _serverPaused;
 
+        private protected bool IsPublisherEnabled => _publisherEnabled;
+
         internal BaseStreamTrack(MediaStreamTrack track)
         {
             if (track == null)

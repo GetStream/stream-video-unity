@@ -27,8 +27,17 @@ namespace StreamVideo.Core.StatefulModels.Tracks
         /// Calling <c>SetRenderTarget</c> revokes any previous track bound to <paramref name="targetImage"/> and
         /// clears any SDK-owned texture from this track's previous target without touching application-assigned textures.
         /// Call from the main thread. The target is updated when the incoming resolution changes and the texture
-        /// instance is replaced; the previous frame stays visible until the replacement texture is ready. After a
-        /// reconnect the participant receives a new track
+        /// instance is replaced; the previous frame stays visible until the replacement texture is ready.
+        /// When the publisher disables the track (for example, turns off the camera or stops screen sharing), the SDK
+        /// stops assigning frames and clears any SDK-owned texture on the target back to <c>null</c> without replacing
+        /// app-assigned fallback textures. Because a uGUI <see cref="RawImage"/> draws a solid white quad when
+        /// <see cref="RawImage.texture"/> is <c>null</c>, disable the <see cref="RawImage"/> while no texture is
+        /// assigned (for example, <c>rawImage.enabled = rawImage.texture != null</c>).
+        /// When the Stream Server (SFU) pauses the track due to bandwidth constraints
+        /// (<see cref="IStreamTrack.IsPausedByServer"/>), the SDK stops assigning new frames and leaves the last
+        /// rendered frame in place until delivery resumes; check <see cref="IStreamTrack.IsPausedByServer"/> or
+        /// <see cref="IStreamTrack.IsEnabled"/> to show a paused indicator or hide the surface.
+        /// After a reconnect the participant receives a new track
         /// (<see cref="StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant.TrackAdded"/>), so call <c>SetRenderTarget</c> again.
         /// </remarks>
         /// <param name="targetImage">Image that receives the video. Must not be null.</param>
@@ -58,6 +67,12 @@ namespace StreamVideo.Core.StatefulModels.Tracks
         /// Call from the main thread. <see cref="UnityEngine.UIElements.Image.image"/> stays null until the first
         /// frame. The SDK assigns the new texture instance when the incoming resolution changes and keeps the
         /// previous frame visible until the replacement texture is ready.
+        /// When the publisher disables the track (for example, turns off the camera or stops screen sharing), the SDK
+        /// stops assigning frames and clears any SDK-owned texture on the target back to <c>null</c> without replacing
+        /// app-assigned fallback textures. When the Stream Server (SFU) pauses the track due to bandwidth constraints
+        /// (<see cref="IStreamTrack.IsPausedByServer"/>), the SDK stops assigning new frames and leaves the last
+        /// rendered frame in place until delivery resumes; check <see cref="IStreamTrack.IsPausedByServer"/> or
+        /// <see cref="IStreamTrack.IsEnabled"/> to show a paused indicator or hide the surface.
         /// After a reconnect the participant receives a new track
         /// (<see cref="StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant.TrackAdded"/>), so call <c>SetRenderTarget</c> again.
         /// Set <see cref="UnityEngine.UIElements.Image.scaleMode"/> to <see cref="ScaleMode.ScaleAndCrop"/> and size
@@ -86,6 +101,17 @@ namespace StreamVideo.Core.StatefulModels.Tracks
             base.Update();
 
             if (_isDisposed)
+            {
+                return;
+            }
+
+            if (!IsPublisherEnabled)
+            {
+                ClearOwnedTargetTexture();
+                return;
+            }
+
+            if (IsPausedByServer)
             {
                 return;
             }
@@ -182,6 +208,19 @@ namespace StreamVideo.Core.StatefulModels.Tracks
             if (TargetOwners.TryGetValue(target, out var owner) && ReferenceEquals(owner, this))
             {
                 TargetOwners.Remove(target);
+            }
+        }
+
+        private void ClearOwnedTargetTexture()
+        {
+            if (_targetImage != null && IsOwnedTexture(_targetImage.texture))
+            {
+                ClearRawImage(_targetImage);
+            }
+
+            if (_targetUIToolkitImage != null && IsOwnedTexture(_targetUIToolkitImage.image))
+            {
+                ClearUIToolkitImage(_targetUIToolkitImage);
             }
         }
 

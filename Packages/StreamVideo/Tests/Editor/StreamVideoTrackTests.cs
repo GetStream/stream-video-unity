@@ -911,6 +911,336 @@ namespace StreamVideo.Tests.Editor
             }
         }
 
+        [Test]
+        public void When_publisher_disables_track_expect_raw_image_and_ui_toolkit_targets_cleared()
+        {
+            _track.SetRenderTarget(_rawImage);
+            _track.Update();
+            Assert.That(_rawImage.texture, Is.SameAs(_mediaTrack.Texture),
+                "Precondition: RawImage should show the track texture while publisher is enabled.");
+
+            _track.SetPublisherEnabled(false);
+            _track.Update();
+            Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                "RawImage texture should be cleared to null when the publisher disables the track.");
+
+            _track.SetPublisherEnabled(true);
+            _track.Update();
+            Assert.That(_rawImage.texture, Is.SameAs(_mediaTrack.Texture),
+                "RawImage should resume rendering when the publisher re-enables the track.");
+
+            _track.SetRenderTarget(_uiImage);
+            _track.Update();
+            Assert.That(_uiImage.image, Is.SameAs(_mediaTrack.Texture),
+                "Precondition: UI Toolkit image should show the track texture while publisher is enabled.");
+
+            _track.SetPublisherEnabled(false);
+            _track.Update();
+            Assert.That(ReferenceEquals(_uiImage.image, null), Is.True,
+                "UI Toolkit image should be cleared to null when the publisher disables the track.");
+
+            _track.SetPublisherEnabled(true);
+            _track.Update();
+            Assert.That(_uiImage.image, Is.SameAs(_mediaTrack.Texture),
+                "UI Toolkit image should resume rendering when the publisher re-enables the track.");
+        }
+
+        [Test]
+        public void When_publisher_disables_track_expect_app_fallback_textures_preserved()
+        {
+            var fallback = new Texture2D(16, 16);
+            try
+            {
+                _track.SetRenderTarget(_rawImage);
+                _track.Update();
+                _track.SetPublisherEnabled(false);
+                _track.Update();
+                Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                    "Precondition: SDK-owned RawImage texture should be cleared on publisher disable.");
+
+                _rawImage.texture = fallback;
+                _track.Update();
+                Assert.That(_rawImage.texture, Is.SameAs(fallback),
+                    "RawImage app fallback texture must not be cleared or overwritten while publisher is disabled.");
+
+                _track.SetPublisherEnabled(true);
+                _track.SetPublisherEnabled(false);
+                _track.Update();
+                Assert.That(_rawImage.texture, Is.SameAs(fallback),
+                    "RawImage app fallback texture must remain untouched when publisher disables before SDK writes.");
+
+                _track.SetPublisherEnabled(true);
+                _track.SetRenderTarget(_uiImage);
+                _track.Update();
+                _track.SetPublisherEnabled(false);
+                _track.Update();
+                Assert.That(ReferenceEquals(_uiImage.image, null), Is.True,
+                    "Precondition: SDK-owned UI Toolkit image texture should be cleared on publisher disable.");
+
+                _uiImage.image = fallback;
+                _track.Update();
+                Assert.That(_uiImage.image, Is.SameAs(fallback),
+                    "UI Toolkit app fallback texture must not be cleared or overwritten while publisher is disabled.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(fallback);
+            }
+        }
+
+        [Test]
+        public void When_publisher_disables_track_while_media_texture_null_or_destroyed_expect_targets_cleared()
+        {
+            var originalDest = _mediaTrack.m_source.destTexture_;
+            try
+            {
+                _track.SetRenderTarget(_rawImage);
+                _track.Update();
+                Assert.That(_rawImage.texture, Is.SameAs(originalDest),
+                    "Precondition: RawImage shows the track texture.");
+
+                _mediaTrack.m_source.destTexture_ = null;
+                _track.SetPublisherEnabled(false);
+                _track.Update();
+                Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                    "RawImage should be cleared using last live texture even when _track.Texture is null.");
+
+                _mediaTrack.m_source.destTexture_ = originalDest;
+                _track.SetPublisherEnabled(true);
+                _track.SetRenderTarget(_uiImage);
+                _track.Update();
+                Assert.That(_uiImage.image, Is.SameAs(originalDest),
+                    "Precondition: UI Toolkit image shows the track texture.");
+
+                _mediaTrack.m_source.destTexture_ = null;
+                _track.SetPublisherEnabled(false);
+                _track.Update();
+                Assert.That(ReferenceEquals(_uiImage.image, null), Is.True,
+                    "UI Toolkit image should be cleared using last live texture even when _track.Texture is null.");
+            }
+            finally
+            {
+                _mediaTrack.m_source.destTexture_ = originalDest;
+            }
+
+            var receiveSource = new VideoTrackSource();
+            VideoStreamTrack rawReceiveMedia = null;
+            StreamVideoTrack rawReceiveTrack = null;
+            VideoStreamTrack uiReceiveMedia = null;
+            StreamVideoTrack uiReceiveTrack = null;
+            try
+            {
+                rawReceiveMedia = CreateReceiveVideoTrack(receiveSource);
+                rawReceiveTrack = new StreamVideoTrack(rawReceiveMedia);
+                rawReceiveTrack.SetRenderTarget(_rawImage);
+                rawReceiveMedia.m_renderer.OnVideoFrameResizeInternal(320, 180);
+                rawReceiveTrack.Update();
+                Assert.That(_rawImage.texture, Is.Not.Null,
+                    "Precondition: RawImage shows the receive track texture.");
+
+                rawReceiveMedia.Dispose();
+                rawReceiveMedia = null;
+                rawReceiveTrack.SetPublisherEnabled(false);
+                rawReceiveTrack.Update();
+                Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                    "RawImage holding a destroyed SDK texture should be cleared to true null on publisher disable.");
+
+                uiReceiveMedia = CreateReceiveVideoTrack(receiveSource);
+                uiReceiveTrack = new StreamVideoTrack(uiReceiveMedia);
+                uiReceiveTrack.SetRenderTarget(_uiImage);
+                uiReceiveMedia.m_renderer.OnVideoFrameResizeInternal(320, 180);
+                uiReceiveTrack.Update();
+                Assert.That(_uiImage.image, Is.Not.Null,
+                    "Precondition: UI Toolkit image shows the receive track texture.");
+
+                uiReceiveMedia.Dispose();
+                uiReceiveMedia = null;
+                uiReceiveTrack.SetPublisherEnabled(false);
+                uiReceiveTrack.Update();
+                Assert.That(ReferenceEquals(_uiImage.image, null), Is.True,
+                    "UI Toolkit image holding a destroyed SDK texture should be cleared to true null on publisher disable.");
+            }
+            finally
+            {
+                rawReceiveTrack?.Dispose();
+                rawReceiveMedia?.Dispose();
+                uiReceiveTrack?.Dispose();
+                uiReceiveMedia?.Dispose();
+                receiveSource.Dispose();
+            }
+        }
+
+        [Test]
+        public void When_server_pauses_track_expect_targets_hold_last_frame_and_resume_on_unpause()
+        {
+            _track.SetRenderTarget(_rawImage);
+            _track.Update();
+            var firstTexture = _mediaTrack.Texture;
+
+            _track.SetServerPaused(true);
+            _replacement = CreateTexture(320, 180);
+            _mediaTrack.ReplaceSourceTexture(_replacement);
+            var secondTexture = _mediaTrack.Texture;
+            Assert.That(secondTexture, Is.Not.SameAs(firstTexture),
+                "Precondition: source resize should allocate a replacement texture.");
+
+            _track.Update();
+            Assert.That(_rawImage.texture, Is.SameAs(firstTexture),
+                "RawImage should hold the last rendered frame while paused by the server.");
+
+            _track.SetServerPaused(false);
+            _track.Update();
+            Assert.That(_rawImage.texture, Is.SameAs(secondTexture),
+                "RawImage should resume updating when server pause clears.");
+
+            _track.SetRenderTarget(_uiImage);
+            _track.Update();
+            Assert.That(_uiImage.image, Is.SameAs(secondTexture),
+                "Precondition: UI Toolkit image should show the current texture before server pause.");
+
+            _track.SetServerPaused(true);
+            _mediaTrack.ReplaceSourceTexture(_source);
+            var thirdTexture = _mediaTrack.Texture;
+            Assert.That(thirdTexture, Is.Not.SameAs(secondTexture),
+                "Precondition: second source resize should allocate a new texture.");
+
+            _track.Update();
+            Assert.That(_uiImage.image, Is.SameAs(secondTexture),
+                "UI Toolkit image should hold the last rendered frame while paused by the server.");
+
+            _track.SetServerPaused(false);
+            _track.Update();
+            Assert.That(_uiImage.image, Is.SameAs(thirdTexture),
+                "UI Toolkit image should resume updating when server pause clears.");
+        }
+
+        [Test]
+        public void When_server_pauses_track_and_app_sets_fallback_expect_fallback_preserved_until_unpause()
+        {
+            var fallback = new Texture2D(16, 16);
+            try
+            {
+                _track.SetRenderTarget(_rawImage);
+                _track.Update();
+                _track.SetServerPaused(true);
+
+                _rawImage.texture = fallback;
+                _track.Update();
+                Assert.That(_rawImage.texture, Is.SameAs(fallback),
+                    "RawImage app fallback texture should not be overwritten while paused by the server.");
+
+                _track.SetServerPaused(false);
+                _track.Update();
+                Assert.That(_rawImage.texture, Is.SameAs(_mediaTrack.Texture),
+                    "RawImage should resume receiving track frames after server pause clears.");
+
+                _track.SetRenderTarget(_uiImage);
+                _track.Update();
+                _track.SetServerPaused(true);
+
+                _uiImage.image = fallback;
+                _track.Update();
+                Assert.That(_uiImage.image, Is.SameAs(fallback),
+                    "UI Toolkit app fallback texture should not be overwritten while paused by the server.");
+
+                _track.SetServerPaused(false);
+                _track.Update();
+                Assert.That(_uiImage.image, Is.SameAs(_mediaTrack.Texture),
+                    "UI Toolkit image should resume receiving track frames after server pause clears.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(fallback);
+            }
+        }
+
+        [Test]
+        public void When_publisher_disables_while_server_paused_expect_targets_cleared_and_stay_cleared_on_unpause()
+        {
+            _track.SetRenderTarget(_rawImage);
+            _track.Update();
+            _track.SetServerPaused(true);
+            _track.Update();
+            Assert.That(_rawImage.texture, Is.SameAs(_mediaTrack.Texture),
+                "Precondition: RawImage holds last frame when only server-paused.");
+
+            _track.SetPublisherEnabled(false);
+            _track.Update();
+            Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                "RawImage should clear when the publisher disables the track even if already server-paused.");
+
+            _track.SetServerPaused(false);
+            _track.Update();
+            Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                "RawImage must stay cleared after server unpause while publisher remains disabled.");
+
+            _track.SetPublisherEnabled(true);
+            _track.Update();
+            Assert.That(_rawImage.texture, Is.SameAs(_mediaTrack.Texture),
+                "RawImage should resume rendering once both publisher is enabled and server is unpaused.");
+
+            _track.SetRenderTarget(_uiImage);
+            _track.Update();
+            _track.SetServerPaused(true);
+            _track.Update();
+            Assert.That(_uiImage.image, Is.SameAs(_mediaTrack.Texture),
+                "Precondition: UI Toolkit image holds last frame when only server-paused.");
+
+            _track.SetPublisherEnabled(false);
+            _track.Update();
+            Assert.That(ReferenceEquals(_uiImage.image, null), Is.True,
+                "UI Toolkit image should clear when the publisher disables the track even if already server-paused.");
+
+            _track.SetServerPaused(false);
+            _track.Update();
+            Assert.That(ReferenceEquals(_uiImage.image, null), Is.True,
+                "UI Toolkit image must stay cleared after server unpause while publisher remains disabled.");
+
+            _track.SetPublisherEnabled(true);
+            _track.Update();
+            Assert.That(_uiImage.image, Is.SameAs(_mediaTrack.Texture),
+                "UI Toolkit image should resume rendering once both publisher is enabled and server is unpaused.");
+        }
+
+        [Test]
+        public void When_publisher_disables_or_server_pauses_screenshare_track_expect_split_contract_applied()
+        {
+            var screenShareTrack = new StreamScreenShareTrack(_mediaTrack);
+            try
+            {
+                screenShareTrack.SetRenderTarget(_rawImage);
+                screenShareTrack.Update();
+                Assert.That(_rawImage.texture, Is.SameAs(_mediaTrack.Texture),
+                    "Precondition: screen-share track renders into RawImage.");
+
+                screenShareTrack.SetServerPaused(true);
+                screenShareTrack.Update();
+                Assert.That(_rawImage.texture, Is.SameAs(_mediaTrack.Texture),
+                    "Screen-share RawImage should hold the last frame while paused by the server.");
+
+                screenShareTrack.SetPublisherEnabled(false);
+                screenShareTrack.Update();
+                Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                    "Screen-share RawImage should clear when the publisher stops screen sharing.");
+
+                screenShareTrack.SetServerPaused(false);
+                screenShareTrack.SetPublisherEnabled(true);
+                screenShareTrack.SetRenderTarget(_uiImage);
+                screenShareTrack.Update();
+                Assert.That(_uiImage.image, Is.SameAs(_mediaTrack.Texture),
+                    "Precondition: screen-share track renders into UI Toolkit image.");
+
+                screenShareTrack.SetPublisherEnabled(false);
+                screenShareTrack.Update();
+                Assert.That(ReferenceEquals(_uiImage.image, null), Is.True,
+                    "Screen-share UI Toolkit image should clear when the publisher stops screen sharing.");
+            }
+            finally
+            {
+                screenShareTrack.Dispose();
+            }
+        }
+
         private static VideoStreamTrack CreateReceiveVideoTrack(VideoTrackSource source)
         {
             return new VideoStreamTrack(WebRTC.Context.CreateVideoTrack(Guid.NewGuid().ToString(), source.self));

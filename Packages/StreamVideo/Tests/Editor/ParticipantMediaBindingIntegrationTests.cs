@@ -98,6 +98,16 @@ namespace StreamVideo.Tests.Editor
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
+        public IEnumerator When_two_audio_sources_share_gameobject_expect_releasing_one_preserves_other_filter()
+            => When_two_audio_sources_share_gameobject_expect_releasing_one_preserves_other_filter_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_managed_audio_track_disposed_directly_expect_playback_stopped_and_loop_restored()
+            => When_managed_audio_track_disposed_directly_expect_playback_stopped_and_loop_restored_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
         public IEnumerator When_fast_reconnect_completes_expect_same_participant_bindings_reattach_replacement_tracks()
             => When_fast_reconnect_completes_expect_same_participant_bindings_reattach_replacement_tracks_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
@@ -347,6 +357,7 @@ namespace StreamVideo.Tests.Editor
             var source = CreateAudioSource("RemoteAudioSource");
             source.volume = 0.65f;
             source.spatialBlend = 1.0f;
+            source.loop = false;
 
             var handleA = remoteA.SetAudioSourceTarget(source);
             remoteA.SetTrack(PublicTrackType.Audio, audioMedia1, out _);
@@ -354,14 +365,16 @@ namespace StreamVideo.Tests.Editor
                 "Arriving remote audio track should automatically bind to the registered AudioSource.");
             Assert.That(source.volume, Is.EqualTo(0.65f), "App-owned volume must not be modified.");
             Assert.That(source.spatialBlend, Is.EqualTo(1.0f), "App-owned spatialBlend must not be modified.");
+            Assert.That(source.loop, Is.True, "Bound WebRTC AudioSource should loop while actively streaming.");
 
-            // Track replacement reuses the same AudioSource cleanly.
+            // Track replacement reuses the same AudioSource cleanly and preserves the original loop=false setting.
             var oldTrack = remoteA.AudioTrack;
             remoteA.SetTrack(PublicTrackType.Audio, audioMedia2, out _);
             Assert.That(oldTrack.TargetAudioSource, Is.Null,
                 "Replaced audio track should release the AudioSource.");
             Assert.That(remoteA.AudioTrack.TargetAudioSource, Is.SameAs(source),
                 "Replacement audio track should bind to the same AudioSource.");
+            Assert.That(source.loop, Is.True, "Replacement audio track should remain looping while bound.");
 
             // Ownership transfer to participant B revokes A without stopping B.
             remoteB.SetTrack(PublicTrackType.Audio, audioMediaB, out _);
@@ -381,6 +394,77 @@ namespace StreamVideo.Tests.Editor
                 "Disposing active participant B handle should detach the audio track.");
             Assert.That(source.volume, Is.EqualTo(0.65f), "Volume preserved after release.");
             Assert.That(source.spatialBlend, Is.EqualTo(1.0f), "SpatialBlend preserved after release.");
+            Assert.That(source.loop, Is.False,
+                "Original app loop=false must be restored after track replacement and final release.");
+        }
+
+        private async Task When_two_audio_sources_share_gameobject_expect_releasing_one_preserves_other_filter_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var remote = await AddRemoteParticipantAsync("remote-shared-audio-go", "user-shared-audio-go");
+
+            var micTrack1 = TryCreateAudioTrack();
+            var micTrack2 = TryCreateAudioTrack();
+            var screenShareAudioTrack = TryCreateAudioTrack();
+
+            var sharedHost = new GameObject("SharedAudioHost");
+            _createdObjects.Add(sharedHost);
+            var micSource = sharedHost.AddComponent<AudioSource>();
+            var screenShareSource = sharedHost.AddComponent<AudioSource>();
+
+            var micHandle = remote.SetAudioSourceTarget(micSource);
+            remote.SetTrack(PublicTrackType.Audio, micTrack1, out _);
+            remote.SetTrack(PublicTrackType.ScreenShareAudio, screenShareAudioTrack, out _);
+            remote.ScreenShareAudioTrack.SetAudioSourceTarget(screenShareSource);
+
+            var sharedFilter = FindAudioCustomFilter(sharedHost);
+            Assert.That(sharedFilter, Is.Not.Null,
+                "Precondition: binding WebRTC audio tracks should attach an AudioCustomFilter on the shared GameObject.");
+            Assert.That(sharedFilter.enabled, Is.True,
+                "Precondition: shared AudioCustomFilter should be enabled while both tracks are bound.");
+
+            // Replacing the mic track while screen-share audio shares the GameObject must keep the filter alive.
+            remote.SetTrack(PublicTrackType.Audio, micTrack2, out _);
+            Assert.That(FindAudioCustomFilter(sharedHost), Is.SameAs(sharedFilter),
+                "Replacing one audio track on a shared GameObject must not destroy the shared AudioCustomFilter.");
+            Assert.That(sharedFilter.enabled, Is.True,
+                "Shared AudioCustomFilter must remain enabled while the other AudioSource is still bound.");
+
+            // Releasing the mic binding completely while screen-share audio is still bound must keep the filter alive.
+            micHandle.Dispose();
+            Assert.That(FindAudioCustomFilter(sharedHost), Is.SameAs(sharedFilter),
+                "Disposing one audio binding on a shared GameObject must not destroy the filter used by another track.");
+            Assert.That(sharedFilter.enabled, Is.True,
+                "Shared AudioCustomFilter must remain enabled while screen-share audio is still bound.");
+
+            // Once the last bound track on the shared GameObject is disposed, the filter is torn down.
+            ((BaseStreamTrack)remote.ScreenShareAudioTrack).Dispose();
+            Assert.That(FindAudioCustomFilter(sharedHost), Is.Null,
+                "AudioCustomFilter should be cleaned up once no bound audio tracks remain on the GameObject.");
+        }
+
+        private async Task When_managed_audio_track_disposed_directly_expect_playback_stopped_and_loop_restored_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var remote = await AddRemoteParticipantAsync("remote-audio-dispose", "user-audio-dispose");
+            var audioMedia = TryCreateAudioTrack();
+
+            var source = CreateAudioSource("DisposedTrackAudioSource");
+            source.loop = false;
+
+            using var handle = remote.SetAudioSourceTarget(source);
+            remote.SetTrack(PublicTrackType.Audio, audioMedia, out _);
+            Assert.That(remote.AudioTrack.TargetAudioSource, Is.SameAs(source),
+                "Precondition: audio track bound to AudioSource.");
+            Assert.That(source.loop, Is.True, "Precondition: bound AudioSource is looping.");
+
+            ((BaseStreamTrack)remote.AudioTrack).Dispose();
+            Assert.That(remote.AudioTrack.TargetAudioSource, Is.Null,
+                "Disposing a managed audio track directly must release TargetAudioSource.");
+            Assert.That(source.isPlaying, Is.False,
+                "Disposing a managed audio track directly must stop AudioSource playback.");
+            Assert.That(source.loop, Is.False,
+                "Disposing a managed audio track directly must restore the original AudioSource.loop setting.");
         }
 
         private async Task When_fast_reconnect_completes_expect_same_participant_bindings_reattach_replacement_tracks_Async()
@@ -561,6 +645,7 @@ namespace StreamVideo.Tests.Editor
             try
             {
                 var track = new AudioStreamTrack();
+                AttachAudioStreamRenderer(track);
                 _disposables.Add(track);
                 return track;
             }
@@ -571,6 +656,53 @@ namespace StreamVideo.Tests.Editor
                     exception.GetType().Name + ": " + exception.Message + ").");
                 return null;
             }
+        }
+
+        private static void AttachAudioStreamRenderer(AudioStreamTrack track)
+        {
+            var rendererField = typeof(AudioStreamTrack).GetField(
+                "_streamRenderer",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            if (rendererField == null || rendererField.GetValue(track) != null)
+            {
+                return;
+            }
+
+            var rendererType = typeof(AudioStreamTrack).GetNestedType(
+                "AudioStreamRenderer",
+                BindingFlags.NonPublic);
+            var constructor = rendererType?.GetConstructor(
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                null,
+                new[] { typeof(AudioStreamTrack) },
+                null);
+            if (constructor == null)
+            {
+                throw new InvalidOperationException(
+                    "AudioStreamTrack.AudioStreamRenderer(AudioStreamTrack) constructor not found.");
+            }
+
+            rendererField.SetValue(track, constructor.Invoke(new object[] { track }));
+        }
+
+        private static MonoBehaviour FindAudioCustomFilter(GameObject host)
+        {
+            if (host == null)
+            {
+                return null;
+            }
+
+            var behaviours = host.GetComponents<MonoBehaviour>();
+            for (var i = 0; i < behaviours.Length; i++)
+            {
+                var behaviour = behaviours[i];
+                if (behaviour != null && behaviour.GetType().FullName == "Unity.WebRTC.AudioCustomFilter")
+                {
+                    return behaviour;
+                }
+            }
+
+            return null;
         }
 
         private RawImage CreateRawImage(string name, bool initiallyEnabled = true)

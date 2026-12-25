@@ -31,7 +31,7 @@ namespace StreamVideo.Core.StatefulModels.MediaBinding
     }
 
     /// <summary>
-    /// Uses <see cref="RTCRtpReceiver.GetStats"/> (<see cref="RTCInboundRtpStreamStats.framesDecoded"/>) to confirm
+    /// Uses <see cref="RTCRtpReceiver.GetStats"/> (<see cref="RTCInboundRTPStreamStats.framesDecoded"/>) to confirm
     /// that at least one new frame was decoded after a remote publisher re-enables video on a reused
     /// <see cref="VideoStreamTrack"/> at unchanged resolution.
     /// </summary>
@@ -80,7 +80,7 @@ namespace StreamVideo.Core.StatefulModels.MediaBinding
                 var hasCount = TryExtractFramesDecoded(op, out var framesDecoded);
                 if (hasCount)
                 {
-                    if (!_baselineFramesDecoded.HasValue)
+                    if (!_baselineFramesDecoded.HasValue || framesDecoded < _baselineFramesDecoded.Value)
                     {
                         _baselineFramesDecoded = framesDecoded;
                     }
@@ -141,7 +141,7 @@ namespace StreamVideo.Core.StatefulModels.MediaBinding
             }
         }
 
-        private static bool TryExtractFramesDecoded(RTCStatsReportAsyncOperation op, out uint framesDecoded)
+        private static bool TryExtractFramesDecoded(RTCStatsReportAsyncOperation op, out ulong framesDecoded)
         {
             framesDecoded = 0;
             if (op == null || op.IsError)
@@ -157,16 +157,20 @@ namespace StreamVideo.Core.StatefulModels.MediaBinding
 
             try
             {
+                var found = false;
+                ulong totalFramesDecoded = 0;
                 foreach (var stat in report.Stats.Values)
                 {
-                    if (stat is RTCInboundRtpStreamStats inbound)
+                    if (stat is RTCInboundRTPStreamStats inbound &&
+                        (string.IsNullOrEmpty(inbound.kind) || inbound.kind == "video"))
                     {
-                        framesDecoded = inbound.framesDecoded;
-                        return true;
+                        totalFramesDecoded += inbound.framesDecoded;
+                        found = true;
                     }
                 }
 
-                return false;
+                framesDecoded = totalFramesDecoded;
+                return found;
             }
             finally
             {
@@ -178,7 +182,7 @@ namespace StreamVideo.Core.StatefulModels.MediaBinding
         private readonly Func<float> _unscaledTimeProvider;
 
         private RTCStatsReportAsyncOperation _inFlightOp;
-        private uint? _baselineFramesDecoded;
+        private ulong? _baselineFramesDecoded;
         private float _nextPollTime;
         private bool _waiting;
     }

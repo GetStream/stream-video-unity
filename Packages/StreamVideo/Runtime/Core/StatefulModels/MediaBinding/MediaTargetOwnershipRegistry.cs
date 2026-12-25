@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using UnityEngine;
 
@@ -55,27 +56,64 @@ namespace StreamVideo.Core.StatefulModels.MediaBinding
             return TargetOwners.TryGetValue(target, out var currentOwner) && ReferenceEquals(currentOwner, owner);
         }
 
-        internal static void RegisterRetiredAudioFilter(AudioSource source, MonoBehaviour filter)
+        internal static void AcquireAudioFilter(MonoBehaviour filter, object user)
         {
-            if (ReferenceEquals(source, null) || ReferenceEquals(filter, null))
+            if (ReferenceEquals(filter, null) || user == null)
             {
                 return;
             }
 
-            RetiredAudioFilters.Remove(source);
-            RetiredAudioFilters.Add(source, filter);
+            var users = ActiveAudioFilterUsers.GetOrCreateValue(filter);
+            users.Add(user);
         }
 
-        internal static void DestroyRetiredAudioFilterNow(AudioSource source)
+        /// <summary>
+        /// Releases <paramref name="user"/> from <paramref name="filter"/> and returns true only when no other
+        /// active audio track still shares that filter.
+        /// </summary>
+        internal static bool ReleaseAudioFilter(MonoBehaviour filter, object user)
         {
-            if (ReferenceEquals(source, null))
+            if (ReferenceEquals(filter, null) || user == null)
+            {
+                return false;
+            }
+
+            if (!ActiveAudioFilterUsers.TryGetValue(filter, out var users))
+            {
+                return true;
+            }
+
+            users.Remove(user);
+            if (users.Count > 0)
+            {
+                return false;
+            }
+
+            ActiveAudioFilterUsers.Remove(filter);
+            return true;
+        }
+
+        internal static void RegisterRetiredAudioFilter(GameObject host, MonoBehaviour filter)
+        {
+            if (ReferenceEquals(host, null) || ReferenceEquals(filter, null))
             {
                 return;
             }
 
-            if (RetiredAudioFilters.TryGetValue(source, out var retiredFilter))
+            RetiredAudioFilters.Remove(host);
+            RetiredAudioFilters.Add(host, filter);
+        }
+
+        internal static void DestroyRetiredAudioFilterNow(GameObject host)
+        {
+            if (ReferenceEquals(host, null))
             {
-                RetiredAudioFilters.Remove(source);
+                return;
+            }
+
+            if (RetiredAudioFilters.TryGetValue(host, out var retiredFilter))
+            {
+                RetiredAudioFilters.Remove(host);
                 if (retiredFilter != null)
                 {
                     Object.DestroyImmediate(retiredFilter);
@@ -86,7 +124,10 @@ namespace StreamVideo.Core.StatefulModels.MediaBinding
         private static readonly ConditionalWeakTable<object, IMediaTargetOwner> TargetOwners =
             new ConditionalWeakTable<object, IMediaTargetOwner>();
 
-        private static readonly ConditionalWeakTable<AudioSource, MonoBehaviour> RetiredAudioFilters =
-            new ConditionalWeakTable<AudioSource, MonoBehaviour>();
+        private static readonly ConditionalWeakTable<MonoBehaviour, HashSet<object>> ActiveAudioFilterUsers =
+            new ConditionalWeakTable<MonoBehaviour, HashSet<object>>();
+
+        private static readonly ConditionalWeakTable<GameObject, MonoBehaviour> RetiredAudioFilters =
+            new ConditionalWeakTable<GameObject, MonoBehaviour>();
     }
 }

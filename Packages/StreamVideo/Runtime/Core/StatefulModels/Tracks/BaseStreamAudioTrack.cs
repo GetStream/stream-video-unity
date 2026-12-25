@@ -127,19 +127,19 @@ namespace StreamVideo.Core.StatefulModels.Tracks
                 return;
             }
 
-            // Release any prior direct AudioSource binding before attaching under the managed consumer.
-            if (_managedConsumer == null && !ReferenceEquals(TargetAudioSource, null))
-            {
-                ReleaseAudioSource(releaseOwnership: true, stopPlayback: true);
-            }
-
-            _managedConsumer = consumer;
-
-            if (ReferenceEquals(TargetAudioSource, audioSource) && TargetAudioSource != null)
+            if (ReferenceEquals(_managedConsumer, consumer) &&
+                ReferenceEquals(TargetAudioSource, audioSource) &&
+                TargetAudioSource != null)
             {
                 return;
             }
 
+            if (!ReferenceEquals(TargetAudioSource, null))
+            {
+                ReleaseAudioSource(releaseOwnership: _managedConsumer == null, stopPlayback: true);
+            }
+
+            _managedConsumer = consumer;
             BindAudioSourceInternal(audioSource);
         }
 
@@ -171,7 +171,7 @@ namespace StreamVideo.Core.StatefulModels.Tracks
             if (consumer != null)
             {
                 consumer.OnTrackDisposing(this);
-                ReleaseAudioSource(releaseOwnership: false, stopPlayback: false);
+                ReleaseAudioSource(releaseOwnership: false, stopPlayback: true);
             }
             else
             {
@@ -195,9 +195,9 @@ namespace StreamVideo.Core.StatefulModels.Tracks
 
         private void BindAudioSourceInternal(AudioSource audioSource)
         {
-            // Destroy any retired WebRTC AudioCustomFilter on the target synchronously before SetTrack so
+            // Destroy any retired WebRTC AudioCustomFilter on the target GameObject synchronously before SetTrack so
             // AudioStreamRenderer.AddFilter creates a fresh filter instead of attaching to a dying one.
-            MediaTargetOwnershipRegistry.DestroyRetiredAudioFilterNow(audioSource);
+            MediaTargetOwnershipRegistry.DestroyRetiredAudioFilterNow(audioSource.gameObject);
 
             // If this track previously detached a filter on another GameObject that is still pending end-of-frame
             // Destroy, destroy it now so AudioStreamRenderer sees _filter == null and attaches to the new target.
@@ -217,6 +217,7 @@ namespace StreamVideo.Core.StatefulModels.Tracks
             audioSource.Play();
 
             _ownedAudioFilter = FindAudioCustomFilter(audioSource.gameObject);
+            MediaTargetOwnershipRegistry.AcquireAudioFilter(_ownedAudioFilter, this);
         }
 
         private void ReleaseAudioSource(bool releaseOwnership, bool stopPlayback)
@@ -235,13 +236,10 @@ namespace StreamVideo.Core.StatefulModels.Tracks
                 MediaTargetOwnershipRegistry.Release(target, this);
             }
 
-            if (filter != null)
+            if (filter != null && MediaTargetOwnershipRegistry.ReleaseAudioFilter(filter, this))
             {
                 filter.enabled = false;
-                if (target != null)
-                {
-                    MediaTargetOwnershipRegistry.RegisterRetiredAudioFilter(target, filter);
-                }
+                MediaTargetOwnershipRegistry.RegisterRetiredAudioFilter(filter.gameObject, filter);
 
                 if (Application.isPlaying)
                 {
@@ -254,9 +252,13 @@ namespace StreamVideo.Core.StatefulModels.Tracks
                 }
             }
 
-            if (stopPlayback && target != null && target.clip == null)
+            if (target != null && target.clip == null)
             {
-                target.Stop();
+                if (stopPlayback)
+                {
+                    target.Stop();
+                }
+
                 if (hadSavedLoop)
                 {
                     target.loop = originalLoop;

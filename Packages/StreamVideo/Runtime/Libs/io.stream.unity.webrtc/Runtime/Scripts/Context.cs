@@ -325,6 +325,11 @@ namespace Unity.WebRTC
             return NativeMethods.ContextCreateVideoTrackSource(self);
         }
 
+        public IntPtr CreateExternalVideoTrackSource(bool isScreencast)
+        {
+            return NativeMethods.ContextCreateExternalVideoTrackSource(self, isScreencast);
+        }
+
         public IntPtr CreateAudioTrackSource()
         {
             return NativeMethods.ContextCreateAudioTrackSource(self);

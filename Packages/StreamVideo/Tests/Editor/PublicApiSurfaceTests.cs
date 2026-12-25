@@ -38,11 +38,18 @@ namespace StreamVideo.Tests.Editor
         }
 
         [TestCase(typeof(IStreamTrack))]
+        [TestCase(typeof(IStreamVideoTrack))]
+        [TestCase(typeof(IStreamAudioTrack))]
         [TestCase(typeof(IStreamVideoCallParticipant))]
         [TestCase(typeof(IStreamVideoDeviceManager))]
         [TestCase(typeof(IStreamAudioDeviceManager))]
+        [TestCase(typeof(BaseStreamTrack))]
+        [TestCase(typeof(BaseStreamVideoTrack))]
+        [TestCase(typeof(BaseStreamAudioTrack))]
         [TestCase(typeof(StreamVideoTrack))]
+        [TestCase(typeof(StreamScreenShareTrack))]
         [TestCase(typeof(StreamAudioTrack))]
+        [TestCase(typeof(StreamScreenShareAudioTrack))]
         public void When_type_is_owned_by_the_sdk_expect_not_publicly_disposable(Type type)
         {
             Assert.That(typeof(IDisposable).IsAssignableFrom(type), Is.False,
@@ -50,12 +57,47 @@ namespace StreamVideo.Tests.Editor
         }
 
         [TestCase(typeof(StreamVideoTrack))]
+        [TestCase(typeof(StreamScreenShareTrack))]
         [TestCase(typeof(StreamAudioTrack))]
+        [TestCase(typeof(StreamScreenShareAudioTrack))]
         public void When_track_type_inspected_expect_sealed_without_public_constructors(Type type)
         {
             Assert.That(type.IsSealed, Is.True, $"{type.Name} must be sealed.");
             Assert.That(type.GetConstructors(BindingFlags.Instance | BindingFlags.Public), Is.Empty,
                 $"{type.Name} is created by the SDK and must not have public constructors.");
+        }
+
+        [Test]
+        public void When_inspecting_track_hierarchy_expect_sibling_types_under_shared_media_interfaces()
+        {
+            Assert.That(typeof(IStreamVideoTrack).IsAssignableFrom(typeof(StreamVideoTrack)), Is.True,
+                "Camera video track must implement IStreamVideoTrack.");
+            Assert.That(typeof(IStreamVideoTrack).IsAssignableFrom(typeof(StreamScreenShareTrack)), Is.True,
+                "Screen-share video track must implement IStreamVideoTrack.");
+            Assert.That(typeof(StreamVideoTrack).IsAssignableFrom(typeof(StreamScreenShareTrack)), Is.False,
+                "Screen-share track must be a sibling of StreamVideoTrack so camera switch arms do not catch it.");
+
+            Assert.That(typeof(IStreamAudioTrack).IsAssignableFrom(typeof(StreamAudioTrack)), Is.True,
+                "Microphone audio track must implement IStreamAudioTrack.");
+            Assert.That(typeof(IStreamAudioTrack).IsAssignableFrom(typeof(StreamScreenShareAudioTrack)), Is.True,
+                "Screen-share audio track must implement IStreamAudioTrack.");
+            Assert.That(typeof(StreamAudioTrack).IsAssignableFrom(typeof(StreamScreenShareAudioTrack)), Is.False,
+                "Screen-share audio track must be a sibling of StreamAudioTrack so mic switch arms do not catch it.");
+
+            var participantType = typeof(IStreamVideoCallParticipant);
+            Assert.That(participantType.GetProperty(nameof(IStreamVideoCallParticipant.VideoTrack))?.PropertyType,
+                Is.EqualTo(typeof(StreamVideoTrack)),
+                "IStreamVideoCallParticipant.VideoTrack must be typed as StreamVideoTrack.");
+            Assert.That(participantType.GetProperty(nameof(IStreamVideoCallParticipant.AudioTrack))?.PropertyType,
+                Is.EqualTo(typeof(StreamAudioTrack)),
+                "IStreamVideoCallParticipant.AudioTrack must be typed as StreamAudioTrack.");
+            Assert.That(participantType.GetProperty(nameof(IStreamVideoCallParticipant.ScreenShareTrack))?.PropertyType,
+                Is.EqualTo(typeof(StreamScreenShareTrack)),
+                "IStreamVideoCallParticipant.ScreenShareTrack must be typed as StreamScreenShareTrack.");
+            Assert.That(
+                participantType.GetProperty(nameof(IStreamVideoCallParticipant.ScreenShareAudioTrack))?.PropertyType,
+                Is.EqualTo(typeof(StreamScreenShareAudioTrack)),
+                "IStreamVideoCallParticipant.ScreenShareAudioTrack must be typed as StreamScreenShareAudioTrack.");
         }
 
         private static readonly string[] ForbiddenNamespacePrefixes =

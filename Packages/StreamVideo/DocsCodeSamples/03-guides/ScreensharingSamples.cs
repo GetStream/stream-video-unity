@@ -1,16 +1,57 @@
+using System.Threading.Tasks;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.StatefulModels.Tracks;
+using UnityEngine;
 using UnityEngine.UI;
 
 namespace StreamVideoDocsCodeSamples._03_guides
 {
     internal class ScreensharingSamples
     {
-        private void BindScreenShare(IStreamVideoCallParticipant participant, RawImage screenShareImage)
+        private async Task ShareThisDeviceAsync(IStreamCall call)
         {
-            if (participant.IsScreenSharing && participant.ScreenShareTrack is StreamVideoTrack screenTrack)
+            if (!call.IsScreenShareSupported)
             {
-                screenTrack.SetRenderTarget(screenShareImage);
+                Debug.Log("This platform cannot publish a screen share.");
+                return;
+            }
+
+            await call.StartScreenShareAsync();
+        }
+
+        private Task StopSharingAsync(IStreamCall call) => call.StopScreenShareAsync();
+
+        private void BindScreenShare(IStreamVideoCallParticipant participant, RawImage screenShareImage,
+            AudioSource screenShareAudio)
+        {
+            if (participant.IsScreenSharing && participant.ScreenShareTrack != null)
+            {
+                participant.ScreenShareTrack.SetRenderTarget(screenShareImage);
+            }
+
+            if (participant.ScreenShareAudioTrack != null)
+            {
+                participant.ScreenShareAudioTrack.SetAudioSourceTarget(screenShareAudio);
+            }
+        }
+
+        private void OnParticipantTrackAdded(IStreamVideoCallParticipant participant, IStreamTrack track,
+            RawImage cameraImage, AudioSource micAudio, RawImage screenShareImage, AudioSource screenShareAudio)
+        {
+            switch (track)
+            {
+                case StreamVideoTrack videoTrack:
+                    videoTrack.SetRenderTarget(cameraImage);
+                    break;
+                case StreamAudioTrack audioTrack:
+                    audioTrack.SetAudioSourceTarget(micAudio);
+                    break;
+                case StreamScreenShareTrack screenShareTrack:
+                    screenShareTrack.SetRenderTarget(screenShareImage);
+                    break;
+                case StreamScreenShareAudioTrack screenShareAudioTrack:
+                    screenShareAudioTrack.SetAudioSourceTarget(screenShareAudio);
+                    break;
             }
         }
     }

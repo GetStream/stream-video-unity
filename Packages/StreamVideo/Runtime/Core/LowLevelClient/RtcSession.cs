@@ -33,6 +33,7 @@ using SfuError = StreamVideo.v1.Sfu.Events.Error;
 using SfuICETrickle = StreamVideo.v1.Sfu.Models.ICETrickle;
 using TrackType = StreamVideo.Core.Models.Sfu.TrackType;
 using SfuTrackType = StreamVideo.v1.Sfu.Models.TrackType;
+using StreamVideo.Core.ScreenShare;
 using StreamVideo.Core.Sfu;
 using StreamVideo.Core.Stats;
 using StreamVideo.Core.Trace;
@@ -123,6 +124,21 @@ namespace StreamVideo.Core.LowLevelClient
                 _publisherVideoTrackIsEnabled = value;
                 ApplyPublisherVideoOutputState();
                 PublisherVideoTrackIsEnabledChanged?.Invoke(value);
+            }
+        }
+
+        internal bool PublisherScreenShareTrackIsEnabled
+        {
+            get => _publisherScreenShareTrackIsEnabled;
+            private set
+            {
+                if (_publisherScreenShareTrackIsEnabled == value)
+                {
+                    return;
+                }
+
+                _publisherScreenShareTrackIsEnabled = value;
+                ApplyPublisherScreenShareOutputState();
             }
         }
 
@@ -378,6 +394,9 @@ namespace StreamVideo.Core.LowLevelClient
 
         public void Dispose()
         {
+            StopScreenShareCapture(notifySfu: false);
+            _screenShareController?.Dispose();
+            _screenShareController = null;
             StopAsync("Video Client is being disposed").LogIfFailed();
 
             PublisherVideoTrackIsEnabledChanged -= OnBackgroundFilterVideoEnabledChanged;
@@ -402,6 +421,8 @@ namespace StreamVideo.Core.LowLevelClient
             _networkMonitor.Update();
             _sfuWebSocket?.Update();
             _migratingFromSfuWebSocket?.Update();
+            _screenShareController?.Update();
+            TryPublishScreenShareWhenCaptureIsReady();
             Publisher?.Update();
             _migratingFromPublisher?.UpdateDetached();
             Subscriber?.Update();
@@ -983,6 +1004,7 @@ namespace StreamVideo.Core.LowLevelClient
                             // Only init publisher tracks for new Publisher
 
                             await Publisher.InitPublisherTracksAsync();
+                            RepublishScreenShareIfStillCapturing();
                             await NotifyCurrentMuteStatesAsync(postJoinCts.Token);
 
                             // Handle tracks subscriptions for already present participants
@@ -1060,6 +1082,7 @@ namespace StreamVideo.Core.LowLevelClient
                     // FAST keeps the publisher and skips InitPublisherTracksAsync, so nothing else creates a missing track.
                     // After RestartIce, because a negotiation in progress would defer the ICE restart out of DoJoin.
                     TryCreateMissingPublisherTracks(audio: true, video: true);
+                    RepublishScreenShareIfStillCapturing();
                 }
 
                 if (!isRejoin && !isFast && !isMigration)
@@ -1377,6 +1400,7 @@ namespace StreamVideo.Core.LowLevelClient
         /// <param name="finalStatsTimeoutMs">How long sending final stats may delay the leave request.</param>
         internal Task StopAsync(string reason, int finalStatsTimeoutMs)
         {
+            StopScreenShareCapture(notifySfu: false);
             if (UseNativeAudioBindings)
             {
 #if STREAM_NATIVE_AUDIO
@@ -1769,6 +1793,134 @@ namespace StreamVideo.Core.LowLevelClient
         /// Set Publisher Video track enabled/disabled, if track is available, or store the preference for when track becomes available
         /// </summary>
         public void TrySetPublisherVideoTrackEnabled(bool isEnabled) => PublisherVideoTrackIsEnabled = isEnabled;
+
+        internal bool IsScreenShareSupported => ScreenShare.IsSupported;
+
+        internal bool IsLocalScreenSharing => _publisherScreenShareTrackIsEnabled;
+
+        internal void UseScreenShareCapturerForTests(IScreenShareCapturer capturer)
+        {
+            _screenShareController?.Dispose();
+            _screenShareController = new ScreenShareController(_logs, capturer);
+            _screenShareController.CapturerStopped += OnScreenShareCapturerStopped;
+        }
+
+        internal async Task StartScreenShareAsync(ScreenShareOptions options, CancellationToken cancellationToken)
+        {
+            ThrowIfNotMainThread(nameof(StartScreenShareAsync));
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (IsLocalScreenSharing)
+            {
+                return;
+            }
+
+            if (ScreenShare.IsStarting)
+            {
+                throw new InvalidOperationException("A screen share is already starting.");
+            }
+
+            if (CallState != CallingState.Joined || ActiveCall == null)
+            {
+                throw new InvalidOperationException("Start a screen share only after joining a call.");
+            }
+
+            if (!ActiveCall.HasPermissions(OwnCapability.ScreenShare))
+            {
+                throw new InvalidOperationException("This call does not grant permission to publish a screen share.");
+            }
+
+            var screensharing = ActiveCall.Settings?.Screensharing;
+            if (screensharing == null || !screensharing.Enabled)
+            {
+                throw new InvalidOperationException("Screen sharing is disabled for this call.");
+            }
+
+            if (!ScreenShare.IsSupported)
+            {
+                throw new NotSupportedException("Screen share is not supported on this platform.");
+            }
+
+            var request = ScreenShareCaptureSize.CreateRequest(
+                screensharing.TargetResolution,
+                options != null && options.IncludeAudio);
+
+            var previousGeneration = ScreenShare.StartGeneration;
+            var startTask = ScreenShare.StartAsync(request, cancellationToken);
+            var startGeneration = ScreenShare.StartGeneration;
+            try
+            {
+                await startTask;
+                if (startGeneration != ScreenShare.StartGeneration)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    throw new OperationCanceledException();
+                }
+
+                if (cancellationToken.IsCancellationRequested
+                    || CallState != CallingState.Joined
+                    || ActiveCall == null
+                    || !ActiveCall.HasPermissions(OwnCapability.ScreenShare)
+                    || ActiveCall.Settings?.Screensharing == null
+                    || !ActiveCall.Settings.Screensharing.Enabled
+                    || !ScreenShare.IsSharing)
+                {
+                    StopScreenShareCapture(notifySfu: false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    throw new InvalidOperationException("Screen share stopped before capture finished starting.");
+                }
+
+                PublisherScreenShareTrackIsEnabled = true;
+            }
+            catch
+            {
+                if (startGeneration != previousGeneration
+                    && startGeneration == ScreenShare.StartGeneration)
+                {
+                    StopScreenShareCapture(notifySfu: false);
+                }
+
+                throw;
+            }
+        }
+
+        internal Task StopScreenShareAsync()
+        {
+            ThrowIfNotMainThread(nameof(StopScreenShareAsync));
+            StopScreenShareCapture(notifySfu: true);
+            return Task.CompletedTask;
+        }
+
+        internal void StopScreenShareIfCapabilityLost()
+        {
+            if (ActiveCall == null)
+            {
+                return;
+            }
+
+            var shareActive = _publisherScreenShareTrackIsEnabled
+                || (_screenShareController != null
+                    && (_screenShareController.IsSharing || _screenShareController.IsStarting));
+            if (!shareActive)
+            {
+                return;
+            }
+
+            if (!ActiveCall.HasPermissions(OwnCapability.ScreenShare))
+            {
+                StopScreenShareCapture(notifySfu: true);
+            }
+        }
+
+        internal void RepublishScreenShareIfStillCapturing()
+        {
+            if (!_publisherScreenShareTrackIsEnabled || ScreenShare == null || !ScreenShare.IsSharing)
+            {
+                return;
+            }
+
+            ApplyPublisherScreenShareOutputState();
+        }
 
         /// <summary>
         /// Creates the publisher video track when the camera is enabled but the joined call has no track.
@@ -2200,17 +2352,22 @@ namespace StreamVideo.Core.LowLevelClient
         private bool _publisherAudioSuspended;
         private bool _publisherVideoTrackIsEnabled;
         private bool _publisherVideoSuspended;
+        private bool _publisherScreenShareTrackIsEnabled;
         private bool _audioPlaybackPausedByUser;
         private bool _audioPlaybackSuspended;
 
         private int _audioMuteGeneration;
         private int _videoMuteGeneration;
+        private int _screenShareMuteGeneration;
         private bool _audioMuteRetryPending;
         private bool _videoMuteRetryPending;
+        private bool _screenShareMuteRetryPending;
         private bool _audioMuteRetryRunning;
         private bool _videoMuteRetryRunning;
+        private bool _screenShareMuteRetryRunning;
         private int _audioMuteRetryRunId;
         private int _videoMuteRetryRunId;
+        private int _screenShareMuteRetryRunId;
         private CancellationTokenSource _muteRetryCts;
         private bool _wasApplicationFocused;
 
@@ -2467,9 +2624,6 @@ namespace StreamVideo.Core.LowLevelClient
                 _logs.WarningIfDebug($"{nameof(GetDesiredTracksDetails)} participants null or empty. Participants: " + count);
                 yield break;
             }
-            //StreamTodo: inject info on what tracks we want. Hardcoded audio & video but missing screenshare support
-            var trackTypes = new[] { SfuTrackType.Video, SfuTrackType.Audio };
-
             foreach (var participant in ActiveCall.Participants)
             {
                 if (participant == null)
@@ -2513,6 +2667,31 @@ namespace StreamVideo.Core.LowLevelClient
                         SessionId = participant.SessionId,
                         TrackType = SfuTrackType.Video,
                         Dimension = requestedVideoResolution.ToVideoDimension()
+                    };
+                }
+
+                // Screenshare is independent of camera video: the five-participant cap and
+                // SetIncomingVideoEnabled must not hide a presenter in a large call.
+                if (IsParticipantPublishingTrack(participant, TrackType.ScreenShare))
+                {
+                    yield return new TrackSubscriptionDetails
+                    {
+                        UserId = userId,
+                        SessionId = participant.SessionId,
+                        TrackType = SfuTrackType.ScreenShare,
+                        Dimension = GetRequestedScreenShareResolution(participant).ToVideoDimension()
+                    };
+                }
+
+                // Type 4 is subscribed only when that track is published. Incoming microphone
+                // audio disable does not drop it.
+                if (IsParticipantPublishingTrack(participant, TrackType.ScreenShareAudio))
+                {
+                    yield return new TrackSubscriptionDetails
+                    {
+                        UserId = userId,
+                        SessionId = participant.SessionId,
+                        TrackType = SfuTrackType.ScreenShareAudio
                     };
                 }
             }
@@ -2563,6 +2742,16 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             return _config.Video.DefaultParticipantVideoResolution;
+        }
+
+        // 1920 on both sides so a portrait 1080x1920 share still matches the full layer.
+        // Res_1080p is 1920x1080 and would make the SFU drop that share to a lower layer.
+        private static readonly VideoResolution DefaultScreenShareReceiveResolution = new VideoResolution(1920, 1920);
+
+        private VideoResolution GetRequestedScreenShareResolution(IStreamVideoCallParticipant participant)
+        {
+            _ = participant;
+            return DefaultScreenShareReceiveResolution;
         }
 
         private async Task SendIceCandidateAsync(RTCIceCandidate candidate, StreamPeerType streamPeerType)
@@ -2957,6 +3146,11 @@ namespace StreamVideo.Core.LowLevelClient
                             TrySetPublisherVideoTrackEnabled(isEnabled);
                             break;
                         case TrackType.ScreenShare:
+                            if (!isEnabled)
+                            {
+                                StopScreenShareCapture(notifySfu: false);
+                            }
+
                             break;
                         case TrackType.ScreenShareAudio:
                             break;
@@ -3247,7 +3441,7 @@ namespace StreamVideo.Core.LowLevelClient
 
         private void SendLatestMuteState(TrackType trackType, bool isEnabled)
         {
-            var generation = trackType == TrackType.Video ? ++_videoMuteGeneration : ++_audioMuteGeneration;
+            var generation = IncrementMuteGeneration(trackType);
             SendMuteStateIfLatestAsync(trackType, isEnabled, generation, GetCurrentCancellationTokenOrDefault())
                 .LogIfFailed();
         }
@@ -3290,10 +3484,8 @@ namespace StreamVideo.Core.LowLevelClient
                 _logs.InfoIfDebug("[Mute] Stale " + trackType + " mute response for generation " + generation
                                   + ", re-sending latest state.");
 
-                var latestEnabled = trackType == TrackType.Video
-                    ? IsPublisherVideoPublished
-                    : IsPublisherAudioPublished;
-                var latestGeneration = trackType == TrackType.Video ? _videoMuteGeneration : _audioMuteGeneration;
+                var latestEnabled = IsPublisherTrackPublished(trackType);
+                var latestGeneration = CurrentMuteGeneration(trackType);
                 await SendMuteStateIfLatestAsync(trackType, latestEnabled, latestGeneration, cancellationToken);
                 return;
             }
@@ -3313,8 +3505,7 @@ namespace StreamVideo.Core.LowLevelClient
             => requestGeneration == latestGeneration;
 
         private bool IsLatestMuteGeneration(TrackType trackType, int generation)
-            => IsLatestMuteGeneration(generation,
-                trackType == TrackType.Video ? _videoMuteGeneration : _audioMuteGeneration);
+            => IsLatestMuteGeneration(generation, CurrentMuteGeneration(trackType));
 
         private static bool IsRetryableMuteFailure(Exception exception)
         {
@@ -3361,10 +3552,15 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             //StreamTODO: combine into single API call
-            await TryResendMuteStateAsync(TrackType.Audio, IsPublisherAudioPublished, ++_audioMuteGeneration,
+            await TryResendMuteStateAsync(TrackType.Audio, IsPublisherAudioPublished, IncrementMuteGeneration(TrackType.Audio),
                 joinCallToken);
-            await TryResendMuteStateAsync(TrackType.Video, IsPublisherVideoPublished, ++_videoMuteGeneration,
+            await TryResendMuteStateAsync(TrackType.Video, IsPublisherVideoPublished, IncrementMuteGeneration(TrackType.Video),
                 joinCallToken);
+            if (_publisherScreenShareTrackIsEnabled || Publisher?.PublisherScreenShareTrack != null)
+            {
+                await TryResendMuteStateAsync(TrackType.ScreenShare, _publisherScreenShareTrackIsEnabled,
+                    IncrementMuteGeneration(TrackType.ScreenShare), joinCallToken);
+            }
         }
 
         /// <summary>
@@ -3396,18 +3592,29 @@ namespace StreamVideo.Core.LowLevelClient
                 (CallState == CallingState.Reconnecting || CallState == CallingState.Migrating));
 
         private bool IsMuteRetryPending(TrackType trackType)
-            => trackType == TrackType.Video ? _videoMuteRetryPending : _audioMuteRetryPending;
+        {
+            switch (trackType)
+            {
+                case TrackType.Video: return _videoMuteRetryPending;
+                case TrackType.ScreenShare: return _screenShareMuteRetryPending;
+                default: return _audioMuteRetryPending;
+            }
+        }
 
         private void SetMuteRetryPending(TrackType trackType, bool pending)
         {
             pending = pending && CanRetainMuteRetry;
-            if (trackType == TrackType.Video)
+            switch (trackType)
             {
-                _videoMuteRetryPending = pending;
-            }
-            else
-            {
-                _audioMuteRetryPending = pending;
+                case TrackType.Video:
+                    _videoMuteRetryPending = pending;
+                    break;
+                case TrackType.ScreenShare:
+                    _screenShareMuteRetryPending = pending;
+                    break;
+                default:
+                    _audioMuteRetryPending = pending;
+                    break;
             }
 
             if (!pending || !CanSyncMuteState)
@@ -3416,25 +3623,35 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             int runId;
-            if (trackType == TrackType.Video)
+            switch (trackType)
             {
-                if (_videoMuteRetryRunning)
-                {
-                    return;
-                }
+                case TrackType.Video:
+                    if (_videoMuteRetryRunning)
+                    {
+                        return;
+                    }
 
-                _videoMuteRetryRunning = true;
-                runId = ++_videoMuteRetryRunId;
-            }
-            else
-            {
-                if (_audioMuteRetryRunning)
-                {
-                    return;
-                }
+                    _videoMuteRetryRunning = true;
+                    runId = ++_videoMuteRetryRunId;
+                    break;
+                case TrackType.ScreenShare:
+                    if (_screenShareMuteRetryRunning)
+                    {
+                        return;
+                    }
 
-                _audioMuteRetryRunning = true;
-                runId = ++_audioMuteRetryRunId;
+                    _screenShareMuteRetryRunning = true;
+                    runId = ++_screenShareMuteRetryRunId;
+                    break;
+                default:
+                    if (_audioMuteRetryRunning)
+                    {
+                        return;
+                    }
+
+                    _audioMuteRetryRunning = true;
+                    runId = ++_audioMuteRetryRunId;
+                    break;
             }
 
             RetryMuteStateAsync(trackType, runId).LogIfFailed();
@@ -3461,10 +3678,8 @@ namespace StreamVideo.Core.LowLevelClient
                         return;
                     }
 
-                    var enabled = trackType == TrackType.Video
-                        ? IsPublisherVideoPublished
-                        : IsPublisherAudioPublished;
-                    var generation = trackType == TrackType.Video ? _videoMuteGeneration : _audioMuteGeneration;
+                    var enabled = IsPublisherTrackPublished(trackType);
+                    var generation = CurrentMuteGeneration(trackType);
                     _logs.Warning("[Mute] Retrying " + trackType + " muted=" + !enabled + " generation="
                                   + generation);
                     try
@@ -3479,18 +3694,20 @@ namespace StreamVideo.Core.LowLevelClient
             }
             finally
             {
-                var isCurrentRun = trackType == TrackType.Video
-                    ? runId == _videoMuteRetryRunId
-                    : runId == _audioMuteRetryRunId;
+                var isCurrentRun = IsCurrentMuteRetryRun(trackType, runId);
                 if (isCurrentRun)
                 {
-                    if (trackType == TrackType.Video)
+                    switch (trackType)
                     {
-                        _videoMuteRetryRunning = false;
-                    }
-                    else
-                    {
-                        _audioMuteRetryRunning = false;
+                        case TrackType.Video:
+                            _videoMuteRetryRunning = false;
+                            break;
+                        case TrackType.ScreenShare:
+                            _screenShareMuteRetryRunning = false;
+                            break;
+                        default:
+                            _audioMuteRetryRunning = false;
+                            break;
                     }
                 }
             }
@@ -3517,14 +3734,21 @@ namespace StreamVideo.Core.LowLevelClient
             {
                 SetMuteRetryPending(TrackType.Video, true);
             }
+
+            if (_screenShareMuteRetryPending)
+            {
+                SetMuteRetryPending(TrackType.ScreenShare, true);
+            }
         }
 
         private void CancelMuteStateRetry()
         {
             _audioMuteRetryPending = false;
             _videoMuteRetryPending = false;
+            _screenShareMuteRetryPending = false;
             _audioMuteRetryRunning = false;
             _videoMuteRetryRunning = false;
+            _screenShareMuteRetryRunning = false;
 
             if (_muteRetryCts == null)
             {
@@ -4842,6 +5066,206 @@ namespace StreamVideo.Core.LowLevelClient
             sfuWebSocket.ChangePublishOptions -= OnSfuWebSocketOnChangePublishOptions;
             sfuWebSocket.InboundStateNotification -= OnSfuInboundStateNotification;
         }
+
+        private ScreenShareController ScreenShare
+        {
+            get
+            {
+                if (_screenShareController == null)
+                {
+                    _screenShareController = new ScreenShareController(_logs, ScreenShareCapturerFactory.Create());
+                    _screenShareController.CapturerStopped += OnScreenShareCapturerStopped;
+                }
+
+                return _screenShareController;
+            }
+        }
+
+        private void OnScreenShareCapturerStopped()
+        {
+            if (_suppressScreenShareCapturerStop || !_publisherScreenShareTrackIsEnabled)
+            {
+                return;
+            }
+
+            _publisherScreenShareTrackIsEnabled = false;
+            _screenShareController?.BindNativeVideoSource(0);
+            Publisher?.DisableScreenShareSender();
+            SendLatestMuteState(TrackType.ScreenShare, false);
+        }
+
+        private void StopScreenShareCapture(bool notifySfu)
+        {
+            _suppressScreenShareCapturerStop = true;
+            try
+            {
+                _screenShareController?.BindNativeVideoSource(0);
+                _screenShareController?.Stop();
+            }
+            finally
+            {
+                _suppressScreenShareCapturerStop = false;
+            }
+            if (!_publisherScreenShareTrackIsEnabled && Publisher?.PublisherScreenShareTrack == null)
+            {
+                return;
+            }
+
+            _publisherScreenShareTrackIsEnabled = false;
+            Publisher?.DisableScreenShareSender();
+            if (notifySfu && ActiveCall != null && CallState != CallingState.Leaving && CallState != CallingState.Left)
+            {
+                SendLatestMuteState(TrackType.ScreenShare, false);
+            }
+        }
+
+        private void TryPublishScreenShareWhenCaptureIsReady()
+        {
+            if (!_publisherScreenShareTrackIsEnabled || _screenShareController == null)
+            {
+                return;
+            }
+
+            if (Publisher == null || !Publisher.CanPublishScreenShare)
+            {
+                return;
+            }
+
+            if (_screenShareController.UsesNativeVideoSource)
+            {
+                if (_screenShareController.CaptureWidth <= 0 || _screenShareController.CaptureHeight <= 0)
+                {
+                    return;
+                }
+
+                if (Publisher.PublisherScreenShareTrack != null
+                    && Publisher.PublisherScreenShareTrack.Enabled
+                    && Publisher.PublisherScreenShareTrack.ExternalSourceHandle != 0)
+                {
+                    return;
+                }
+
+                ApplyPublisherScreenShareOutputState();
+                return;
+            }
+
+            if (_screenShareController.CaptureTexture == null)
+            {
+                return;
+            }
+
+            if (Publisher.PublisherScreenShareTrack != null && Publisher.PublisherScreenShareTrack.Enabled)
+            {
+                var source = _screenShareController.CaptureTexture;
+                var request = _screenShareController.ActiveRequest;
+                if (request != null
+                    && (!ReferenceEquals(Publisher.ScreenShareSource, source)
+                        || Publisher.ScreenShareOutputWidth != source.width
+                        || Publisher.ScreenShareOutputHeight != source.height))
+                {
+                    Publisher.PublishScreenShare(source, source.width, source.height, (uint)request.MaxFps);
+                }
+
+                return;
+            }
+
+            ApplyPublisherScreenShareOutputState();
+        }
+
+        private void ApplyPublisherScreenShareOutputState()
+        {
+            if (!_publisherScreenShareTrackIsEnabled)
+            {
+                _screenShareController?.BindNativeVideoSource(0);
+                Publisher?.DisableScreenShareSender();
+                if (ActiveCall != null)
+                {
+                    SendLatestMuteState(TrackType.ScreenShare, false);
+                }
+
+                return;
+            }
+
+            var request = ScreenShare.ActiveRequest;
+            if (request == null || Publisher == null)
+            {
+                return;
+            }
+
+            if (ScreenShare.UsesNativeVideoSource)
+            {
+                if (ScreenShare.CaptureWidth <= 0 || ScreenShare.CaptureHeight <= 0)
+                {
+                    return;
+                }
+
+                var handle = Publisher.PublishNativeScreenShare(
+                    ScreenShare.CaptureWidth, ScreenShare.CaptureHeight, (uint)request.MaxFps);
+                ScreenShare.BindNativeVideoSource(handle);
+                SendLatestMuteState(TrackType.ScreenShare, true);
+                return;
+            }
+
+            var texture = ScreenShare.CaptureTexture;
+            if (texture == null)
+            {
+                return;
+            }
+
+            Publisher.PublishScreenShare(texture, texture.width, texture.height, (uint)request.MaxFps);
+            SendLatestMuteState(TrackType.ScreenShare, true);
+        }
+
+        private void ThrowIfNotMainThread(string methodName)
+        {
+            if (Thread.CurrentThread.ManagedThreadId != _mainThreadId)
+            {
+                throw new InvalidOperationException(methodName + " must be called from the Unity main thread.");
+            }
+        }
+
+        private int CurrentMuteGeneration(TrackType trackType)
+        {
+            switch (trackType)
+            {
+                case TrackType.Video: return _videoMuteGeneration;
+                case TrackType.ScreenShare: return _screenShareMuteGeneration;
+                default: return _audioMuteGeneration;
+            }
+        }
+
+        private int IncrementMuteGeneration(TrackType trackType)
+        {
+            switch (trackType)
+            {
+                case TrackType.Video: return ++_videoMuteGeneration;
+                case TrackType.ScreenShare: return ++_screenShareMuteGeneration;
+                default: return ++_audioMuteGeneration;
+            }
+        }
+
+        private bool IsPublisherTrackPublished(TrackType trackType)
+        {
+            switch (trackType)
+            {
+                case TrackType.Video: return IsPublisherVideoPublished;
+                case TrackType.ScreenShare: return _publisherScreenShareTrackIsEnabled;
+                default: return IsPublisherAudioPublished;
+            }
+        }
+
+        private bool IsCurrentMuteRetryRun(TrackType trackType, int runId)
+        {
+            switch (trackType)
+            {
+                case TrackType.Video: return runId == _videoMuteRetryRunId;
+                case TrackType.ScreenShare: return runId == _screenShareMuteRetryRunId;
+                default: return runId == _audioMuteRetryRunId;
+            }
+        }
+
+        private ScreenShareController _screenShareController;
+        private bool _suppressScreenShareCapturerStop;
 
         private bool AssertMainThread()
         {

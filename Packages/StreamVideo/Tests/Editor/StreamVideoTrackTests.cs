@@ -115,6 +115,28 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_screenshare_track_render_target_set_expect_target_receives_texture()
+        {
+            var screenShareTrack = new StreamScreenShareTrack(_mediaTrack);
+            try
+            {
+                screenShareTrack.SetRenderTarget(_rawImage);
+                screenShareTrack.Update();
+                Assert.That(_rawImage.texture, Is.SameAs(_mediaTrack.Texture),
+                    "StreamScreenShareTrack should render into a RawImage target.");
+
+                screenShareTrack.SetRenderTarget(_uiImage);
+                screenShareTrack.Update();
+                Assert.That(_uiImage.image, Is.SameAs(_mediaTrack.Texture),
+                    "StreamScreenShareTrack should render into a UI Toolkit Image target.");
+            }
+            finally
+            {
+                screenShareTrack.Dispose();
+            }
+        }
+
+        [Test]
         public void When_track_disposed_expect_ui_toolkit_image_cleared()
         {
             _track.SetRenderTarget(_uiImage);

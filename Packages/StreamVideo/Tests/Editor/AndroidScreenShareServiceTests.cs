@@ -129,16 +129,40 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(consent, Does.Contain("WeakReference<ScreenShareConsentActivity> activeActivity"),
                 "ScreenShareConsent must track the live consent activity so cancel() can finish it.");
-            Assert.That(consent, Does.Contain("dismissConsentDialogAndFinish()"),
-                "Cancelling or superseding consent must dismiss the open consent activity.");
-            Assert.That(consent, Does.Contain("attemptGeneration != generation || state != STATE_PENDING"),
-                "Late results from cancelled or older consent attempts must be ignored.");
-            Assert.That(activity, Does.Contain("ScreenShareConsent.attach(this, attemptGeneration)"),
+
+            var cancelBody = ExtractMethodBody(consent, "public static void cancel()");
+            Assert.That(cancelBody, Does.Contain("generation++"),
+                "cancel() must advance the consent generation so stale results cannot apply.");
+            Assert.That(cancelBody, Does.Contain("takeActiveActivityLocked()"),
+                "cancel() must claim the active consent activity.");
+            Assert.That(cancelBody, Does.Contain("finishActivitySafely("),
+                "cancel() must finish the open consent activity.");
+
+            var attachBody = ExtractMethodBody(consent, "static boolean attach(");
+            Assert.That(attachBody, Does.Contain("attemptGeneration != generation || state != STATE_PENDING"),
+                "attach() must reject stale or cancelled consent attempts.");
+
+            var completeBody = ExtractMethodBody(consent, "static void complete(");
+            Assert.That(completeBody, Does.Contain("attemptGeneration != generation || state != STATE_PENDING"),
+                "complete() must ignore late results from cancelled or older consent attempts.");
+
+            var finishBody = ExtractMethodBody(consent, "private static void finishActivitySafely(");
+            Assert.That(finishBody, Does.Contain("dismissConsentDialogAndFinish()"),
+                "finishActivitySafely() must dismiss the open consent dialog and finish the activity.");
+
+            var onCreateBody = ExtractMethodBody(activity, "protected void onCreate(");
+            Assert.That(onCreateBody, Does.Contain("ScreenShareConsent.attach(this, attemptGeneration)"),
                 "The consent activity must attach to the active consent generation and exit if already cancelled.");
-            Assert.That(activity, Does.Contain("ScreenShareConsent.detach(this)"),
+
+            var onDestroyBody = ExtractMethodBody(activity, "protected void onDestroy()");
+            Assert.That(onDestroyBody, Does.Contain("ScreenShareConsent.detach(this)"),
                 "The consent activity must clear its static reference in onDestroy.");
-            Assert.That(activity, Does.Contain("finishActivity(REQUEST_CAPTURE)"),
+
+            var dismissBody = ExtractMethodBody(activity, "void dismissConsentDialogAndFinish()");
+            Assert.That(dismissBody, Does.Contain("finishActivity(REQUEST_CAPTURE)"),
                 "Dismissing a cancelled consent activity must also close the child MediaProjection dialog.");
+            Assert.That(dismissBody, Does.Contain("finish();"),
+                "Dismissing a cancelled consent activity must finish the activity.");
         }
 
         [Test]
@@ -150,6 +174,37 @@ namespace StreamVideo.Tests.Editor
                 "MediaProjection frames are top-down and must be flipped into Unity texture orientation.");
             Assert.That(source, Does.Not.Contain("texture.LoadRawTextureData(bytes)"),
                 "Uploading ImageReader rows unchanged publishes an upside-down screen share.");
+        }
+
+        private static string ExtractMethodBody(string source, string methodSignature)
+        {
+            var signatureIndex = source.IndexOf(methodSignature, StringComparison.Ordinal);
+            Assert.That(signatureIndex, Is.GreaterThanOrEqualTo(0),
+                "Expected method `" + methodSignature + "` to exist.");
+
+            var openBrace = source.IndexOf('{', signatureIndex + methodSignature.Length);
+            Assert.That(openBrace, Is.GreaterThanOrEqualTo(0),
+                "Expected opening brace for method `" + methodSignature + "`.");
+
+            var depth = 0;
+            for (var i = openBrace; i < source.Length; i++)
+            {
+                if (source[i] == '{')
+                {
+                    depth++;
+                }
+                else if (source[i] == '}')
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        return source.Substring(openBrace, i - openBrace + 1);
+                    }
+                }
+            }
+
+            Assert.Fail("Expected matching closing brace for method `" + methodSignature + "`.");
+            return string.Empty;
         }
 
         private static string PackageFile(params string[] parts)

@@ -23,6 +23,7 @@ using StreamVideo.Core.ScreenShare;
 using StreamVideo.Core.State;
 using StreamVideo.Core.State.Caches;
 using StreamVideo.Core.StatefulModels;
+using StreamVideo.Core.StatefulModels.Tracks;
 using StreamVideo.Libs.Logs;
 using StreamVideo.Libs.NetworkMonitors;
 using StreamVideo.Libs.Serialization;
@@ -447,11 +448,24 @@ namespace StreamVideo.Tests.Editor
                 Assert.Ignore("AudioStreamTrack is unavailable in this Editor session: " + exception.Message);
             }
 
-            var participant = CreateParticipant("remote");
-            participant.SetTrack(PublishTrackType.ScreenShareAudio, media, out var streamTrack);
-            Assert.That(participant.GetTracks(), Does.Contain(streamTrack),
-                "GetTracks includes screenshare audio after it is bound.");
-            Assert.That(participant.ScreenShareAudioTrack, Is.SameAs(streamTrack));
+            try
+            {
+                var participant = CreateParticipant("remote");
+                participant.SetTrack(PublishTrackType.ScreenShareAudio, media, out var streamTrack);
+                Assert.That(streamTrack, Is.TypeOf<StreamScreenShareAudioTrack>(),
+                    "Screen-share audio must use its dedicated StreamScreenShareAudioTrack type.");
+                Assert.That(streamTrack, Is.InstanceOf<IStreamAudioTrack>(),
+                    "StreamScreenShareAudioTrack must implement IStreamAudioTrack.");
+                Assert.That(streamTrack, Is.Not.InstanceOf<StreamAudioTrack>(),
+                    "StreamScreenShareAudioTrack must not match StreamAudioTrack switch arms.");
+                Assert.That(participant.GetTracks(), Does.Contain(streamTrack),
+                    "GetTracks includes screenshare audio after it is bound.");
+                Assert.That(participant.ScreenShareAudioTrack, Is.SameAs(streamTrack));
+            }
+            finally
+            {
+                media?.Dispose();
+            }
         }
 
         private StreamCall JoinCall(bool screenShareCapability, bool screensharingEnabled)

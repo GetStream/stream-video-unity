@@ -78,11 +78,10 @@ namespace StreamVideo.Core.StatefulModels
 
         #region Tracks
 
-        //StreamTodo: VideoTrack, AudioTrack, ScreenShareTrack should be more specific types. Otherwise developer would have to usually cast it so there's no point in not doing this already
-        public IStreamTrack AudioTrack => _audioTrack;
-        public IStreamTrack VideoTrack => _videoTrack;
-        public IStreamTrack ScreenShareTrack => _screenShareTrack;
-        public IStreamTrack ScreenShareAudioTrack => _screenShareAudioTrack;
+        public StreamAudioTrack AudioTrack => _audioTrack;
+        public StreamVideoTrack VideoTrack => _videoTrack;
+        public StreamScreenShareTrack ScreenShareTrack => _screenShareTrack;
+        public StreamScreenShareAudioTrack ScreenShareAudioTrack => _screenShareAudioTrack;
 
         #endregion
 
@@ -341,7 +340,7 @@ namespace StreamVideo.Core.StatefulModels
                         _screenShareTrack = null;
                     }
                     
-                    streamTrack = _screenShareTrack = new StreamVideoTrack((VideoStreamTrack)mediaStreamTrack);
+                    streamTrack = _screenShareTrack = new StreamScreenShareTrack((VideoStreamTrack)mediaStreamTrack);
                     break;
                 case TrackType.ScreenShareAudio:
                     
@@ -351,7 +350,7 @@ namespace StreamVideo.Core.StatefulModels
                         _screenShareAudioTrack = null;
                     }
                     
-                    streamTrack = _screenShareAudioTrack = new StreamAudioTrack((AudioStreamTrack)mediaStreamTrack);
+                    streamTrack = _screenShareAudioTrack = new StreamScreenShareAudioTrack((AudioStreamTrack)mediaStreamTrack);
                     break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(type), type, null);
@@ -436,8 +435,8 @@ namespace StreamVideo.Core.StatefulModels
 
         private StreamAudioTrack _audioTrack;
         private StreamVideoTrack _videoTrack;
-        private StreamVideoTrack _screenShareTrack;
-        private StreamAudioTrack _screenShareAudioTrack;
+        private StreamScreenShareTrack _screenShareTrack;
+        private StreamScreenShareAudioTrack _screenShareAudioTrack;
 
         #endregion
 

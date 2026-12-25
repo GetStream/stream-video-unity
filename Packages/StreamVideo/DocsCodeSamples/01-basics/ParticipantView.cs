@@ -56,14 +56,6 @@ namespace StreamVideoDocsCodeSamples._01_basics
 
         private void OnParticipantTrackAdded(IStreamVideoCallParticipant participant, IStreamTrack track)
         {
-            // Screen share has its own view. Binding it here would replace the camera image
-            // or the microphone AudioSource.
-            if (ReferenceEquals(track, participant.ScreenShareTrack) ||
-                ReferenceEquals(track, participant.ScreenShareAudioTrack))
-            {
-                return;
-            }
-
             switch (track)
             {
                 case StreamAudioTrack streamAudioTrack:

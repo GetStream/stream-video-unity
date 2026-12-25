@@ -313,9 +313,9 @@ namespace StreamVideo.Tests.Runtime
                 requirement + " Waited " + elapsed.TotalSeconds + "s. " + description);
         }
 
-        private static string DescribeMediaTrack(StreamVideoTrack streamTrack)
+        private static string DescribeMediaTrack(BaseStreamVideoTrack streamTrack)
         {
-            var mediaTrack = typeof(StreamVideoTrack)
+            var mediaTrack = typeof(BaseStreamVideoTrack)
                 .GetField("_track", BindingFlags.Instance | BindingFlags.NonPublic)
                 ?.GetValue(streamTrack);
             if (mediaTrack == null)

@@ -34,12 +34,6 @@ namespace StreamVideoDocsCodeSamples.Other
 
         private void BindTrack(IStreamVideoCallParticipant participant, IStreamTrack track)
         {
-            if (ReferenceEquals(track, participant.ScreenShareTrack) ||
-                ReferenceEquals(track, participant.ScreenShareAudioTrack))
-            {
-                return;
-            }
-
             if (track is StreamVideoTrack videoTrack)
             {
                 videoTrack.SetRenderTarget(_rawImage);

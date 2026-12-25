@@ -96,12 +96,6 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
                 return;
             }
 
-            if (ReferenceEquals(track, Participant.ScreenShareTrack) ||
-                ReferenceEquals(track, Participant.ScreenShareAudioTrack))
-            {
-                return;
-            }
-
             switch (track)
             {
                 case StreamAudioTrack audioTrack:

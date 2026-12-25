@@ -31,12 +31,6 @@ namespace StreamVideoDocsCodeSamples._01_basics
 
         private void OnParticipantTrackAdded(IStreamVideoCallParticipant participant, IStreamTrack track)
         {
-            if (ReferenceEquals(track, participant.ScreenShareTrack) ||
-                ReferenceEquals(track, participant.ScreenShareAudioTrack))
-            {
-                return;
-            }
-
             if (!(track is StreamVideoTrack videoTrack))
             {
                 return;

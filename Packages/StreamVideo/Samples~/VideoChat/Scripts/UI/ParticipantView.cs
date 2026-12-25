@@ -198,32 +198,6 @@ namespace StreamVideo.ExampleProject.UI
             }
 
             Debug.Log($"Track received from `{participant.UserId}`, type: {track.GetType()}, source: {source}");
-            if (ReferenceEquals(track, participant.ScreenShareTrack))
-            {
-                if (track is StreamVideoTrack screenShareTrack)
-                {
-                    screenShareTrack.SetRenderTarget(GetOrCreateScreenShareTarget());
-                }
-
-                return;
-            }
-
-            if (ReferenceEquals(track, participant.ScreenShareAudioTrack))
-            {
-                if (track is StreamAudioTrack screenShareAudioTrack)
-                {
-                    if (_screenShareAudioSource != null)
-                    {
-                        Destroy(_screenShareAudioSource);
-                    }
-
-                    _screenShareAudioSource = gameObject.AddComponent<AudioSource>();
-                    screenShareAudioTrack.SetAudioSourceTarget(_screenShareAudioSource);
-                }
-
-                return;
-            }
-
             switch (track)
             {
                 case StreamAudioTrack streamAudioTrack:
@@ -248,6 +222,20 @@ namespace StreamVideo.ExampleProject.UI
 
                 case StreamVideoTrack streamVideoTrack:
                     streamVideoTrack.SetRenderTarget(_video);
+                    break;
+
+                case StreamScreenShareTrack screenShareTrack:
+                    screenShareTrack.SetRenderTarget(GetOrCreateScreenShareTarget());
+                    break;
+
+                case StreamScreenShareAudioTrack screenShareAudioTrack:
+                    if (_screenShareAudioSource != null)
+                    {
+                        Destroy(_screenShareAudioSource);
+                    }
+
+                    _screenShareAudioSource = gameObject.AddComponent<AudioSource>();
+                    screenShareAudioTrack.SetAudioSourceTarget(_screenShareAudioSource);
                     break;
 
                 default:

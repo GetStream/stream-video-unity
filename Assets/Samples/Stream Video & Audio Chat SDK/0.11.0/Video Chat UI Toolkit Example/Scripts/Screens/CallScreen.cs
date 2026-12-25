@@ -140,7 +140,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             {
                 HideScreenShareUi();
                 UpdateBlurControls();
-                UpdateAudioRouteControls();
+                UpdateAudioRouteControlsOnFrame();
                 return;
             }
 
@@ -150,7 +150,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             var isAlone = _tiles.Count <= 1;
             _meetingLive.EnableInClassList(HiddenClass, !isAlone || _isPresenting);
             UpdateBlurControls();
-            UpdateAudioRouteControls();
+            UpdateAudioRouteControlsOnFrame();
 
             foreach (var tile in _tiles.Values)
             {
@@ -170,6 +170,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         private const float TileGap = 8;
         private const float BottomBarHeight = 72f;
+        private const float AudioRoutePollIntervalSeconds = 1f;
         private const string SelectedClass = "is-selected";
         private const string PresentingClass = "call--presenting";
         private const string ScreenShareLabelBelowBannerClass = "screen-share-panel__label--below-banner";
@@ -212,6 +213,9 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         private IStreamCall _call;
         private IStreamAudioDeviceManager _audioDeviceManager;
+        private AudioOutputRoute _selectedOutputRoute = AudioOutputRoute.Speaker;
+        private float _nextAudioRoutePollTime;
+        private bool _isUpdatingAudioRouteControls;
         private bool _isLayoutDirty;
         private bool _isMeetingLiveExpanded;
         private bool _effectsOpen;
@@ -627,7 +631,14 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         }
 
         private void OnSelectedOutputRouteChanged(AudioOutputRoute previousRoute, AudioOutputRoute currentRoute)
-            => UpdateAudioRouteControls();
+        {
+            if (_isUpdatingAudioRouteControls)
+            {
+                return;
+            }
+
+            UpdateAudioRouteControls();
+        }
 
         private void ToggleAudioRouteMenu()
         {
@@ -654,6 +665,8 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
                 return;
             }
 
+            _audioRouteMenuOpen = false;
+            _isUpdatingAudioRouteControls = true;
             try
             {
                 audioDeviceManager.SelectOutputRoute(route);
@@ -662,8 +675,29 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             {
                 Debug.LogWarning($"Audio output route '{route}' is no longer available: {e.Message}");
             }
+            finally
+            {
+                _isUpdatingAudioRouteControls = false;
+            }
 
-            _audioRouteMenuOpen = false;
+            UpdateAudioRouteControls();
+        }
+
+        // IStreamAudioDeviceManager checks headset disconnects lazily on SelectedOutputRoute / AvailableOutputRoutes
+        // and has no accessory attach/detach event, so poll at a low interval only while the menu is open or Headset is active.
+        private void UpdateAudioRouteControlsOnFrame()
+        {
+            if (_audioRouteMenuOpen)
+            {
+                PlaceFloatingMenu(_audioRouteMenu);
+            }
+
+            var shouldPoll = _audioRouteMenuOpen || _selectedOutputRoute == AudioOutputRoute.Headset;
+            if (!shouldPoll || Time.unscaledTime < _nextAudioRoutePollTime)
+            {
+                return;
+            }
+
             UpdateAudioRouteControls();
         }
 
@@ -673,55 +707,74 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             if (audioDeviceManager == null)
             {
                 _audioRouteMenuOpen = false;
+                _selectedOutputRoute = AudioOutputRoute.Speaker;
                 _audioRouteButton.EnableInClassList(SelectedClass, false);
                 _audioRouteMenu.AddToClassList(HiddenClass);
                 return;
             }
 
-            var selectedRoute = audioDeviceManager.SelectedOutputRoute;
-            _audioRouteIcon.EnableInClassList("icon--speaker", selectedRoute == AudioOutputRoute.Speaker);
-            _audioRouteIcon.EnableInClassList("icon--earpiece", selectedRoute == AudioOutputRoute.Earpiece);
-            _audioRouteIcon.EnableInClassList("icon--headset", selectedRoute == AudioOutputRoute.Headset);
-
-            _audioRouteButton.EnableInClassList(SelectedClass, _audioRouteMenuOpen);
-            _audioRouteMenu.EnableInClassList(HiddenClass, !_audioRouteMenuOpen);
-            if (!_audioRouteMenuOpen)
+            _isUpdatingAudioRouteControls = true;
+            try
             {
-                return;
-            }
+                _nextAudioRoutePollTime = Time.unscaledTime + AudioRoutePollIntervalSeconds;
 
-            PlaceFloatingMenu(_audioRouteMenu);
-
-            var hasSpeaker = false;
-            var hasEarpiece = false;
-            var hasHeadset = false;
-            var availableRoutes = audioDeviceManager.AvailableOutputRoutes;
-            if (availableRoutes != null)
-            {
-                for (var i = 0; i < availableRoutes.Count; i++)
+                IReadOnlyList<AudioOutputRoute> availableRoutes = null;
+                if (_audioRouteMenuOpen)
                 {
-                    switch (availableRoutes[i])
+                    // Query AvailableOutputRoutes first so any headset disconnect fallback runs before reading SelectedOutputRoute.
+                    availableRoutes = audioDeviceManager.AvailableOutputRoutes;
+                }
+
+                var selectedRoute = audioDeviceManager.SelectedOutputRoute;
+                _selectedOutputRoute = selectedRoute;
+
+                _audioRouteIcon.EnableInClassList("icon--speaker", selectedRoute == AudioOutputRoute.Speaker);
+                _audioRouteIcon.EnableInClassList("icon--earpiece", selectedRoute == AudioOutputRoute.Earpiece);
+                _audioRouteIcon.EnableInClassList("icon--headset", selectedRoute == AudioOutputRoute.Headset);
+
+                _audioRouteButton.EnableInClassList(SelectedClass, _audioRouteMenuOpen);
+                _audioRouteMenu.EnableInClassList(HiddenClass, !_audioRouteMenuOpen);
+                if (!_audioRouteMenuOpen)
+                {
+                    return;
+                }
+
+                PlaceFloatingMenu(_audioRouteMenu);
+
+                var hasSpeaker = false;
+                var hasEarpiece = false;
+                var hasHeadset = false;
+                if (availableRoutes != null)
+                {
+                    for (var i = 0; i < availableRoutes.Count; i++)
                     {
-                        case AudioOutputRoute.Speaker:
-                            hasSpeaker = true;
-                            break;
-                        case AudioOutputRoute.Earpiece:
-                            hasEarpiece = true;
-                            break;
-                        case AudioOutputRoute.Headset:
-                            hasHeadset = true;
-                            break;
+                        switch (availableRoutes[i])
+                        {
+                            case AudioOutputRoute.Speaker:
+                                hasSpeaker = true;
+                                break;
+                            case AudioOutputRoute.Earpiece:
+                                hasEarpiece = true;
+                                break;
+                            case AudioOutputRoute.Headset:
+                                hasHeadset = true;
+                                break;
+                        }
                     }
                 }
+
+                _routeSpeakerButton.SetEnabled(hasSpeaker);
+                _routeEarpieceButton.SetEnabled(hasEarpiece);
+                _routeHeadsetButton.SetEnabled(hasHeadset);
+
+                _routeSpeakerButton.EnableInClassList(SelectedClass, selectedRoute == AudioOutputRoute.Speaker);
+                _routeEarpieceButton.EnableInClassList(SelectedClass, selectedRoute == AudioOutputRoute.Earpiece);
+                _routeHeadsetButton.EnableInClassList(SelectedClass, selectedRoute == AudioOutputRoute.Headset);
             }
-
-            _routeSpeakerButton.SetEnabled(hasSpeaker);
-            _routeEarpieceButton.SetEnabled(hasEarpiece);
-            _routeHeadsetButton.SetEnabled(hasHeadset);
-
-            _routeSpeakerButton.EnableInClassList(SelectedClass, selectedRoute == AudioOutputRoute.Speaker);
-            _routeEarpieceButton.EnableInClassList(SelectedClass, selectedRoute == AudioOutputRoute.Earpiece);
-            _routeHeadsetButton.EnableInClassList(SelectedClass, selectedRoute == AudioOutputRoute.Headset);
+            finally
+            {
+                _isUpdatingAudioRouteControls = false;
+            }
         }
 
         /// <summary>

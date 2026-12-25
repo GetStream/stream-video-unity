@@ -4,14 +4,36 @@ using UnityEngine.UIElements;
 namespace StreamVideo.ExampleProject.UIToolkit.Views
 {
     /// <summary>
-    /// Renders a video texture inside a container so that it covers the whole container (cropping the overflow).
+    /// How a video texture is scaled inside its container.
+    /// </summary>
+    internal enum VideoFitMode
+    {
+        /// <summary>
+        /// Fill the container and crop overflow. Used by camera tiles.
+        /// </summary>
+        Cover,
+
+        /// <summary>
+        /// Keep the whole texture visible. Used by the screenshare surface.
+        /// </summary>
+        Contain,
+    }
+
+    /// <summary>
+    /// Renders a video texture inside a container. Cover crops overflow; contain keeps the whole frame visible.
     /// SDK preview and received tracks are already upright, so pass 0 for those.
     /// </summary>
     internal sealed class VideoSurface
     {
         public VideoSurface(VisualElement container)
+            : this(container, VideoFitMode.Cover)
+        {
+        }
+
+        public VideoSurface(VisualElement container, VideoFitMode fitMode)
         {
             _container = container;
+            _fitMode = fitMode;
             _image = new Image
             {
                 scaleMode = ScaleMode.StretchToFill,
@@ -42,7 +64,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
             var containerSize = _container.contentRect.size;
             var textureSize = new Vector2(texture.width, texture.height);
             if (containerSize == _lastContainerSize && textureSize == _lastTextureSize &&
-                rotationAngle == _lastRotationAngle)
+                rotationAngle == _lastRotationAngle && _fitMode == _lastFitMode)
             {
                 return;
             }
@@ -50,6 +72,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
             _lastContainerSize = containerSize;
             _lastTextureSize = textureSize;
             _lastRotationAngle = rotationAngle;
+            _lastFitMode = _fitMode;
 
             // Negated comparisons also reject NaN which is reported before the first layout pass
             if (!(containerSize.x > 0) || !(containerSize.y > 0) || textureSize.x <= 0 || textureSize.y <= 0)
@@ -60,11 +83,13 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
             var isRotatedSideways = Mathf.Abs(rotationAngle) % 180 == 90;
             var displayedWidth = isRotatedSideways ? textureSize.y : textureSize.x;
             var displayedHeight = isRotatedSideways ? textureSize.x : textureSize.y;
-            var coverScale = Mathf.Max(containerSize.x / displayedWidth, containerSize.y / displayedHeight);
+            var scale = _fitMode == VideoFitMode.Contain
+                ? Mathf.Min(containerSize.x / displayedWidth, containerSize.y / displayedHeight)
+                : Mathf.Max(containerSize.x / displayedWidth, containerSize.y / displayedHeight);
 
             // Size the element before rotation. Rotation is applied around its center.
-            var width = textureSize.x * coverScale;
-            var height = textureSize.y * coverScale;
+            var width = textureSize.x * scale;
+            var height = textureSize.y * scale;
 
             var style = _image.style;
             style.width = width;
@@ -76,9 +101,11 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
 
         private readonly VisualElement _container;
         private readonly Image _image;
+        private readonly VideoFitMode _fitMode;
 
         private Vector2 _lastContainerSize;
         private Vector2 _lastTextureSize;
         private int _lastRotationAngle;
+        private VideoFitMode _lastFitMode;
     }
 }

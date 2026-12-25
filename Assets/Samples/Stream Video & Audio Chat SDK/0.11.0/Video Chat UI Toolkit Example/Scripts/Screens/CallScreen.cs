@@ -3,10 +3,15 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using StreamVideo.Core;
+using StreamVideo.Core.Models;
 using StreamVideo.Core.StatefulModels;
+using StreamVideo.Core.StatefulModels.Tracks;
 using StreamVideo.ExampleProject.UIToolkit.Views;
 using UnityEngine;
 using UnityEngine.UIElements;
+using Debug = UnityEngine.Debug;
+using Object = UnityEngine.Object;
+using RawImage = UnityEngine.UI.RawImage;
 
 namespace StreamVideo.ExampleProject.UIToolkit.Screens
 {
@@ -21,6 +26,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         {
             _timerLabel = root.Q<Label>("timer-label");
             _joiningLabel = root.Q<Label>("joining-label");
+            _stage = root.Q("stage");
             _tilesContainer = root.Q("tiles");
             _flipCameraButton = root.Q<Button>("flip-camera-button");
 
@@ -28,6 +34,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _micIcon = root.Q("mic-icon");
             _cameraButton = root.Q<Button>("camera-button");
             _cameraIcon = root.Q("camera-icon");
+            _shareButton = root.Q<Button>("share-button");
 
             _meetingLive = root.Q("meeting-live");
             _meetingLiveDetails = root.Q("meeting-live-details");
@@ -39,12 +46,23 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _effectNoneButton = root.Q<Button>("effect-none");
             _effectBlurButton = root.Q<Button>("effect-blur");
 
+            _callRoot = root.Q("call-screen") ?? root;
+            _screenSharePanel = root.Q("screen-share-panel");
+            _screenShareVideo = root.Q("screen-share-video");
+            _screenShareLabel = root.Q<Label>("screen-share-label");
+            _screenShareSurface = new VideoSurface(_screenShareVideo, VideoFitMode.Contain);
+
+            _sharingBanner = root.Q("sharing-banner");
+            _sharingStopButton = root.Q<Button>("sharing-stop-button");
+
             root.Q<Button>("leave-button").clicked += App.LeaveCall;
             root.Q<Button>("meeting-live-toggle").clicked += ToggleMeetingLiveDetails;
             root.Q<Button>("copy-call-id-button").clicked += () => GUIUtility.systemCopyBuffer = _callIdLabel.text;
             _flipCameraButton.clicked += App.SwitchCamera;
             _micButton.clicked += () => App.Client.AudioDeviceManager.SetEnabled(!App.Client.AudioDeviceManager.IsEnabled);
             _cameraButton.clicked += () => App.Client.VideoDeviceManager.SetEnabled(!App.Client.VideoDeviceManager.IsEnabled);
+            _shareButton.clicked += OnShareClicked;
+            _sharingStopButton.clicked += OnStopSharingClicked;
             _effectsButton.clicked += ToggleEffectsMenu;
             _effectNoneButton.clicked += () => SetBlur(null);
             _effectBlurButton.clicked += () => SetBlur(BackgroundFilter.Blur());
@@ -104,12 +122,16 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
             if (_call == null)
             {
+                HideScreenShareUi();
                 UpdateBlurControls();
                 return;
             }
 
+            UpdateScreenShareControls();
+            UpdateRemoteScreenShare();
+
             var isAlone = _tiles.Count <= 1;
-            _meetingLive.EnableInClassList(HiddenClass, !isAlone);
+            _meetingLive.EnableInClassList(HiddenClass, !isAlone || _isPresenting);
             UpdateBlurControls();
 
             foreach (var tile in _tiles.Values)
@@ -117,27 +139,34 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
                 tile.Update(highlightSpeaker: !isAlone);
             }
 
-            var stageSize = _tilesContainer.contentRect.size;
-            if (_isLayoutDirty || stageSize != _lastStageSize)
+            var stageSize = _stage.contentRect.size;
+            var tileArea = GetTileArea();
+            if (_isLayoutDirty || tileArea != _lastStageSize || stageSize != _lastCallStageSize)
             {
                 _isLayoutDirty = false;
-                _lastStageSize = stageSize;
-                LayoutTiles(stageSize);
+                _lastStageSize = tileArea;
+                _lastCallStageSize = stageSize;
+                LayoutTiles(tileArea);
             }
         }
 
         private const float TileGap = 8;
         private const float BottomBarHeight = 72f;
         private const string SelectedClass = "is-selected";
+        private const string PresentingClass = "call--presenting";
+        private const string ScreenShareLabelBelowBannerClass = "screen-share-panel__label--below-banner";
 
         private readonly Label _timerLabel;
         private readonly Label _joiningLabel;
+        private readonly VisualElement _stage;
+        private readonly VisualElement _callRoot;
         private readonly VisualElement _tilesContainer;
         private readonly Button _flipCameraButton;
         private readonly Button _micButton;
         private readonly VisualElement _micIcon;
         private readonly Button _cameraButton;
         private readonly VisualElement _cameraIcon;
+        private readonly Button _shareButton;
         private readonly VisualElement _meetingLive;
         private readonly VisualElement _meetingLiveDetails;
         private readonly VisualElement _meetingLiveChevron;
@@ -146,6 +175,12 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private readonly VisualElement _effectsMenu;
         private readonly Button _effectNoneButton;
         private readonly Button _effectBlurButton;
+        private readonly VisualElement _screenSharePanel;
+        private readonly VisualElement _screenShareVideo;
+        private readonly Label _screenShareLabel;
+        private readonly VideoSurface _screenShareSurface;
+        private readonly VisualElement _sharingBanner;
+        private readonly Button _sharingStopButton;
 
         // Keyed by session ID because a single user can join from multiple devices
         private readonly Dictionary<string, CallParticipantTile> _tiles = new Dictionary<string, CallParticipantTile>();
@@ -155,7 +190,14 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private bool _isLayoutDirty;
         private bool _isMeetingLiveExpanded;
         private bool _effectsOpen;
+        private bool _isPresenting;
+        private bool _shareActionInFlight;
         private Vector2 _lastStageSize;
+        private Vector2 _lastCallStageSize;
+
+        private GameObject _screenShareTargetHost;
+        private RawImage _screenShareTarget;
+        private StreamScreenShareTrack _boundScreenShareTrack;
 
         private void Unbind()
         {
@@ -174,6 +216,8 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
             _tiles.Clear();
             _effectsOpen = false;
+            ClearScreenShareBinding();
+            HideScreenShareUi();
             UpdateBlurControls();
         }
 
@@ -284,6 +328,195 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             sorted.AddRange(_tiles.Values.Where(t => t.Participant.IsLocalParticipant));
             return sorted;
         }
+
+        private Vector2 GetTileArea()
+        {
+            if (!_isPresenting)
+            {
+                return _tilesContainer.contentRect.size;
+            }
+
+            var stageSize = _stage.contentRect.size;
+            return new Vector2(stageSize.x, Mathf.Max(0f, stageSize.y * 0.5f - TileGap));
+        }
+
+        private void UpdateScreenShareControls()
+        {
+            var supported = _call.IsScreenShareSupported;
+            _shareButton.EnableInClassList(HiddenClass, !supported);
+
+            var canShare = supported
+                && _call.HasPermissions(OwnCapability.ScreenShare)
+                && _call.Settings?.Screensharing?.Enabled == true;
+            _shareButton.SetEnabled(canShare);
+
+            var isSharing = _call.IsLocalScreenSharing;
+            _shareButton.EnableInClassList(SelectedClass, isSharing);
+            _sharingBanner.EnableInClassList(HiddenClass, !isSharing);
+            _screenShareLabel.EnableInClassList(ScreenShareLabelBelowBannerClass, isSharing);
+        }
+
+        /// <summary>
+        /// Show the first remote screenshare in <see cref="IStreamCall.SortedParticipants"/> order.
+        /// Only one share is shown.
+        /// </summary>
+        private void UpdateRemoteScreenShare()
+        {
+            IStreamVideoCallParticipant sharer = null;
+            foreach (var participant in _call.SortedParticipants)
+            {
+                if (!participant.IsLocalParticipant && participant.IsScreenSharing)
+                {
+                    sharer = participant;
+                    break;
+                }
+            }
+
+            if (sharer == null)
+            {
+                SetPresenting(false);
+                ClearScreenShareBinding();
+                _screenShareSurface.SetSource(null, 0);
+                return;
+            }
+
+            SetPresenting(true);
+            _screenShareLabel.text = GetDisplayName(sharer) + " presenting";
+
+            var track = sharer.ScreenShareTrack;
+            if (!ReferenceEquals(track, _boundScreenShareTrack))
+            {
+                // Destroy the previous RawImage so the old track stops writing into the shared surface.
+                ClearScreenShareBinding();
+                _boundScreenShareTrack = track;
+                if (track != null)
+                {
+                    track.SetRenderTarget(GetOrCreateScreenShareTarget());
+                }
+            }
+
+            var texture = track != null && _screenShareTarget != null ? _screenShareTarget.texture : null;
+            _screenShareSurface.SetSource(texture, 0);
+        }
+
+        private void SetPresenting(bool isPresenting)
+        {
+            if (_isPresenting == isPresenting)
+            {
+                return;
+            }
+
+            _isPresenting = isPresenting;
+            ApplyPresentingLayout(isPresenting);
+            _isLayoutDirty = true;
+        }
+
+        /// <summary>
+        /// The call template root owns the presenting class. The instance wrapper is outside that stylesheet.
+        /// Inline tile offsets keep the stacked layout even if the USS ancestor match does not apply.
+        /// </summary>
+        private void ApplyPresentingLayout(bool isPresenting)
+        {
+            _screenSharePanel.EnableInClassList(HiddenClass, !isPresenting);
+            Root.EnableInClassList(PresentingClass, isPresenting);
+            _callRoot.EnableInClassList(PresentingClass, isPresenting);
+            _tilesContainer.style.top = isPresenting ? Length.Percent(50) : 0;
+            _tilesContainer.style.marginTop = isPresenting ? TileGap : 0;
+        }
+
+        private void HideScreenShareUi()
+        {
+            _shareButton.AddToClassList(HiddenClass);
+            _shareButton.EnableInClassList(SelectedClass, false);
+            _shareButton.SetEnabled(false);
+            _sharingBanner.AddToClassList(HiddenClass);
+            _screenShareLabel.EnableInClassList(ScreenShareLabelBelowBannerClass, false);
+            SetPresenting(false);
+            _screenShareSurface.SetSource(null, 0);
+        }
+
+        private async void OnShareClicked()
+        {
+            if (_shareActionInFlight || _call == null)
+            {
+                return;
+            }
+
+            _shareActionInFlight = true;
+            try
+            {
+                if (_call.IsLocalScreenSharing)
+                {
+                    await _call.StopScreenShareAsync();
+                }
+                else
+                {
+                    await _call.StartScreenShareAsync();
+                }
+            }
+            catch (Exception exception)
+            {
+                Debug.LogException(exception);
+            }
+            finally
+            {
+                _shareActionInFlight = false;
+            }
+        }
+
+        private async void OnStopSharingClicked()
+        {
+            if (_shareActionInFlight || _call == null)
+            {
+                return;
+            }
+
+            _shareActionInFlight = true;
+            try
+            {
+                await _call.StopScreenShareAsync();
+            }
+            catch (Exception exception)
+            {
+                Debug.LogException(exception);
+            }
+            finally
+            {
+                _shareActionInFlight = false;
+            }
+        }
+
+        /// <summary>
+        /// <see cref="StreamScreenShareTrack"/> writes the received texture into a uGUI <see cref="RawImage"/>.
+        /// UI Toolkit has no RawImage, so we keep an inactive one as a texture holder and read the texture from it every frame.
+        /// </summary>
+        private RawImage GetOrCreateScreenShareTarget()
+        {
+            if (_screenShareTarget != null)
+            {
+                return _screenShareTarget;
+            }
+
+            _screenShareTargetHost = new GameObject("ScreenShare", typeof(RectTransform));
+            _screenShareTargetHost.SetActive(false);
+            _screenShareTargetHost.transform.SetParent(App.transform, worldPositionStays: false);
+            _screenShareTarget = _screenShareTargetHost.AddComponent<RawImage>();
+            return _screenShareTarget;
+        }
+
+        private void ClearScreenShareBinding()
+        {
+            _boundScreenShareTrack = null;
+            if (_screenShareTargetHost != null)
+            {
+                Object.Destroy(_screenShareTargetHost);
+                _screenShareTargetHost = null;
+                _screenShareTarget = null;
+            }
+        }
+
+        private static string GetDisplayName(IStreamVideoCallParticipant participant)
+            => string.IsNullOrEmpty(participant.Name) ? participant.UserId : participant.Name;
 
         private void ToggleEffectsMenu()
         {

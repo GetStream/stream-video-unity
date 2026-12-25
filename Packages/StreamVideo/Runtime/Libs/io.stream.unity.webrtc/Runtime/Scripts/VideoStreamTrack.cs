@@ -91,7 +91,7 @@ namespace Unity.WebRTC
 
         internal VideoTrackSource m_source;
 
-        UnityVideoRenderer m_renderer;
+        internal UnityVideoRenderer m_renderer;
         VideoStreamTrackData m_data;
         IntPtr m_dataptr = IntPtr.Zero;
 
@@ -142,6 +142,34 @@ namespace Unity.WebRTC
         public bool Encoding => m_source != null;
 
         /// <summary>
+        ///     Native source handle for tracks created with <see cref="CreateExternal"/>, or 0 for texture-backed tracks.
+        ///     Safe to pass to native background capture pipelines while the track is alive.
+        /// </summary>
+        public ulong ExternalSourceHandle => m_source != null ? m_source.ExternalHandle : 0;
+
+        /// <summary>
+        ///     Creates a sending video track fed directly from native CPU RGBA frames instead of a Unity texture,
+        ///     allowing background capture pipelines to keep publishing while Unity's render loop is paused.
+        /// </summary>
+        public static VideoStreamTrack CreateExternal(bool isScreencast = true)
+        {
+            return new VideoStreamTrack(isScreencast);
+        }
+
+        /// <summary>
+        ///     Pushes a top-down RGBA frame directly into an external video track created with <see cref="CreateExternal"/>.
+        ///     When <paramref name="timestampUs"/> is greater than zero, the capture timestamp in microseconds is aligned
+        ///     to WebRTC's clock; pass 0 to stamp with the current time.
+        /// </summary>
+        public bool PushRgbaFrame(IntPtr rgba, int rowStride, int width, int height, long timestampUs = 0)
+        {
+            var handle = ExternalSourceHandle;
+            if (handle == 0 || rgba == IntPtr.Zero)
+                return false;
+            return NativeMethods.VideoSourcePushRgbaFrame(handle, rgba, rowStride, width, height, timestampUs);
+        }
+
+        /// <summary>
         ///     Pointer to the video stream data in the native memory.
         /// </summary>
         public IntPtr DataPtr => m_dataptr;
@@ -169,12 +197,17 @@ namespace Unity.WebRTC
         internal void UpdateTexture()
         {
             var texture = Texture;
-            if (texture == null)
+            if (texture == null && m_renderer?.PendingTexture == null)
                 return;
 
             m_source?.Update();
             if (m_renderer?.customTextureUpload == false)
+            {
                 m_renderer?.Update();
+                texture = Texture;
+                if (texture == null)
+                    return;
+            }
 
             var texturePtr = TexturePtr;
             if (m_data.ptrTexture != texturePtr)
@@ -246,8 +279,8 @@ namespace Unity.WebRTC
         {
             if (texture == null)
                 throw new ArgumentNullException(nameof(texture));
-            if (m_source == null)
-                throw new InvalidOperationException("Only a sending track has a source texture.");
+            if (m_source == null || m_source.destTexture_ == null)
+                throw new InvalidOperationException("Only a texture-backed sending track has a source texture.");
 
             WebRTC.ValidateGraphicsFormat(texture.graphicsFormat);
             var error = WebRTC.ValidateTextureSize(texture.width, texture.height, Application.platform);
@@ -267,6 +300,15 @@ namespace Unity.WebRTC
             // The render thread reads the previous texture until UpdateTexture publishes the new pointer
             if (previous != null)
                 WebRTC.DestroyOnMainThread(previous, 0.1f);
+        }
+
+        private VideoStreamTrack(bool isScreencast)
+            : base(CreateExternalVideoTrack(isScreencast, out var source))
+        {
+            if (!s_tracks.TryAdd(self, new WeakReference<VideoStreamTrack>(this)))
+                throw new InvalidOperationException();
+
+            m_source = source;
         }
 
         /// <summary>
@@ -303,7 +345,8 @@ namespace Unity.WebRTC
                 return;
             }
 
-            if (self != IntPtr.Zero && !WebRTC.Context.IsNull)
+            var context = WebRTC.Context;
+            if (self != IntPtr.Zero && context != null && !context.IsNull)
             {
                 m_renderer?.Dispose();
                 m_source?.Dispose();
@@ -312,16 +355,34 @@ namespace Unity.WebRTC
                 {
                     // This buffer is referred from the rendering thread,
                     // so set the delay 100ms to wait the task of another thread.
+                    var dataPtr = m_dataptr;
+                    m_dataptr = IntPtr.Zero;
                     WebRTC.DelayActionOnMainThread(() =>
                     {
-                        Marshal.FreeHGlobal(m_dataptr);
-                        m_dataptr = IntPtr.Zero;
+                        Marshal.FreeHGlobal(dataPtr);
                     }, 0.1f);
                 }
 
                 s_tracks.TryRemove(self, out var value);
+                base.Dispose();
+                return;
             }
-            base.Dispose();
+
+            m_renderer?.Dispose();
+            m_source?.Dispose();
+            if (m_dataptr != IntPtr.Zero)
+            {
+                var dataPtr = m_dataptr;
+                m_dataptr = IntPtr.Zero;
+                Marshal.FreeHGlobal(dataPtr);
+            }
+            if (self != IntPtr.Zero)
+            {
+                s_tracks.TryRemove(self, out _);
+                self = IntPtr.Zero;
+            }
+            this.disposed = true;
+            GC.SuppressFinalize(this);
         }
 
         internal void OnVideoFrameResize(Texture texture)
@@ -371,6 +432,21 @@ namespace Unity.WebRTC
             return WebRTC.Context.CreateVideoTrack(label, source.GetSelfOrThrow());
         }
 
+        static IntPtr CreateExternalVideoTrack(bool isScreencast, out VideoTrackSource source)
+        {
+            // Linux still ships the deferred M116 libwebrtc.so which does not export the external source API.
+            if (Application.platform == RuntimePlatform.LinuxEditor ||
+                Application.platform == RuntimePlatform.LinuxPlayer)
+            {
+                throw new NotSupportedException(
+                    $"External video track sources are not supported on {Application.platform} in Unity WebRTC.");
+            }
+
+            var label = Guid.NewGuid().ToString();
+            source = new VideoTrackSource(isScreencast);
+            return WebRTC.Context.CreateVideoTrack(label, source.GetSelfOrThrow());
+        }
+
         /// <summary>
         /// for receiver.
         /// </summary>
@@ -390,6 +466,7 @@ namespace Unity.WebRTC
         internal RenderTexture destTexture_;
         internal IntPtr destTexturePtr_;
         internal CopyTexture copyTexture_;
+        internal ulong ExternalHandle { get; private set; }
 
         internal bool SyncApplicationFramerate
         {
@@ -403,6 +480,13 @@ namespace Unity.WebRTC
             WebRTC.Table.Add(self, this);
         }
 
+        public VideoTrackSource(bool isScreencast)
+            : base(WebRTC.Context.CreateExternalVideoTrackSource(isScreencast))
+        {
+            WebRTC.Table.Add(self, this);
+            ExternalHandle = NativeMethods.VideoSourceRegisterExternalHandle(self);
+        }
+
         ~VideoTrackSource()
         {
             this.Dispose();
@@ -410,6 +494,9 @@ namespace Unity.WebRTC
 
         public void Update()
         {
+            if (copyTexture_ == null || sourceTexture_ == null || destTexture_ == null)
+                return;
+
             // [Note-kazuki: 2020-03-09] Flip vertically RenderTexture
             // note: streamed video is flipped vertical if no action was taken:
             //  - duplicate RenderTexture from its source texture
@@ -425,31 +512,62 @@ namespace Unity.WebRTC
                 return;
             }
 
+            if (ExternalHandle != 0)
+            {
+                NativeMethods.VideoSourceUnregisterExternalHandle(ExternalHandle);
+                ExternalHandle = 0;
+            }
+
             sourceTexture_ = null;
 
-            // Unity API must be called from main thread.
-            // This texture is referred from the rendering thread,
-            // so set the delay 100ms to wait the task of another thread.
-            WebRTC.DestroyOnMainThread(destTexture_, 0.1f);
+            if (destTexture_ != null)
+            {
+                // Unity API must be called from main thread.
+                // This texture is referred from the rendering thread,
+                // so set the delay 100ms to wait the task of another thread.
+                WebRTC.DestroyOnMainThread(destTexture_, 0.1f);
+            }
 
-            if (self != IntPtr.Zero && !WebRTC.Context.IsNull)
+            var context = WebRTC.Context;
+            if (self != IntPtr.Zero && context != null && !context.IsNull)
             {
                 WebRTC.Table.Remove(self);
+                base.Dispose();
+                return;
             }
-            base.Dispose();
+
+            self = IntPtr.Zero;
+            this.disposed = true;
+            GC.SuppressFinalize(this);
         }
     }
 
     internal class UnityVideoRenderer : IDisposable
     {
+        // Matches VideoTrackSource / ReplaceSourceTexture so the render thread finishes
+        // reading or uploading into a retired texture before Unity destroys it.
+        private const float DestroyTextureDelaySeconds = 0.1f;
+
+        // Upload into a replacement texture before publishing it so consumers never see an
+        // empty Texture2D. Native conversion keeps a size-mismatched frame queued until the
+        // replacement texture can consume it, instead of stretching it into the live texture.
+        internal const int PendingUploadsBeforePublish = 2;
+
         internal IntPtr self;
         private VideoStreamTrack track;
 
         internal uint id => NativeMethods.GetVideoRendererId(self);
         private bool disposed;
 
+        private Texture m_pendingTexture;
+        private IntPtr m_pendingTexturePtr;
+        private int m_pendingUploadCount;
+
+        // Display texture returned by VideoStreamTrack.Texture. During an inbound resize this
+        // keeps pointing at the last live texture while Update() uploads into PendingTexture.
         public Texture Texture { get; private set; }
         public IntPtr TexturePtr { get; private set; }
+        internal Texture PendingTexture => m_pendingTexture;
         public bool customTextureUpload { get; private set; }
 
         public UnityVideoRenderer(VideoStreamTrack track, bool needFlip)
@@ -465,6 +583,27 @@ namespace Unity.WebRTC
 
         public void Update()
         {
+            if (disposed)
+                return;
+
+            if (m_pendingTexture != null)
+            {
+                WebRTC.Context.UpdateRendererTexture(id, m_pendingTexture);
+                m_pendingUploadCount++;
+                if (m_pendingUploadCount >= PendingUploadsBeforePublish)
+                {
+                    PublishPendingTexture();
+                }
+                return;
+            }
+
+            if (!ReferenceEquals(m_pendingTexture, null))
+            {
+                m_pendingTexture = null;
+                m_pendingTexturePtr = IntPtr.Zero;
+                m_pendingUploadCount = 0;
+            }
+
             if (Texture == null)
                 return;
             WebRTC.Context.UpdateRendererTexture(id, Texture);
@@ -482,26 +621,70 @@ namespace Unity.WebRTC
                 return;
             }
 
+            this.disposed = true;
+
             if (self != IntPtr.Zero)
             {
-                IntPtr trackPtr = track.GetSelfOrThrow();
-                if (trackPtr != IntPtr.Zero)
+                var context = WebRTC.Context;
+                if (context != null && !context.IsNull)
                 {
-                    NativeMethods.VideoTrackRemoveSink(trackPtr, self);
+                    IntPtr trackPtr = track.self;
+                    if (trackPtr != IntPtr.Zero)
+                    {
+                        NativeMethods.VideoTrackRemoveSink(trackPtr, self);
+                    }
                 }
-                WebRTC.DestroyOnMainThread(Texture);
-                TexturePtr = IntPtr.Zero;
-                WebRTC.Context.DeleteVideoRenderer(self);
-                WebRTC.Table.Remove(self);
+
+                if (!ReferenceEquals(m_pendingTexture, null))
+                {
+                    WebRTC.DestroyOnMainThread(m_pendingTexture, DestroyTextureDelaySeconds);
+                    m_pendingTexture = null;
+                    m_pendingTexturePtr = IntPtr.Zero;
+                    m_pendingUploadCount = 0;
+                }
+
+                if (!ReferenceEquals(Texture, null))
+                {
+                    WebRTC.DestroyOnMainThread(Texture, DestroyTextureDelaySeconds);
+                    Texture = null;
+                    TexturePtr = IntPtr.Zero;
+                }
+
+                if (context != null && !context.IsNull)
+                {
+                    context.DeleteVideoRenderer(self);
+                    WebRTC.Table?.Remove(self);
+                }
                 self = IntPtr.Zero;
             }
 
-            this.disposed = true;
             GC.SuppressFinalize(this);
         }
 
-        private void OnVideoFrameResizeInternal(int width, int height)
+        internal void OnVideoFrameResizeInternal(int width, int height)
         {
+            if (disposed || width <= 0 || height <= 0)
+            {
+                return;
+            }
+
+            if (m_pendingTexture != null)
+            {
+                if (m_pendingTexture.width == width && m_pendingTexture.height == height)
+                {
+                    return;
+                }
+
+                // Rapid resize superseded the pending texture before it was published.
+                DiscardPendingTexture();
+            }
+            else if (!ReferenceEquals(m_pendingTexture, null))
+            {
+                m_pendingTexture = null;
+                m_pendingTexturePtr = IntPtr.Zero;
+                m_pendingUploadCount = 0;
+            }
+
             if (Texture != null &&
                 Texture.width == width &&
                 Texture.height == height)
@@ -509,17 +692,57 @@ namespace Unity.WebRTC
                 return;
             }
 
-            if (Texture != null)
+            var format = WebRTC.GetSupportedGraphicsFormat(SystemInfo.graphicsDeviceType);
+            var nextTexture = new Texture2D(width, height, format, TextureCreationFlags.None);
+            var nextTexturePtr = nextTexture.GetNativeTexturePtr();
+
+            if (Texture == null || customTextureUpload)
             {
-                WebRTC.DestroyOnMainThread(Texture);
-                Texture = null;
-                TexturePtr = IntPtr.Zero;
+                var previousTexture = Texture;
+                Texture = nextTexture;
+                TexturePtr = nextTexturePtr;
+                if (!ReferenceEquals(previousTexture, null))
+                {
+                    WebRTC.DestroyOnMainThread(previousTexture, DestroyTextureDelaySeconds);
+                }
+                track.OnVideoFrameResize(Texture);
+                return;
             }
 
-            var format = WebRTC.GetSupportedGraphicsFormat(SystemInfo.graphicsDeviceType);
-            Texture = new Texture2D(width, height, format, TextureCreationFlags.None);
-            TexturePtr = Texture.GetNativeTexturePtr();
+            m_pendingTexture = nextTexture;
+            m_pendingTexturePtr = nextTexturePtr;
+            m_pendingUploadCount = 0;
+        }
+
+        private void PublishPendingTexture()
+        {
+            var previousTexture = Texture;
+            Texture = m_pendingTexture;
+            TexturePtr = m_pendingTexturePtr;
+            m_pendingTexture = null;
+            m_pendingTexturePtr = IntPtr.Zero;
+            m_pendingUploadCount = 0;
+
+            if (!ReferenceEquals(previousTexture, null))
+            {
+                WebRTC.DestroyOnMainThread(previousTexture, DestroyTextureDelaySeconds);
+            }
+
             track.OnVideoFrameResize(Texture);
+        }
+
+        private void DiscardPendingTexture()
+        {
+            var discarded = m_pendingTexture;
+            var wasUploaded = m_pendingUploadCount > 0;
+            m_pendingTexture = null;
+            m_pendingTexturePtr = IntPtr.Zero;
+            m_pendingUploadCount = 0;
+
+            if (!ReferenceEquals(discarded, null))
+            {
+                WebRTC.DestroyOnMainThread(discarded, wasUploaded ? DestroyTextureDelaySeconds : 0f);
+            }
         }
 
         [AOT.MonoPInvokeCallback(typeof(DelegateVideoFrameResize))]

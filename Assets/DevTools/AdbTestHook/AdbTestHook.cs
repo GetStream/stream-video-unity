@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using StreamVideo.Core;
+using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.StatefulModels.Tracks;
 using StreamVideo.ExampleProject.UIToolkit;
@@ -112,7 +114,12 @@ namespace StreamVideo.DevTools
 
         private void OnDestroy()
         {
-            _probe?.Dispose();
+            if (_probe != null)
+            {
+                _probe.StateChanged -= OnCallingStateChanged;
+                _probe.Dispose();
+            }
+
             UnbindCall();
 
             var client = _app != null ? _app.Client : null;
@@ -143,6 +150,7 @@ namespace StreamVideo.DevTools
 
             _app = app;
             _probe = new MediaProbe(app.Client);
+            _probe.StateChanged += OnCallingStateChanged;
             _app.Client.CallStarted += OnCallStarted;
             _app.Client.CallEnded += OnCallEnded;
             if (_app.Client.ActiveCall != null)
@@ -206,7 +214,8 @@ namespace StreamVideo.DevTools
 
             if (!TryParseCommand(line, out var cmd, out var hasEnabled, out var enabled, out var callId, out var create) ||
                 !int.TryParse(line.Split(' ')[0], out var action) || action <= 0 ||
-                !(cmd is "status" or "flip-camera" or "audio" or "video" or "join" or "leave"))
+                !(cmd is "status" or "flip-camera" or "audio" or "video" or "join" or "leave"
+                    or "go-away" or "drop-sfu"))
             {
                 try { File.Delete(_actionPath); }
                 catch (IOException) { }
@@ -378,6 +387,12 @@ namespace StreamVideo.DevTools
                     break;
                 case "flip-camera":
                     FlipCamera();
+                    break;
+                case "go-away":
+                    InjectSfuRecovery(cmd, dropSocket: false);
+                    break;
+                case "drop-sfu":
+                    InjectSfuRecovery(cmd, dropSocket: true);
                     break;
                 default:
                     CommandFailed("file", "unknown-cmd");
@@ -551,6 +566,68 @@ namespace StreamVideo.DevTools
             _pendingAction = 0;
         }
 
+        private void InjectSfuRecovery(string cmd, bool dropSocket)
+        {
+            var client = _app.Client;
+            if (client == null)
+            {
+                CommandFailed(cmd, "no-client");
+                return;
+            }
+
+            RtcSession session;
+            try
+            {
+                session = ((IInternalStreamVideoClient)client).InternalLowLevelClient?.RtcSession;
+            }
+            catch (Exception exception)
+            {
+                CommandFailed(cmd, exception.GetType().Name);
+                return;
+            }
+
+            if (session == null)
+            {
+                CommandFailed(cmd, "no-session");
+                return;
+            }
+
+            if (session.CallState != CallingState.Joined)
+            {
+                CommandFailed(cmd, "not-joined");
+                return;
+            }
+
+            // Log the command before the seam runs. GoAway and drop both change calling state
+            // synchronously, and that change writes its own ADBTEST local line.
+            ProbeLog("ADBTEST event name=command cmd=" + cmd + " enabled=na");
+            var accepted = dropSocket ? session.DebugDropSfuSocket() : session.DebugReceiveGoAway();
+            if (!accepted)
+            {
+                CommandFailed(cmd, "no-session");
+                return;
+            }
+
+            LogLocal();
+        }
+
+        private void OnCallingStateChanged()
+        {
+            if (_probe == null || _app == null)
+            {
+                return;
+            }
+
+            try
+            {
+                LogLocal();
+            }
+            catch (Exception exception)
+            {
+                CommandFailed("state", exception.GetType().Name);
+            }
+        }
+
         private void FlipCamera()
         {
             if (_app.Client == null)
@@ -611,6 +688,7 @@ namespace StreamVideo.DevTools
                 "ADBTEST local call=" + MediaProbe.Alias(callId)
                 + " state=" + _probe.State
                 + " session=" + MediaProbe.Alias(session)
+                + " sfu=" + MediaProbe.Alias(_probe.SfuHost)
                 + " audioWanted=" + Bit(audioWanted)
                 + " videoWanted=" + Bit(videoWanted)
                 + " audio=" + Bit(local != null && local.IsAudioEnabled)

@@ -42,6 +42,8 @@ namespace StreamVideo.Tests.Editor
         private const string RemoteUserId = "remote-user";
         private const string TrackPrefix = "abc123";
         private const string VideoTrackTypeKey = "TRACK_TYPE_VIDEO";
+        private const string ScreenShareTrackTypeKey = "TRACK_TYPE_SCREEN_SHARE";
+        private const string ScreenShareAudioTrackTypeKey = "TRACK_TYPE_SCREEN_SHARE_AUDIO";
 
         [SetUp]
         public void SetUp()
@@ -194,6 +196,36 @@ namespace StreamVideo.Tests.Editor
                 "Stream IDs with an optional track suffix should still bind.");
             Assert.That(_session.BindAttempts[0].TrackTypeKey, Is.EqualTo(VideoTrackTypeKey));
             Assert.That(GetPendingTrackCount(), Is.EqualTo(0));
+            return Task.CompletedTask;
+        }
+
+        [UnityTest]
+        public IEnumerator When_screenshare_stream_arrives_expect_pending_bind()
+            => When_screenshare_stream_arrives_expect_pending_bind_Async().RunAsIEnumerator();
+
+        private Task When_screenshare_stream_arrives_expect_pending_bind_Async()
+        {
+            SetupCallWithRemoteParticipant(trackLookupPrefix: TrackPrefix);
+            InvokeSubscriberStreamAdded(CreateMediaStream($"{TrackPrefix}:{ScreenShareTrackTypeKey}"));
+
+            Assert.That(_session.BindAttempts, Has.Count.EqualTo(1),
+                "A screenshare stream should bind through the existing subscriber path.");
+            Assert.That(_session.BindAttempts[0].TrackTypeKey, Is.EqualTo(ScreenShareTrackTypeKey));
+            return Task.CompletedTask;
+        }
+
+        [UnityTest]
+        public IEnumerator When_screenshare_audio_stream_arrives_expect_pending_bind()
+            => When_screenshare_audio_stream_arrives_expect_pending_bind_Async().RunAsIEnumerator();
+
+        private Task When_screenshare_audio_stream_arrives_expect_pending_bind_Async()
+        {
+            SetupCallWithRemoteParticipant(trackLookupPrefix: TrackPrefix);
+            InvokeSubscriberStreamAdded(CreateMediaStream($"{TrackPrefix}:{ScreenShareAudioTrackTypeKey}"));
+
+            Assert.That(_session.BindAttempts, Has.Count.EqualTo(1),
+                "Screenshare audio should bind as its own track type.");
+            Assert.That(_session.BindAttempts[0].TrackTypeKey, Is.EqualTo(ScreenShareAudioTrackTypeKey));
             return Task.CompletedTask;
         }
 

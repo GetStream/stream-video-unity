@@ -98,8 +98,57 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(ContainsTrackType(_session.LastRequestedTracks, SfuTrackType.Video), Is.True,
                 "Video should be requested when the peer is publishing and incoming video is enabled.");
+            Assert.That(ContainsTrackType(_session.LastRequestedTracks, SfuTrackType.ScreenShare), Is.False,
+                "A camera publisher who is not sharing must not add a screenshare subscription.");
             Assert.That(participant.IsPublishingTrack(PublishTrackType.Video), Is.True,
                 "Participant publish state should reflect the SFU published tracks.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_peer_publishes_screenshare_and_camera_video_is_off_expect_screenshare_subscription()
+            => When_peer_publishes_screenshare_and_camera_video_is_off_expect_screenshare_subscription_Async()
+                .RunAsIEnumerator();
+
+        private async Task
+            When_peer_publishes_screenshare_and_camera_video_is_off_expect_screenshare_subscription_Async()
+        {
+            var participant = SetupCallWithRemoteParticipant("remote-session",
+                publishedTracks: new[] { PublishTrackType.Video, PublishTrackType.ScreenShare });
+            AddRemoteParticipants(5);
+            _session.UpdateIncomingVideoRequested("remote-session", false);
+
+            await SendUpdateSubscriptionsAsync();
+
+            var share = _session.LastRequestedTracks.Single(t => t.TrackType == SfuTrackType.ScreenShare);
+            Assert.That(share.SessionId, Is.EqualTo("remote-session"),
+                "The screenshare subscription must target the participant who is sharing.");
+            Assert.That(share.Width, Is.EqualTo(1920u), "Default screenshare width is 1920.");
+            Assert.That(share.Height, Is.EqualTo(1920u),
+                "Default screenshare height is 1920 so portrait shares stay on the full layer.");
+            Assert.That(ContainsTrackType(_session.LastRequestedTracks, SfuTrackType.Video), Is.False,
+                "Camera video stays unsubscribed when incoming video is off, even if the peer is publishing it.");
+            Assert.That(ContainsTrackType(_session.LastRequestedTracks, SfuTrackType.ScreenShareAudio), Is.False,
+                "Screenshare video must not subscribe screenshare audio.");
+            Assert.That(participant.IsScreenSharing, Is.True,
+                "A remote participant publishing screenshare is sharing before the first frame.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_peer_publishes_screenshare_audio_expect_type_4_subscription_only()
+            => When_peer_publishes_screenshare_audio_expect_type_4_subscription_only_Async().RunAsIEnumerator();
+
+        private async Task When_peer_publishes_screenshare_audio_expect_type_4_subscription_only_Async()
+        {
+            SetupCallWithRemoteParticipant("remote-session",
+                publishedTracks: new[] { PublishTrackType.ScreenShare, PublishTrackType.ScreenShareAudio });
+            _session.UpdateIncomingAudioRequested("remote-session", false);
+
+            await SendUpdateSubscriptionsAsync();
+
+            Assert.That(ContainsTrackType(_session.LastRequestedTracks, SfuTrackType.ScreenShareAudio), Is.True,
+                "Published screenshare audio is subscribed even when microphone audio is disabled.");
+            Assert.That(ContainsTrackType(_session.LastRequestedTracks, SfuTrackType.Audio), Is.False,
+                "Disabling incoming microphone audio still drops the microphone subscription.");
         }
 
         [UnityTest]
@@ -212,14 +261,18 @@ namespace StreamVideo.Tests.Editor
 
         private readonly struct CapturedTrackSubscription
         {
-            public CapturedTrackSubscription(string sessionId, SfuTrackType trackType)
+            public CapturedTrackSubscription(string sessionId, SfuTrackType trackType, uint width, uint height)
             {
                 SessionId = sessionId;
                 TrackType = trackType;
+                Width = width;
+                Height = height;
             }
 
             public string SessionId { get; }
             public SfuTrackType TrackType { get; }
+            public uint Width { get; }
+            public uint Height { get; }
         }
 
         private static StreamVideoCallParticipant GetRemoteParticipant(StreamCall call)
@@ -266,6 +319,27 @@ namespace StreamVideo.Tests.Editor
                 .SetValue(call, callSession);
 
             return call;
+        }
+
+        private void AddRemoteParticipants(int count)
+        {
+            var callSession = (CallSession)typeof(StreamCall)
+                .GetField("_session", BindingFlags.Instance | BindingFlags.NonPublic)
+                .GetValue(_session.ActiveCall);
+            var participants = (List<StreamVideoCallParticipant>)typeof(CallSession)
+                .GetField("_participants", BindingFlags.Instance | BindingFlags.NonPublic)
+                .GetValue(callSession);
+            for (var i = 0; i < count; i++)
+            {
+                var participant = new StreamVideoCallParticipant(
+                    "extra-" + i,
+                    Substitute.For<ICacheRepository<StreamVideoCallParticipant>>(),
+                    CreateParticipantContext(_session));
+                ((IUpdateableFrom<Participant, StreamVideoCallParticipant>)participant).UpdateFromDto(
+                    new Participant { SessionId = "extra-" + i, UserId = "extra-user-" + i },
+                    Substitute.For<ICache>());
+                participants.Add(participant);
+            }
         }
 
         private static IStatefulModelContext CreateParticipantContext(RtcSession session)
@@ -344,7 +418,16 @@ namespace StreamVideo.Tests.Editor
                     var sessionId = (string)track.GetType()
                         .GetProperty("SessionId")!
                         .GetValue(track)!;
-                    result.Add(new CapturedTrackSubscription(sessionId, trackType));
+                    var dimension = track.GetType().GetProperty("Dimension")?.GetValue(track);
+                    uint width = 0;
+                    uint height = 0;
+                    if (dimension != null)
+                    {
+                        width = (uint)dimension.GetType().GetProperty("Width")!.GetValue(dimension)!;
+                        height = (uint)dimension.GetType().GetProperty("Height")!.GetValue(dimension)!;
+                    }
+
+                    result.Add(new CapturedTrackSubscription(sessionId, trackType, width, height));
                 }
 
                 return result;

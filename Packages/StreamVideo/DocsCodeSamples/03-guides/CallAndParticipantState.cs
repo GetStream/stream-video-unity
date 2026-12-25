@@ -30,7 +30,8 @@ namespace StreamVideoDocsCodeSamples._03_guides
             {
                 // Handle call participant. For example: spawn a prefab that will contain RawImage to show the video and an AudioSource to play the audio
 
-                // Iterate over participant tracks. They can be either of type `StreamVideoTrack` or `StreamAudioTrack`
+                // Iterate over participant tracks. Each role has its own concrete type:
+                // `StreamVideoTrack`, `StreamAudioTrack`, `StreamScreenShareTrack`, or `StreamScreenShareAudioTrack`.
                 foreach (var track in participant.GetTracks())
                 {
                     

@@ -16,8 +16,9 @@ without introducing regressions or unnecessary changes.
 ### 1. Gather context
 
 - Identify the PR associated with the current branch or session.
-- Fetch all unresolved review comments, including inline
-  comments, review threads, and automated reviewer feedback.
+- Fetch only unresolved review threads and relevant PR review comments
+  in compact form (avoid dumping resolved threads or raw multi-page API
+  payloads into context).
 - Understand the original task, requirements, and PR intent.
 - Review the complete PR diff against its target branch.
 - Inspect the surrounding code and relevant dependencies.
@@ -54,8 +55,8 @@ Do not dismiss feedback without investigating it.
 
 ### 4. Review the bigger picture
 
-After implementing the fixes, perform a fresh self-review of
-the entire PR, not only the newly modified code.
+After implementing the fixes, perform a focused self-review of
+the PR diff without re-reading unchanged files already inspected.
 
 Verify:
 - Original task requirements and acceptance criteria.
@@ -71,13 +72,16 @@ by the implementation.
 
 ### 5. Validate and push
 
-- Run relevant tests, linting, and type checks.
+- Run cheap static checks (`.asmdef` boundaries, `#if` guards,
+  oldest-supported Unity compatibility, `DocsCodeSamples/` impact, and
+  any new `.meta` needs). Do not run local Unity builds or local tests
+  unless explicitly requested; rely on GitHub Actions CI on the PR branch.
 - Review the final diff.
 - Ensure all valid review concerns have been addressed.
 - Commit and push changes to the existing PR branch.
 - Do not force-push or include unrelated local changes.
-- If validation fails, investigate before pushing.
-- Clearly report any checks that could not be performed.
+- Clearly report static checks performed, CI status, and a concise Build
+  Request if local/device verification is needed.
 
 ### 6. Report
 

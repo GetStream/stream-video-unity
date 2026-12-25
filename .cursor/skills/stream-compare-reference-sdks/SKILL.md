@@ -53,6 +53,8 @@ If the feature or comparison question remains ambiguous, ask one focused questio
 
 Search by behavior and protocol concepts, not only Unity symbol names. Terminology and architecture differ across SDKs.
 
+When read-only subagents are available, delegate each reference SDK's inspection to a lightweight read-only subagent (e.g. a fast/flash model) so raw grep hits and source files do not bloat the main conversation. Have the subagent return only the structured `[SDK] findings` evidence with exact repository-relative file paths and symbols.
+
 Use a narrow, evidence-driven search:
 
 1. Find the closest public API, SFU event, model, state machine, coordinator, or lifecycle component.

@@ -10,7 +10,7 @@ Decide whether a requested outcome belongs in the Stream Video Unity SDK, and if
 This is a **design and feasibility review, not an implementation task**:
 
 - Do not edit source, package files, project settings, native binaries, or public contracts. Do not create branches, commits, PRs, or Linear issues unless separately asked.
-- Read-only inspection, `git` history queries, and running existing EditMode tests are allowed when cheap. Ask before long builds, device runs, or anything that needs credentials beyond the demo environment.
+- Read-only inspection and `git` history queries are allowed. Do not run local Unity builds or test runs; rely on static code inspection and CI baseline evidence. Provide a concise Build Request if any local build, spike, or device run is needed.
 - Proposed C# usage is welcome. Mark every symbol that does not exist yet as **(proposed)**.
 
 ## Principles
@@ -39,15 +39,15 @@ Track progress with a todo list for medium and high-risk evaluations.
 
 | Tier | Typical signals | Depth |
 |---|---|---|
-| **Small** | Managed-only, additive, no new platform behavior, no native/fork change, no permission or device change | Compact memo; matrices may group platforms when behavior is genuinely identical (state why) |
-| **Medium** | New public API surface, lifecycle or state changes, new events, new backend dependency, behavior change on existing paths | Full memo; matrices with per-platform rows for supported targets |
-| **High** | WebRTC fork or native binaries, audio/video capture or routing, permissions, build post-processing, new dependency, new platform, public breaking change | Full memo plus spikes, device-test plan, and explicit release gates |
+| **Small** | Managed-only, additive, no new platform behavior, no native/fork change, no permission or device change | Compact memo; skip `references/review-checklists.md` and `references/report-template.md`; group platforms when behavior is genuinely identical (state why) |
+| **Medium** | New public API surface, lifecycle or state changes, new events, new backend dependency, behavior change on existing paths | Full memo using `references/review-checklists.md` and `references/report-template.md`; matrices with per-platform rows for supported targets |
+| **High** | WebRTC fork or native binaries, audio/video capture or routing, permissions, build post-processing, new dependency, new platform, public breaking change | Full memo using all reference files plus spikes, device-test plan, and explicit release gates |
 
 State the tier and why at the top of the report. Re-tier if investigation reveals more risk.
 
 ### 3. Establish current behavior with evidence
 
-Read [references/repo-baseline.md](references/repo-baseline.md) first. It lists where things live, what CI covers, known constraints, and how to re-verify each baseline fact. Treat the baseline as a starting point and re-check anything the verdict depends on.
+Read [references/repo-baseline.md](references/repo-baseline.md) first (for **Small** tier, read only the relevant sections if baseline facts are actually needed). It lists where things live, what CI covers, known constraints, and how to re-verify each baseline fact. Treat the baseline as a starting point and re-check anything the verdict depends on. For broad multi-file code tracing, prefer delegating read-only discovery to a lightweight subagent so raw file dumps stay out of the main context.
 
 Then, for the feature at hand:
 
@@ -74,11 +74,11 @@ Give the strongest case for and against. Do not accept merely because it is impl
 
 Show current usage, proposed common-case usage, and one advanced case. Include initialization, async/error handling, lifetime, and capability checks where needed. Then evaluate placement and naming, API shape (method / property / event / config, sync vs async, cancellation, errors), lifecycle contract (before join, after leave, repeated or concurrent calls, reconnect, dispose), event and state semantics (order, thread, initial snapshot, local intent vs server truth), defaults, and capability discovery (build-time vs device vs permission vs call-permission vs temporarily unavailable).
 
-Run the compatibility audit in [references/review-checklists.md](references/review-checklists.md#compatibility-audit). Apply the repo's interface-evolution policy from the baseline: adding members to SDK-implemented interfaces such as `IStreamCall` is the established way features ship, but it still breaks customers who implement, wrap, or mock those interfaces. Call it out with its impact; do not treat it automatically as a blocker.
+For **Medium** and **High** tiers, run the compatibility audit in [references/review-checklists.md](references/review-checklists.md#compatibility-audit) (for **Small** tier, check compatibility inline without loading the full checklist). Apply the repo's interface-evolution policy from the baseline: adding members to SDK-implemented interfaces such as `IStreamCall` is the established way features ship, but it still breaks customers who implement, wrap, or mock those interfaces. Call it out with its impact; do not treat it automatically as a blocker.
 
 ### 6. Review compatibility, runtime, and costs
 
-Use [references/review-checklists.md](references/review-checklists.md) for the detailed checks. Apply only the sections relevant to the tier and feature, but always cover:
+For **Medium** and **High** tiers, use [references/review-checklists.md](references/review-checklists.md) for the detailed checks (apply only the sections relevant to the tier and feature). Always cover:
 
 - **Platform matrix** for every currently supported platform, plus grouped rows for unsupported or future targets (WebGL, UWP, visionOS, XR, consoles). Separate existing support, feature feasibility, ability to import/compile/build, and runtime behavior.
 - **Unity-version matrix** covering the oldest supported editor, each documented family, the families CI actually tests, and the project editor. Record conflicts between docs, `package.json`, and CI.
@@ -123,7 +123,7 @@ Pick exactly one verdict:
 - **DEFER**: worthwhile but not now; give revisit triggers and an interim workaround.
 - **REJECT**: low value, wrong owner, or a better existing path; explain how the customer can reach the goal.
 
-Write the report using [references/report-template.md](references/report-template.md).
+Write the report using [references/report-template.md](references/report-template.md) for **Medium** and **High** tiers. For **Small** tier, return a compact memo directly (verdict, tier, key evidence, API/compatibility notes, options, and next step).
 
 ## Output and handoff
 

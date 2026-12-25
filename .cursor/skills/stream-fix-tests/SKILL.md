@@ -17,9 +17,12 @@ changing intended behavior, or introducing regressions elsewhere.
 - Identify the PR associated with the current branch or session, its
   target branch, and the latest head commit. Use its existing worktree
   if one exists.
-- Fetch the latest relevant CI results, failed jobs, test reports,
-  logs, stack traces, and available artifacts. Distinguish current
-  failures from failures on superseded commits.
+- Fetch a compact digest of the latest relevant CI results (failed jobs,
+  failing NUnit test cases, and compiler/build errors) rather than dumping
+  full raw CI logs into the main conversation. Deduplicate identical
+  failures across matrix legs, distinguish current failures from
+  superseded commits, and delegate raw log inspection to a lightweight
+  subagent or deterministic filter script.
 - Understand the original task, acceptance criteria, PR intent, and
   any relevant review feedback.
 - Review the complete PR diff against its target branch and inspect
@@ -30,8 +33,10 @@ changing intended behavior, or introducing regressions elsewhere.
 ### 2. Investigate and establish the root cause
 
 - Trace the failing execution paths, inputs, outputs, and assertions.
-- Reproduce failures locally where feasible, using the same commands,
-  dependencies, configuration, and environment as CI.
+- Diagnose failures from the distilled CI test results, stack traces,
+  and surrounding code first. Do not run local Unity builds or local test
+  runs by default; rely on static verification and GitHub Actions CI, and
+  run local Unity CLI commands only if the user explicitly asks.
 - Establish the intended behavior using requirements, documented
   contracts, existing callers, and surrounding code. Do not assume
   either the implementation or the test is correct by default.
@@ -85,19 +90,26 @@ Fix newly discovered issues caused by the PR and repeat validation.
 
 ### 5. Validate and push
 
-- Rerun the originally failing tests and relevant neighboring tests.
-- Run the affected test suites and broader tests, linting, and type
-  checks as appropriate. Use CI-equivalent commands where feasible.
+- Run cheap static verification before pushing (`.asmdef` boundaries,
+  `#if STREAM_TESTS_ENABLED` and `#if UNITY_*` guards, oldest-supported
+  Unity API/C# compatibility, `DocsCodeSamples/` references, `link.xml`,
+  and note any new files needing Unity-generated `.meta` files).
+- Do not run local Unity builds or local test runs unless explicitly
+  requested. Rely on GitHub Actions CI on the PR branch to rerun the
+  failing and affected test suites across the matrix.
 - Review the final complete diff and ensure the changes address the
   root cause rather than merely turning checks green.
-- Commit and push verified fixes to the existing PR branch. Do not
-  force-push, merge the PR, or include unrelated local changes.
+- Commit and push fixes to the existing PR branch. Do not force-push,
+  merge the PR, or include unrelated local changes.
 - Do not create an empty commit if no code changes are needed.
-- Inspect the new CI results when available. If checks are pending,
-  unavailable, or blocked, report their actual status. Do not claim
-  CI is passing until the relevant checks have passed on the new commit.
-- If validation fails, investigate before pushing. If a necessary fix
-  cannot be validated, report the limitation and do not claim success.
+- Inspect the new CI results (via a compact digest) when available. If
+  checks are pending, unavailable, or blocked, report their actual status.
+  Do not claim CI is passing until the relevant checks have passed on the
+  new commit.
+- If a fix requires a local player build, iOS/desktop build, or device
+  verification that CI does not cover, provide a concise Build Request
+  (branch/commit, Unity version, target platform, scripting defines, and
+  what to verify) instead of building locally.
 
 ### 6. Report
 
@@ -107,6 +119,7 @@ Provide a concise summary containing:
   with evidence supporting that conclusion.
 - Changes made and why they preserve intended behavior.
 - Additional issues discovered during self-review.
-- Local validation results and latest known remote CI status.
+- Static checks performed, latest known remote CI status, and any Build
+  Request needed from the user.
 - Remaining blockers or unrelated failures.
 - Commit and PR links, when applicable.

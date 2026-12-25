@@ -52,6 +52,9 @@
                 <ui:Button name="mic-button" text="" class="btn btn-circle">
                     <ui:VisualElement name="mic-icon" class="icon icon--mic" />
                 </ui:Button>
+                <ui:Button name="audio-route-button" tooltip="Audio output" text="" class="btn btn-circle">
+                    <ui:VisualElement name="audio-route-icon" class="icon icon--speaker" />
+                </ui:Button>
                 <ui:Button name="camera-button" text="" class="btn btn-circle">
                     <ui:VisualElement name="camera-icon" class="icon icon--videocam" />
                 </ui:Button>
@@ -66,6 +69,17 @@
             </ui:Button>
             <ui:Button name="effect-blur" tooltip="Blur background" text="" class="btn btn-circle">
                 <ui:VisualElement class="icon icon--blur" />
+            </ui:Button>
+        </ui:VisualElement>
+        <ui:VisualElement name="audio-route-menu" class="call__effects hidden">
+            <ui:Button name="route-speaker" tooltip="Speaker" text="" class="btn btn-circle call__effect">
+                <ui:VisualElement class="icon icon--speaker" />
+            </ui:Button>
+            <ui:Button name="route-earpiece" tooltip="Earpiece" text="" class="btn btn-circle call__effect">
+                <ui:VisualElement class="icon icon--earpiece" />
+            </ui:Button>
+            <ui:Button name="route-headset" tooltip="Headset" text="" class="btn btn-circle">
+                <ui:VisualElement class="icon icon--headset" />
             </ui:Button>
         </ui:VisualElement>
     </ui:VisualElement>

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using StreamVideo.Core;
+using StreamVideo.Core.DeviceManagers;
 using StreamVideo.Core.Models;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.StatefulModels.Tracks;
@@ -46,6 +47,13 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _effectNoneButton = root.Q<Button>("effect-none");
             _effectBlurButton = root.Q<Button>("effect-blur");
 
+            _audioRouteButton = root.Q<Button>("audio-route-button");
+            _audioRouteIcon = root.Q("audio-route-icon");
+            _audioRouteMenu = root.Q("audio-route-menu");
+            _routeSpeakerButton = root.Q<Button>("route-speaker");
+            _routeEarpieceButton = root.Q<Button>("route-earpiece");
+            _routeHeadsetButton = root.Q<Button>("route-headset");
+
             _callRoot = root.Q("call-screen") ?? root;
             _screenSharePanel = root.Q("screen-share-panel");
             _screenShareVideo = root.Q("screen-share-video");
@@ -66,6 +74,10 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _effectsButton.clicked += ToggleEffectsMenu;
             _effectNoneButton.clicked += () => SetBlur(null);
             _effectBlurButton.clicked += () => SetBlur(BackgroundFilter.Blur());
+            _audioRouteButton.clicked += ToggleAudioRouteMenu;
+            _routeSpeakerButton.clicked += () => SelectAudioOutputRoute(AudioOutputRoute.Speaker);
+            _routeEarpieceButton.clicked += () => SelectAudioOutputRoute(AudioOutputRoute.Earpiece);
+            _routeHeadsetButton.clicked += () => SelectAudioOutputRoute(AudioOutputRoute.Headset);
         }
 
         /// <summary>
@@ -82,6 +94,8 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _flipCameraButton.EnableInClassList(HiddenClass, !App.CanSwitchCamera());
 
             _callDuration.Restart();
+            SubscribeAudioOutputRoute();
+            UpdateAudioRouteControls();
             SetVisible();
         }
 
@@ -101,7 +115,9 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _call.ParticipantJoined += OnParticipantJoined;
             _call.ParticipantLeft += OnParticipantLeft;
             _call.SortedParticipantsUpdated += OnSortedParticipantsUpdated;
+            SubscribeAudioOutputRoute();
             UpdateBlurControls();
+            UpdateAudioRouteControls();
         }
 
         protected override void OnHide()
@@ -124,6 +140,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             {
                 HideScreenShareUi();
                 UpdateBlurControls();
+                UpdateAudioRouteControls();
                 return;
             }
 
@@ -133,6 +150,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             var isAlone = _tiles.Count <= 1;
             _meetingLive.EnableInClassList(HiddenClass, !isAlone || _isPresenting);
             UpdateBlurControls();
+            UpdateAudioRouteControls();
 
             foreach (var tile in _tiles.Values)
             {
@@ -175,6 +193,12 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private readonly VisualElement _effectsMenu;
         private readonly Button _effectNoneButton;
         private readonly Button _effectBlurButton;
+        private readonly Button _audioRouteButton;
+        private readonly VisualElement _audioRouteIcon;
+        private readonly VisualElement _audioRouteMenu;
+        private readonly Button _routeSpeakerButton;
+        private readonly Button _routeEarpieceButton;
+        private readonly Button _routeHeadsetButton;
         private readonly VisualElement _screenSharePanel;
         private readonly VisualElement _screenShareVideo;
         private readonly Label _screenShareLabel;
@@ -187,9 +211,11 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private readonly Stopwatch _callDuration = new Stopwatch();
 
         private IStreamCall _call;
+        private IStreamAudioDeviceManager _audioDeviceManager;
         private bool _isLayoutDirty;
         private bool _isMeetingLiveExpanded;
         private bool _effectsOpen;
+        private bool _audioRouteMenuOpen;
         private bool _isPresenting;
         private bool _shareActionInFlight;
         private Vector2 _lastStageSize;
@@ -209,6 +235,8 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
                 _call = null;
             }
 
+            UnsubscribeAudioOutputRoute();
+
             foreach (var tile in _tiles.Values)
             {
                 tile.Dispose();
@@ -216,9 +244,11 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
             _tiles.Clear();
             _effectsOpen = false;
+            _audioRouteMenuOpen = false;
             ClearScreenShareBinding();
             HideScreenShareUi();
             UpdateBlurControls();
+            UpdateAudioRouteControls();
         }
 
         private void OnParticipantJoined(IStreamVideoCallParticipant participant) => AddParticipant(participant);
@@ -526,6 +556,12 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             }
 
             _effectsOpen = !_effectsOpen;
+            if (_effectsOpen)
+            {
+                _audioRouteMenuOpen = false;
+                UpdateAudioRouteControls();
+            }
+
             UpdateBlurControls();
         }
 
@@ -560,16 +596,138 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
                 return;
             }
 
-            PlaceEffectsMenu();
+            PlaceFloatingMenu(_effectsMenu);
             var blurOn = _call.ActiveBackgroundFilter != null;
             _effectNoneButton.EnableInClassList(SelectedClass, !blurOn);
             _effectBlurButton.EnableInClassList(SelectedClass, blurOn);
         }
 
+        private void SubscribeAudioOutputRoute()
+        {
+            var audioDeviceManager = App.Client?.AudioDeviceManager;
+            if (audioDeviceManager == null || ReferenceEquals(_audioDeviceManager, audioDeviceManager))
+            {
+                return;
+            }
+
+            UnsubscribeAudioOutputRoute();
+            _audioDeviceManager = audioDeviceManager;
+            _audioDeviceManager.SelectedOutputRouteChanged += OnSelectedOutputRouteChanged;
+        }
+
+        private void UnsubscribeAudioOutputRoute()
+        {
+            if (_audioDeviceManager == null)
+            {
+                return;
+            }
+
+            _audioDeviceManager.SelectedOutputRouteChanged -= OnSelectedOutputRouteChanged;
+            _audioDeviceManager = null;
+        }
+
+        private void OnSelectedOutputRouteChanged(AudioOutputRoute previousRoute, AudioOutputRoute currentRoute)
+            => UpdateAudioRouteControls();
+
+        private void ToggleAudioRouteMenu()
+        {
+            if (App.Client?.AudioDeviceManager == null)
+            {
+                return;
+            }
+
+            _audioRouteMenuOpen = !_audioRouteMenuOpen;
+            if (_audioRouteMenuOpen)
+            {
+                _effectsOpen = false;
+                UpdateBlurControls();
+            }
+
+            UpdateAudioRouteControls();
+        }
+
+        private void SelectAudioOutputRoute(AudioOutputRoute route)
+        {
+            var audioDeviceManager = App.Client?.AudioDeviceManager;
+            if (audioDeviceManager == null)
+            {
+                return;
+            }
+
+            try
+            {
+                audioDeviceManager.SelectOutputRoute(route);
+            }
+            catch (InvalidOperationException e)
+            {
+                Debug.LogWarning($"Audio output route '{route}' is no longer available: {e.Message}");
+            }
+
+            _audioRouteMenuOpen = false;
+            UpdateAudioRouteControls();
+        }
+
+        private void UpdateAudioRouteControls()
+        {
+            var audioDeviceManager = App.Client?.AudioDeviceManager;
+            if (audioDeviceManager == null)
+            {
+                _audioRouteMenuOpen = false;
+                _audioRouteButton.EnableInClassList(SelectedClass, false);
+                _audioRouteMenu.AddToClassList(HiddenClass);
+                return;
+            }
+
+            var selectedRoute = audioDeviceManager.SelectedOutputRoute;
+            _audioRouteIcon.EnableInClassList("icon--speaker", selectedRoute == AudioOutputRoute.Speaker);
+            _audioRouteIcon.EnableInClassList("icon--earpiece", selectedRoute == AudioOutputRoute.Earpiece);
+            _audioRouteIcon.EnableInClassList("icon--headset", selectedRoute == AudioOutputRoute.Headset);
+
+            _audioRouteButton.EnableInClassList(SelectedClass, _audioRouteMenuOpen);
+            _audioRouteMenu.EnableInClassList(HiddenClass, !_audioRouteMenuOpen);
+            if (!_audioRouteMenuOpen)
+            {
+                return;
+            }
+
+            PlaceFloatingMenu(_audioRouteMenu);
+
+            var hasSpeaker = false;
+            var hasEarpiece = false;
+            var hasHeadset = false;
+            var availableRoutes = audioDeviceManager.AvailableOutputRoutes;
+            if (availableRoutes != null)
+            {
+                for (var i = 0; i < availableRoutes.Count; i++)
+                {
+                    switch (availableRoutes[i])
+                    {
+                        case AudioOutputRoute.Speaker:
+                            hasSpeaker = true;
+                            break;
+                        case AudioOutputRoute.Earpiece:
+                            hasEarpiece = true;
+                            break;
+                        case AudioOutputRoute.Headset:
+                            hasHeadset = true;
+                            break;
+                    }
+                }
+            }
+
+            _routeSpeakerButton.SetEnabled(hasSpeaker);
+            _routeEarpieceButton.SetEnabled(hasEarpiece);
+            _routeHeadsetButton.SetEnabled(hasHeadset);
+
+            _routeSpeakerButton.EnableInClassList(SelectedClass, selectedRoute == AudioOutputRoute.Speaker);
+            _routeEarpieceButton.EnableInClassList(SelectedClass, selectedRoute == AudioOutputRoute.Earpiece);
+            _routeHeadsetButton.EnableInClassList(SelectedClass, selectedRoute == AudioOutputRoute.Headset);
+        }
+
         /// <summary>
-        /// Keeps the menu above the bottom bar and above the meeting card. The stage height does not change.
+        /// Keeps a floating menu above the bottom bar and above the meeting card. The stage height does not change.
         /// </summary>
-        private void PlaceEffectsMenu()
+        private void PlaceFloatingMenu(VisualElement menu)
         {
             var lift = BottomBarHeight + 8f;
             if (!_meetingLive.ClassListContains(HiddenClass))
@@ -583,7 +741,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
                 lift += cardHeight + 8f;
             }
 
-            _effectsMenu.style.bottom = lift;
+            menu.style.bottom = lift;
         }
 
         private void ToggleMeetingLiveDetails() => SetMeetingLiveExpanded(!_isMeetingLiveExpanded);

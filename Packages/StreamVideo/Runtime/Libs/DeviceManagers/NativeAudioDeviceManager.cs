@@ -72,6 +72,58 @@ namespace StreamVideo.Libs.DeviceManagers
 #endif
         }
 
+        /// <summary>
+        /// Applies Speaker (0), Earpiece (1), or Headset (2) on Android and iOS players.
+        /// Returns true when native routing state changed. Editor and desktop builds ignore the request.
+        /// </summary>
+        public static bool ApplyOutputRoute(int route)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            return AndroidAudioDeviceManager.ApplyOutputRoute(route);
+#elif UNITY_IOS && !UNITY_EDITOR
+            StreamVideo.Libs.iOSAudioManagers.IOSAudioManager.SetOutputRoute(route);
+            return true;
+#else
+            return false;
+#endif
+        }
+
+        /// <summary>
+        /// Clears SDK route state after an explicit output route selection. Android stops Bluetooth SCO,
+        /// clears speakerphone override, and restores normal mode without forcing speakerphone.
+        /// iOS restores the default stored Speaker route.
+        /// </summary>
+        public static void ResetOutputRoute()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            AndroidAudioDeviceManager.ResetOutputRoute();
+#elif UNITY_IOS && !UNITY_EDITOR
+            StreamVideo.Libs.iOSAudioManagers.IOSAudioManager.ResetOutputRoute();
+#endif
+        }
+
+        public static bool SupportsEarpieceOutput()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            return AndroidAudioDeviceManager.SupportsEarpieceOutput();
+#elif UNITY_IOS && !UNITY_EDITOR
+            return StreamVideo.Libs.iOSAudioManagers.IOSAudioManager.SupportsEarpiece();
+#else
+            return false;
+#endif
+        }
+
+        public static bool IsHeadsetOutputAttached()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            return AndroidAudioDeviceManager.IsHeadsetOutputAttached();
+#elif UNITY_IOS && !UNITY_EDITOR
+            return StreamVideo.Libs.iOSAudioManagers.IOSAudioManager.IsHeadsetAttached();
+#else
+            return false;
+#endif
+        }
+
         public static void GetAudioInputDevices(ref AudioDeviceInfo[] result)
         {
 #if UNITY_ANDROID

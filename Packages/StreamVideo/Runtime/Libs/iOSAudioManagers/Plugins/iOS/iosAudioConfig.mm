@@ -1,4 +1,7 @@
 #import <AVFoundation/AVFoundation.h>
+#import <stdlib.h>
+#import <string.h>
+#import <sys/sysctl.h>
 
 // Single source of truth for AVAudioSession. The native WebRTC plugin (miniaudio)
 // is told not to touch the session. Configures PlayAndRecord + VideoChat (-> VPIO
@@ -11,6 +14,15 @@ static BOOL s_streamSessionConfigured = NO;
 // miniaudio stops the shared duplex audio unit when an interruption begins and does
 // not start it again. Set on the main queue, consumed by C# on the main thread.
 static BOOL s_streamAudioDeviceRestartRequested = NO;
+
+// Matches StreamVideo.Core.DeviceManagers.AudioOutputRoute.
+static const int kStreamOutputRouteSpeaker = 0;
+static const int kStreamOutputRouteEarpiece = 1;
+static const int kStreamOutputRouteHeadset = 2;
+static int s_streamOutputRoute = kStreamOutputRouteSpeaker;
+// Default Speaker keeps DefaultToSpeaker and does not override a headset.
+// SelectOutputRoute(Speaker) sets this so the loudspeaker can be forced.
+static BOOL s_streamOutputRouteExplicit = NO;
 
 extern "C" {
 
@@ -46,15 +58,84 @@ void _StreamMaximizeInputGain() {
     }
 }
 
+static BOOL StreamPortIsHeadset(NSString *portType) {
+    if (portType == nil) {
+        return NO;
+    }
+    return [portType isEqualToString:AVAudioSessionPortHeadphones]
+        || [portType isEqualToString:AVAudioSessionPortHeadsetMic]
+        || [portType isEqualToString:AVAudioSessionPortBluetoothA2DP]
+        || [portType isEqualToString:AVAudioSessionPortBluetoothHFP]
+        || [portType isEqualToString:AVAudioSessionPortBluetoothLE]
+        || [portType isEqualToString:AVAudioSessionPortUSBAudio];
+}
+
+static BOOL StreamIsHeadsetAttached() {
+    AVAudioSession *audioSession = [AVAudioSession sharedInstance];
+    for (AVAudioSessionPortDescription *output in audioSession.currentRoute.outputs) {
+        if (StreamPortIsHeadset(output.portType)) {
+            return YES;
+        }
+    }
+    // Speaker override can hide the accessory from currentRoute. availableInputs still lists it.
+    for (AVAudioSessionPortDescription *input in audioSession.availableInputs) {
+        if (StreamPortIsHeadset(input.portType)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL StreamSupportsEarpiece() {
+    AVAudioSession *audioSession = [AVAudioSession sharedInstance];
+    for (AVAudioSessionPortDescription *output in audioSession.currentRoute.outputs) {
+        if ([output.portType isEqualToString:AVAudioSessionPortBuiltInReceiver]) {
+            return YES;
+        }
+    }
+
+    // AVAudioSession does not expose available outputs; hw.machine stays accurate
+    // even for iPhone-only apps running in iPad compatibility mode.
+    size_t size = 0;
+    if (sysctlbyname("hw.machine", NULL, &size, NULL, 0) == 0 && size > 0) {
+        char *machine = (char *)malloc(size);
+        if (machine != NULL) {
+            BOOL isPhone = sysctlbyname("hw.machine", machine, &size, NULL, 0) == 0
+                && size >= 6
+                && strncmp(machine, "iPhone", 6) == 0;
+            free(machine);
+            return isPhone;
+        }
+    }
+
+    return NO;
+}
+
+static void StreamApplyStoredOutputRoute() {
+    AVAudioSession *audioSession = [AVAudioSession sharedInstance];
+    NSError *error = nil;
+    BOOL forceSpeaker = s_streamOutputRouteExplicit && s_streamOutputRoute == kStreamOutputRouteSpeaker;
+    AVAudioSessionPortOverride overridePort = forceSpeaker
+        ? AVAudioSessionPortOverrideSpeaker
+        : AVAudioSessionPortOverrideNone;
+    BOOL success = [audioSession overrideOutputAudioPort:overridePort error:&error];
+    if (!success || error) {
+        NSLog(@"[StreamVideo iOS Audio] Failed to apply output route %d: success=%d, error=%@",
+              s_streamOutputRoute, success, error);
+    }
+}
+
 static BOOL StreamApplyVideoChatCategory() {
     AVAudioSession *audioSession = [AVAudioSession sharedInstance];
     NSError *error = nil;
 
     AVAudioSessionCategoryOptions options =
-        AVAudioSessionCategoryOptionDefaultToSpeaker |
         AVAudioSessionCategoryOptionAllowBluetooth |
         AVAudioSessionCategoryOptionAllowBluetoothA2DP |
         AVAudioSessionCategoryOptionAllowAirPlay;
+    if (s_streamOutputRoute == kStreamOutputRouteSpeaker) {
+        options |= AVAudioSessionCategoryOptionDefaultToSpeaker;
+    }
 
     BOOL ok = [audioSession setCategory:AVAudioSessionCategoryPlayAndRecord
                                    mode:AVAudioSessionModeVideoChat
@@ -105,6 +186,8 @@ static BOOL StreamReapplySession() {
     // Apply preferred I/O params AFTER activation; otherwise iOS evaluates them
     // against the wrong hardware route and silently drops them.
     StreamApplyPreferredIOParams();
+    // setCategory clears overrideOutputAudioPort, so restore the stored route after every reapply.
+    StreamApplyStoredOutputRoute();
     AVAudioSession *audioSession = [AVAudioSession sharedInstance];
     BOOL playAndRecord = [audioSession.category isEqualToString:AVAudioSessionCategoryPlayAndRecord];
     BOOL voiceProcessing = [audioSession.mode isEqualToString:AVAudioSessionModeVideoChat] ||
@@ -240,6 +323,44 @@ int _StreamConsumeAudioDeviceRestartRequest() {
     BOOL requested = s_streamAudioDeviceRestartRequested;
     s_streamAudioDeviceRestartRequested = NO;
     return requested ? 1 : 0;
+}
+
+void _StreamSetOutputRoute(int route) {
+    if (route != kStreamOutputRouteSpeaker &&
+        route != kStreamOutputRouteEarpiece &&
+        route != kStreamOutputRouteHeadset) {
+        NSLog(@"[StreamVideo iOS Audio] Ignoring unknown output route %d", route);
+        return;
+    }
+
+    s_streamOutputRoute = route;
+    s_streamOutputRouteExplicit = YES;
+    if (s_streamSessionConfigured) {
+        // Category options depend on the stored route, and setCategory clears the port override.
+        StreamApplyVideoChatCategory();
+        StreamApplyStoredOutputRoute();
+    }
+}
+
+int _StreamGetOutputRoute() {
+    return s_streamOutputRoute;
+}
+
+int _StreamIsHeadsetAttached() {
+    return StreamIsHeadsetAttached() ? 1 : 0;
+}
+
+int _StreamSupportsEarpiece() {
+    return StreamSupportsEarpiece() ? 1 : 0;
+}
+
+void _StreamResetOutputRoute() {
+    s_streamOutputRoute = kStreamOutputRouteSpeaker;
+    s_streamOutputRouteExplicit = NO;
+    if (s_streamSessionConfigured) {
+        StreamApplyVideoChatCategory();
+        StreamApplyStoredOutputRoute();
+    }
 }
 
 // Returns 1 if the session is configured for VoiceProcessingIO

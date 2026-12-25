@@ -1,0 +1,674 @@
+#if STREAM_TESTS_ENABLED
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using NSubstitute;
+using NUnit.Framework;
+using StreamVideo.Core;
+using StreamVideo.Core.Configs;
+using StreamVideo.Core.DeviceManagers;
+using StreamVideo.Core.LowLevelClient;
+using StreamVideo.Core.LowLevelClient.WebSockets;
+using StreamVideo.Libs.Logs;
+using StreamVideo.Libs.NetworkMonitors;
+using StreamVideo.Libs.Serialization;
+using StreamVideo.Libs.Time;
+using UnityEngine.TestTools;
+
+namespace StreamVideo.Tests.Editor
+{
+    /// <summary>
+    /// Tests for output-route selection on <see cref="StreamAudioDeviceManager"/>.
+    /// </summary>
+    internal sealed class AudioOutputRouteTests
+    {
+        [SetUp]
+        public void SetUp()
+        {
+            _logs = Substitute.For<ILogs>();
+            _client = Substitute.For<IInternalStreamVideoClient>();
+            _backend = new FakeAudioOutputRouteBackend();
+            _routeChanges = new List<(AudioOutputRoute previous, AudioOutputRoute current)>();
+
+            var sfuFactory = Substitute.For<ISfuWebSocketFactory>();
+            sfuFactory.Create().Returns(Substitute.For<ISfuWebSocket>());
+
+            _rtcSession = new SpyRtcSession(
+                sfuWebSocketFactory: sfuFactory,
+                logs: _logs);
+
+            _manager = CreateManager(_backend);
+            _manager.SelectedOutputRouteChanged += (previous, current) => _routeChanges.Add((previous, current));
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            _manager?.Dispose();
+            _editorManager?.Dispose();
+            _androidManager?.Dispose();
+            _rtcSession?.Dispose();
+        }
+
+        [Test]
+        public void When_manager_created_expect_selected_output_route_speaker()
+        {
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "Default output route must stay Speaker until the app selects otherwise.");
+            Assert.That(_manager.AvailableOutputRoutes, Has.Member(AudioOutputRoute.Speaker),
+                "Speaker must always be an available output route.");
+            Assert.That(_routeChanges, Is.Empty,
+                "Creating the manager must not raise SelectedOutputRouteChanged.");
+        }
+
+        [Test]
+        public void When_select_speaker_from_default_expect_backend_apply_without_event()
+        {
+            _manager.SelectOutputRoute(AudioOutputRoute.Speaker);
+
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "Selecting Speaker from the default must keep SelectedOutputRoute as Speaker.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Speaker),
+                "The first Speaker selection must apply Speaker on the backend.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(1),
+                "The first Speaker selection must apply the route once.");
+            Assert.That(_routeChanges, Is.Empty,
+                "Selecting Speaker while it is already the reported route must not raise SelectedOutputRouteChanged.");
+
+            _manager.SelectOutputRoute(AudioOutputRoute.Speaker);
+            Assert.That(_backend.ApplyCount, Is.EqualTo(1),
+                "Selecting Speaker after it was already applied must be a no-op.");
+        }
+
+        [Test]
+        public void When_select_earpiece_expect_selected_route_and_event_once()
+        {
+            _manager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Earpiece),
+                "Selecting Earpiece must update SelectedOutputRoute.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Earpiece),
+                "Selecting Earpiece must apply the route on the backend.");
+            Assert.That(_routeChanges, Has.Count.EqualTo(1),
+                "Selecting a new route must raise SelectedOutputRouteChanged once.");
+            Assert.That(_routeChanges[0].previous, Is.EqualTo(AudioOutputRoute.Speaker),
+                "The change event must report Speaker as the previous route.");
+            Assert.That(_routeChanges[0].current, Is.EqualTo(AudioOutputRoute.Earpiece),
+                "The change event must report Earpiece as the current route.");
+
+            _manager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            Assert.That(_routeChanges, Has.Count.EqualTo(1),
+                "Selecting the already selected route must not raise the event again.");
+        }
+
+        [Test]
+        public void When_earpiece_unsupported_expect_throw_and_previous_route_kept()
+        {
+            _backend.EarpieceSupported = false;
+
+            var exception = Assert.Throws<InvalidOperationException>(
+                () => _manager.SelectOutputRoute(AudioOutputRoute.Earpiece));
+
+            Assert.That(exception.Message, Does.Contain("Earpiece"),
+                "The failure must say Earpiece is unavailable.");
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "A failed Earpiece selection must leave the previous route selected.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(0),
+                "A failed Earpiece selection must not apply a route on the backend.");
+            Assert.That(_routeChanges, Is.Empty,
+                "A failed Earpiece selection must not raise SelectedOutputRouteChanged.");
+            Assert.That(_manager.AvailableOutputRoutes, Has.No.Member(AudioOutputRoute.Earpiece),
+                "Earpiece must leave AvailableOutputRoutes when the device has no receiver.");
+        }
+
+        [Test]
+        public void When_headset_unavailable_expect_throw_and_previous_route_kept()
+        {
+            _manager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            _routeChanges.Clear();
+
+            var exception = Assert.Throws<InvalidOperationException>(
+                () => _manager.SelectOutputRoute(AudioOutputRoute.Headset));
+
+            Assert.That(exception.Message, Does.Contain("Headset"),
+                "The failure must say Headset is unavailable.");
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Earpiece),
+                "A failed Headset selection must leave the previous route selected.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Earpiece),
+                "A failed Headset selection must not apply Headset on the backend.");
+            Assert.That(_routeChanges, Is.Empty,
+                "A failed Headset selection must not raise SelectedOutputRouteChanged.");
+        }
+
+        [Test]
+        public void When_headset_available_expect_headset_can_be_selected()
+        {
+            _backend.HeadsetAttached = true;
+
+            Assert.That(_manager.AvailableOutputRoutes, Has.Member(AudioOutputRoute.Headset),
+                "Headset must be listed while an accessory is attached.");
+
+            _manager.SelectOutputRoute(AudioOutputRoute.Headset);
+
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Headset),
+                "Selecting Headset must succeed while an accessory is attached.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Headset),
+                "Selecting Headset must apply Headset on the backend.");
+        }
+
+        [Test]
+        public void When_reapply_before_explicit_select_expect_backend_not_applied()
+        {
+            _manager.ReapplySelectedOutputRoute();
+
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "Reapply before an explicit selection must keep the default Speaker route.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(0),
+                "Reapply before an explicit selection must not apply a route on the backend.");
+        }
+
+        [Test]
+        public void When_android_reapply_expect_stored_route_applied_again()
+        {
+            _androidManager = CreateAndroidManager(_backend, _ => Task.CompletedTask);
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            var applyCountAfterSelect = _backend.ApplyCount;
+
+            _androidManager.ReapplySelectedOutputRoute();
+
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Earpiece),
+                "Reapply must keep the stored Earpiece route.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Earpiece),
+                "Android reapply must apply the stored route on the backend.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(applyCountAfterSelect + 1),
+                "Android reapply must apply the stored route again.");
+        }
+
+        [Test]
+        public void When_ios_reapply_expect_stored_route_not_reapplied_to_backend()
+        {
+            _manager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            var applyCountAfterSelect = _backend.ApplyCount;
+
+            _manager.ReapplySelectedOutputRoute();
+
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Earpiece),
+                "Reapply must keep the stored Earpiece route.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(applyCountAfterSelect),
+                "iOS resume must not reapply the route to the backend because native session reapply already restores it.");
+        }
+
+        [Test]
+        public void When_headset_disconnects_while_selected_expect_fallback_to_speaker()
+        {
+            _backend.HeadsetAttached = true;
+            _manager.SelectOutputRoute(AudioOutputRoute.Headset);
+            _routeChanges.Clear();
+
+            _backend.HeadsetAttached = false;
+
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "Headset disconnect must fall back to Speaker.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Speaker),
+                "Headset disconnect fallback must apply Speaker on the backend.");
+            Assert.That(_routeChanges, Has.Count.EqualTo(1),
+                "Headset disconnect fallback must raise SelectedOutputRouteChanged once.");
+            Assert.That(_routeChanges[0].previous, Is.EqualTo(AudioOutputRoute.Headset),
+                "The fallback event must report Headset as the previous route.");
+            Assert.That(_routeChanges[0].current, Is.EqualTo(AudioOutputRoute.Speaker),
+                "The fallback event must report Speaker as the current route.");
+            Assert.That(_manager.AvailableOutputRoutes, Has.No.Member(AudioOutputRoute.Headset),
+                "Headset must leave AvailableOutputRoutes after disconnect.");
+        }
+
+        [Test]
+        public void When_dispose_before_explicit_select_expect_backend_not_reset()
+        {
+            _manager.Dispose();
+            _manager = null;
+
+            Assert.That(_backend.ResetCount, Is.EqualTo(0),
+                "Disposing a manager that never selected an output route must leave native audio state untouched.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(0),
+                "Disposing a manager that never selected an output route must not apply a route.");
+        }
+
+        [Test]
+        public void When_dispose_expect_backend_reset_without_applying_speaker()
+        {
+            _manager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            var applyCountAfterSelect = _backend.ApplyCount;
+
+            _manager.Dispose();
+            _manager = null;
+
+            Assert.That(_backend.ResetCount, Is.EqualTo(1),
+                "Disposing the manager must reset the output-route backend once.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(applyCountAfterSelect),
+                "Dispose must not apply Speaker on the backend.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Earpiece),
+                "Dispose must leave the last applied route unchanged.");
+        }
+
+        [Test]
+        public void When_dispose_called_inside_route_changed_event_expect_backend_reset()
+        {
+            _manager.SelectedOutputRouteChanged += (_, __) =>
+            {
+                _manager.Dispose();
+            };
+
+            _manager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            _manager = null;
+
+            Assert.That(_backend.ResetCount, Is.EqualTo(1),
+                "Disposing inside the first SelectedOutputRouteChanged callback must still reset the backend.");
+        }
+
+        [Test]
+        public void When_disposed_after_headset_selected_and_unplugged_expect_no_route_reapply_or_event()
+        {
+            _backend.HeadsetAttached = true;
+            _manager.SelectOutputRoute(AudioOutputRoute.Headset);
+            var applyCountAfterSelect = _backend.ApplyCount;
+            _routeChanges.Clear();
+
+            var disposedManager = _manager;
+            disposedManager.Dispose();
+            _manager = null;
+
+            _backend.HeadsetAttached = false;
+
+            Assert.That(disposedManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "A disposed manager must report Speaker after reset.");
+            Assert.That(disposedManager.AvailableOutputRoutes, Is.EqualTo(new[] { AudioOutputRoute.Speaker }),
+                "A disposed manager must not trigger headset fallback or query native routes.");
+            Assert.DoesNotThrow(() => disposedManager.SelectOutputRoute(AudioOutputRoute.Earpiece),
+                "Selecting Earpiece on a disposed manager must be a no-op.");
+            Assert.DoesNotThrow(() => disposedManager.SelectOutputRoute(AudioOutputRoute.Headset),
+                "Selecting Headset on a disposed manager must be a no-op.");
+            Assert.DoesNotThrow(() => disposedManager.SelectOutputRoute(AudioOutputRoute.Speaker),
+                "Selecting Speaker on a disposed manager must be a no-op.");
+            disposedManager.ReapplySelectedOutputRoute();
+
+            Assert.That(_backend.ApplyCount, Is.EqualTo(applyCountAfterSelect),
+                "Reading or selecting routes after dispose must never reapply a route to the backend.");
+            Assert.That(_backend.ResetCount, Is.EqualTo(1),
+                "Backend reset must run only once during dispose.");
+            Assert.That(_routeChanges, Is.Empty,
+                "Reading or selecting routes after dispose must not raise SelectedOutputRouteChanged.");
+        }
+
+        [Test]
+        public void When_disposed_expect_available_output_routes_is_read_only()
+        {
+            var disposedManager = _manager;
+            disposedManager.Dispose();
+            _manager = null;
+
+            var routes = disposedManager.AvailableOutputRoutes;
+            var list = routes as IList<AudioOutputRoute>;
+            if (list != null)
+            {
+                Assert.Throws<NotSupportedException>(() => list[0] = AudioOutputRoute.Earpiece,
+                    "Disposed AvailableOutputRoutes must reject mutation through IList.");
+            }
+
+            Assert.That(disposedManager.AvailableOutputRoutes, Is.EqualTo(new[] { AudioOutputRoute.Speaker }),
+                "Disposed AvailableOutputRoutes must remain Speaker only.");
+        }
+
+        [Test]
+        public void When_dispose_called_inside_headset_fallback_during_select_expect_no_further_apply()
+        {
+            _backend.HeadsetAttached = true;
+            _manager.SelectOutputRoute(AudioOutputRoute.Headset);
+            var applyCountBeforeDisconnect = _backend.ApplyCount;
+            _routeChanges.Clear();
+
+            var manager = _manager;
+            manager.SelectedOutputRouteChanged += (_, __) =>
+            {
+                manager.Dispose();
+            };
+
+            _backend.HeadsetAttached = false;
+            manager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            _manager = null;
+
+            Assert.That(_backend.ApplyCount, Is.EqualTo(applyCountBeforeDisconnect + 1),
+                "Only the headset disconnect fallback may apply before the event handler disposes the manager.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Speaker),
+                "SelectOutputRoute must not apply Earpiece after the fallback handler disposed the manager.");
+            Assert.That(_backend.ResetCount, Is.EqualTo(1),
+                "Disposing inside the fallback callback must reset the backend.");
+            Assert.That(manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "SelectedOutputRoute must stay Speaker after dispose.");
+        }
+
+        [Test]
+        public void When_reapply_after_headset_disconnect_expect_single_fallback_apply()
+        {
+            _backend.HeadsetAttached = true;
+            _manager.SelectOutputRoute(AudioOutputRoute.Headset);
+            var applyCountBeforeDisconnect = _backend.ApplyCount;
+            _routeChanges.Clear();
+
+            _backend.HeadsetAttached = false;
+            _manager.ReapplySelectedOutputRoute();
+
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "Reapply after headset disconnect must fall back to Speaker.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(applyCountBeforeDisconnect + 1),
+                "Reapply after headset disconnect must apply the Speaker fallback only once.");
+            Assert.That(_routeChanges, Has.Count.EqualTo(1),
+                "Reapply after headset disconnect must raise SelectedOutputRouteChanged once.");
+        }
+
+        [Test]
+        public void When_android_route_reapply_without_active_audio_expect_no_restart_scheduled()
+        {
+            var delayCalls = 0;
+            _androidManager = CreateAndroidManager(_backend, _ =>
+            {
+                delayCalls++;
+                return Task.CompletedTask;
+            });
+
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            _androidManager.ReapplySelectedOutputRoute();
+
+            Assert.That(delayCalls, Is.EqualTo(0),
+                "Android audio restart must not be scheduled when no call audio is active.");
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(0),
+                "Audio devices must not restart when no call audio is active.");
+        }
+
+        [Test]
+        public void When_android_route_reapply_unchanged_expect_no_restart_scheduled()
+        {
+            var delayCalls = 0;
+            _androidManager = CreateAndroidManager(_backend, _ =>
+            {
+                delayCalls++;
+                return Task.CompletedTask;
+            });
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            Assert.That(delayCalls, Is.EqualTo(1),
+                "Selecting a new route while call audio is active must schedule an Android restart.");
+
+            _backend.ApplyReturnsChanged = false;
+            _androidManager.ReapplySelectedOutputRoute();
+
+            Assert.That(delayCalls, Is.EqualTo(1),
+                "Reapplying an unchanged route must not schedule another Android audio restart.");
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(1),
+                "Reapplying an unchanged route must not restart audio devices again.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_android_route_changed_with_active_audio_expect_delayed_restart_runs()
+        {
+            var gate = new TaskCompletionSource<bool>();
+            _androidManager = CreateAndroidManager(_backend, _ => gate.Task);
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(0),
+                "Restart must wait for the route-change delay.");
+
+            gate.SetResult(true);
+            yield return null;
+
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(1),
+                "Completing the delay while call audio is active must restart audio devices once.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_disposed_during_android_route_restart_delay_expect_restart_cancelled()
+        {
+            var cancelled = false;
+            var gate = new TaskCompletionSource<bool>();
+            _androidManager = CreateAndroidManager(_backend, ct =>
+            {
+                ct.Register(() =>
+                {
+                    cancelled = true;
+                    gate.TrySetCanceled(ct);
+                });
+                return gate.Task;
+            });
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            _androidManager.Dispose();
+            _androidManager = null;
+            yield return null;
+
+            Assert.That(cancelled, Is.True,
+                "Disposing the manager must cancel a pending Android route-change restart delay.");
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(0),
+                "A cancelled restart must never call back into RtcSession after dispose.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_android_route_changed_twice_during_delay_expect_only_latest_restart_runs()
+        {
+            var firstCancelled = false;
+            var gates = new List<TaskCompletionSource<bool>>();
+            _androidManager = CreateAndroidManager(_backend, ct =>
+            {
+                var tcs = new TaskCompletionSource<bool>();
+                var index = gates.Count;
+                gates.Add(tcs);
+                ct.Register(() =>
+                {
+                    if (index == 0)
+                    {
+                        firstCancelled = true;
+                    }
+
+                    tcs.TrySetCanceled(ct);
+                });
+                return tcs.Task;
+            });
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Speaker);
+
+            Assert.That(firstCancelled, Is.True,
+                "A second route change must cancel the pending restart from the first route change.");
+            Assert.That(gates, Has.Count.EqualTo(2),
+                "Each route change must schedule its own delay gate.");
+
+            gates[1].SetResult(true);
+            yield return null;
+
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(1),
+                "Only the latest route-change restart must run.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_call_audio_closes_during_android_route_restart_delay_expect_no_restart()
+        {
+            var gate = new TaskCompletionSource<bool>();
+            _androidManager = CreateAndroidManager(_backend, _ => gate.Task);
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(false);
+            gate.SetResult(true);
+            yield return null;
+
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(0),
+                "Restart must not run after call audio closed during the route-change delay.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_audio_suspended_during_android_route_restart_delay_expect_no_restart()
+        {
+            var gate = new TaskCompletionSource<bool>();
+            _androidManager = CreateAndroidManager(_backend, _ => gate.Task);
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            _rtcSession.SetAudioPlaybackSuspended(true);
+            gate.SetResult(true);
+            yield return null;
+
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(0),
+                "Restart must not run while call audio is suspended in background.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_pending_android_route_restart_cancelled_expect_delay_cancelled_and_no_restart()
+        {
+            var cancelled = false;
+            var gate = new TaskCompletionSource<bool>();
+            _androidManager = CreateAndroidManager(_backend, ct =>
+            {
+                ct.Register(() =>
+                {
+                    cancelled = true;
+                    gate.TrySetCanceled(ct);
+                });
+                return gate.Task;
+            });
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            _androidManager.CancelPendingOutputRouteRestart();
+            yield return null;
+
+            Assert.That(cancelled, Is.True,
+                "Cancelling a pending Android route restart must cancel the delay token.");
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(0),
+                "A cancelled Android route restart must not restart audio devices.");
+        }
+
+        [Test]
+        public void When_editor_backend_expect_speaker_only_and_other_routes_ignored()
+        {
+            _editorManager = CreateManager(SpeakerOnlyAudioOutputRouteBackend.Instance);
+
+            Assert.That(_editorManager.AvailableOutputRoutes, Is.EqualTo(new[] { AudioOutputRoute.Speaker }),
+                "Editor and desktop must expose Speaker as the only output route.");
+            Assert.That(_editorManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "Editor and desktop must stay on Speaker.");
+
+            Assert.DoesNotThrow(() => _editorManager.SelectOutputRoute(AudioOutputRoute.Speaker),
+                "Selecting Speaker on Editor must succeed.");
+            Assert.DoesNotThrow(() => _editorManager.SelectOutputRoute(AudioOutputRoute.Earpiece),
+                "Selecting Earpiece on Editor must be a documented no-op.");
+            Assert.DoesNotThrow(() => _editorManager.SelectOutputRoute(AudioOutputRoute.Headset),
+                "Selecting Headset on Editor must be a documented no-op.");
+            Assert.That(_editorManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "Editor no-op selections must leave SelectedOutputRoute as Speaker.");
+        }
+
+        private StreamAudioDeviceManager CreateManager(IAudioOutputRouteBackend backend)
+            => new StreamAudioDeviceManager(
+                _rtcSession,
+                _client,
+                _logs,
+                new SilentMicrophoneAdapter(),
+                () => 0f,
+                () => false,
+                backend);
+
+        private StreamAudioDeviceManager CreateAndroidManager(
+            IAudioOutputRouteBackend backend,
+            Func<CancellationToken, Task> restartDelay)
+            => new StreamAudioDeviceManager(
+                _rtcSession,
+                _client,
+                _logs,
+                new SilentMicrophoneAdapter(),
+                () => 0f,
+                () => false,
+                backend,
+                () => true,
+                restartDelay);
+
+        private sealed class SpyRtcSession : RtcSession
+        {
+            public int RestartCount { get; private set; }
+
+            public SpyRtcSession(ISfuWebSocketFactory sfuWebSocketFactory, ILogs logs)
+                : base(
+                    sfuWebSocketFactory: sfuWebSocketFactory,
+                    httpClientFactory: _ => null,
+                    logs: logs,
+                    serializer: Substitute.For<ISerializer>(),
+                    timeService: Substitute.For<ITimeService>(),
+                    lowLevelClient: null,
+                    config: Substitute.For<IStreamClientConfig>(),
+                    networkMonitor: Substitute.For<INetworkMonitor>())
+            {
+            }
+
+            internal override void RestartAudioDevicesAfterResume()
+            {
+                RestartCount++;
+            }
+        }
+
+        private sealed class FakeAudioOutputRouteBackend : IAudioOutputRouteBackend
+        {
+            public bool HeadsetAttached { get; set; }
+
+            public bool EarpieceSupported { get; set; } = true;
+
+            public bool ApplyReturnsChanged { get; set; } = true;
+
+            public AudioOutputRoute LastApplied { get; private set; } = AudioOutputRoute.Speaker;
+
+            public int ApplyCount { get; private set; }
+
+            public int ResetCount { get; private set; }
+
+            public bool IsSpeakerOnly => false;
+
+            public bool SupportsEarpiece => EarpieceSupported;
+
+            public bool IsHeadsetAttached => HeadsetAttached;
+
+            public bool Apply(AudioOutputRoute route)
+            {
+                LastApplied = route;
+                ApplyCount++;
+                return ApplyReturnsChanged;
+            }
+
+            public void Reset()
+            {
+                ResetCount++;
+            }
+        }
+
+        private sealed class SilentMicrophoneAdapter : IMicrophoneAdapter
+        {
+            public string[] Devices => Array.Empty<string>();
+            public int OutputSampleRate => 48000;
+            public UnityEngine.AudioClip Start(string deviceName, bool loop, int lengthSec, int frequency) => null;
+            public void End(string deviceName) { }
+            public bool IsRecording(string deviceName) => false;
+            public int GetPosition(string deviceName) => 0;
+        }
+
+        private ILogs _logs;
+        private IInternalStreamVideoClient _client;
+        private FakeAudioOutputRouteBackend _backend;
+        private SpyRtcSession _rtcSession;
+        private StreamAudioDeviceManager _manager;
+        private StreamAudioDeviceManager _editorManager;
+        private StreamAudioDeviceManager _androidManager;
+        private List<(AudioOutputRoute previous, AudioOutputRoute current)> _routeChanges;
+    }
+}
+#endif

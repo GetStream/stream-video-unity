@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using StreamVideo.Core;
+using StreamVideo.Core.DeviceManagers;
 using UnityEngine;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.StatefulModels.Tracks;
@@ -19,6 +20,33 @@ namespace StreamVideoDocsCodeSamples._03_guides
         {
             _client.PauseMobileAudioPlayback();
             _client.ResumeMobileAudioPlayback();
+        }
+
+        public void SelectCallOutputRoute()
+        {
+            var audio = _client.AudioDeviceManager;
+            foreach (var route in audio.AvailableOutputRoutes)
+            {
+                Debug.Log(route);
+            }
+
+            audio.SelectedOutputRouteChanged += (previous, current) => Debug.Log($"{previous} -> {current}");
+            audio.SelectOutputRoute(AudioOutputRoute.Speaker);
+
+            var headsetAvailable = false;
+            foreach (var route in audio.AvailableOutputRoutes)
+            {
+                if (route == AudioOutputRoute.Headset)
+                {
+                    headsetAvailable = true;
+                    break;
+                }
+            }
+
+            if (headsetAvailable)
+            {
+                audio.SelectOutputRoute(AudioOutputRoute.Headset);
+            }
         }
 
         private readonly HashSet<string> _locallyMutedUserIds = new HashSet<string>();

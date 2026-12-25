@@ -131,6 +131,18 @@ namespace StreamVideo.Tests.Editor
                 "Camera video keeps its three-layer q/h/f simulcast ladder.");
         }
 
+        [TestCase(true, true, false)]
+        [TestCase(true, false, true)]
+        [TestCase(false, true, true)]
+        [TestCase(false, false, true)]
+        public void When_evaluating_announced_track_muted_state_expect_muted_unless_live_and_enabled(
+            bool isTrackLive, bool isTrackEnabled, bool expectedMuted)
+        {
+            Assert.That(PublisherPeerConnection.ShouldAnnounceTrackMuted(isTrackLive, isTrackEnabled),
+                Is.EqualTo(expectedMuted),
+                "A live track that was disabled before negotiation must be announced as muted in SetPublisher.");
+        }
+
         private static void AssertResolution(VideoResolution actual, int expectedWidth, int expectedHeight,
             string message)
         {

@@ -38,8 +38,8 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _cameraButton = root.Q<Button>("camera-button");
             _cameraIcon = root.Q("camera-icon");
 
-            _micButton.clicked += () => App.Client.AudioDeviceManager.SetEnabled(!App.Client.AudioDeviceManager.IsEnabled);
-            _cameraButton.clicked += () => App.Client.VideoDeviceManager.SetEnabled(!App.Client.VideoDeviceManager.IsEnabled);
+            _micButton.clicked += App.ToggleMicrophone;
+            _cameraButton.clicked += App.ToggleCamera;
             _joinButton.clicked += OnJoinClicked;
 
             _microphoneDropdown = root.Q<DropdownField>("microphone-dropdown");
@@ -90,10 +90,16 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             var userName = App.LocalUserName;
             _header.SetUser(userName, App.ConnectFailed);
 
-            var isCameraEnabled = client.VideoDeviceManager.IsEnabled;
-            var isMicEnabled = client.AudioDeviceManager.IsEnabled;
-            CallControls.UpdateDeviceButton(_cameraButton, _cameraIcon, isCameraEnabled, "icon--videocam", "icon--videocam-off");
-            CallControls.UpdateDeviceButton(_micButton, _micIcon, isMicEnabled, "icon--mic", "icon--mic-off");
+            var hasCameraPermission = App.HasCameraCapturePermission;
+            var hasMicPermission = App.HasMicrophoneCapturePermission;
+            var isCameraEnabled = hasCameraPermission && client.VideoDeviceManager.IsEnabled;
+            var isMicEnabled = hasMicPermission && client.AudioDeviceManager.IsEnabled;
+            CallControls.UpdateDeviceButton(_cameraButton, _cameraIcon, isCameraEnabled, "icon--videocam",
+                "icon--videocam-off", isAvailable: hasCameraPermission);
+            CallControls.UpdateDeviceButton(_micButton, _micIcon, isMicEnabled, "icon--mic",
+                "icon--mic-off", isAvailable: hasMicPermission);
+            _cameraDropdown.SetEnabled(hasCameraPermission && _cameras.Count > 0);
+            _microphoneDropdown.SetEnabled(hasMicPermission && _microphones.Count > 0);
 
             // Same upright preview used in a call. It is 16x16 until the camera delivers a frame.
             var preview = client.VideoDeviceManager.GetLocalPreviewTexture();

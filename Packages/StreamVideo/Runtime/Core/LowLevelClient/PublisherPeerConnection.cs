@@ -28,6 +28,7 @@ namespace StreamVideo.Core.LowLevelClient
     {
         public event Action<VideoStreamTrack> PublisherVideoTrackChanged;
         public event Action<AudioStreamTrack> PublisherAudioTrackChanged;
+        internal event Action NegotiationCompleted;
 
         public const ulong MaxPublishAudioBitrate = 500_000;
         public const ulong MaxPublishVideoBitrate = 1_200_000;
@@ -660,6 +661,11 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             AddTrickledIceCandidates();
+
+            if (!IsDetached && SfuClient.SessionVersion == sessionVersionAtStart)
+            {
+                NegotiationCompleted?.Invoke();
+            }
         }
 
         private void AddTrickledIceCandidates()
@@ -781,7 +787,7 @@ namespace StreamVideo.Core.LowLevelClient
                 Dtx = false, //StreamTODO: enable this option but test on multiple devices
                 Stereo = false, //StreamTODO: implement stereo
                 Red = false, //StreamTODO: enable this option but test on multiple devices
-                Muted = !isTrackLive,
+                Muted = ShouldAnnounceTrackMuted(isTrackLive, track.Enabled),
                 //Codec = null, //StreamTODO: implement option to force a code. Beware that in in the current Unity webrtc package not every codec works with simulcast
                 //PublishOptionId = 0 //StreamTODO implement publish options
             };
@@ -923,6 +929,9 @@ namespace StreamVideo.Core.LowLevelClient
 
             throw new InvalidOperationException("Failed searching for " + prefix);
         }
+
+        internal static bool ShouldAnnounceTrackMuted(bool isTrackLive, bool isTrackEnabled)
+            => !isTrackLive || !isTrackEnabled;
 
         internal static bool TrySelectPublishQualityTarget(TrackType trackType, out bool isScreenShare)
         {

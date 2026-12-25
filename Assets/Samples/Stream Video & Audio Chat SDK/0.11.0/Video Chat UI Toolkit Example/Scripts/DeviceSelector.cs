@@ -40,6 +40,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
             }
             else
             {
+                _client.VideoDeviceManager.SetEnabled(false);
                 Debug.LogError("Camera permission was not granted. Video capturing will not work.");
             }
 
@@ -49,45 +50,79 @@ namespace StreamVideo.ExampleProject.UIToolkit
             }
             else
             {
+                _client.AudioDeviceManager.SetEnabled(false);
                 Debug.LogError("Microphone permission was not granted. Audio capturing will not work.");
+            }
+
+            _app.RefreshCapturePermissions();
+        }
+
+        public void EnsureSelectedDevices()
+        {
+            if (_client.VideoDeviceManager.HasCapturePermission
+                && _client.VideoDeviceManager.SelectedDevice == default
+                && !_cameraSelectionInFlight)
+            {
+                SelectCameraAsync().LogIfFailed();
+            }
+
+            if (_client.AudioDeviceManager.HasCapturePermission
+                && _client.AudioDeviceManager.SelectedDevice == default)
+            {
+                SelectMicrophone();
             }
         }
 
+        private bool _cameraSelectionInFlight;
+
         private async Task SelectCameraAsync()
         {
-            var videoDeviceManager = _client.VideoDeviceManager;
-            if (!videoDeviceManager.EnumerateDevices().Any())
+            if (_cameraSelectionInFlight)
             {
-                Debug.LogError("No camera devices found! Video streaming will not work.");
                 return;
             }
 
-#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
-            foreach (var device in videoDeviceManager.EnumerateDevices())
+            _cameraSelectionInFlight = true;
+            try
             {
-                if (!device.IsFrontFacing)
+                var videoDeviceManager = _client.VideoDeviceManager;
+                if (!videoDeviceManager.EnumerateDevices().Any())
                 {
-                    continue;
-                }
-
-                if (await videoDeviceManager.TestDeviceAsync(device))
-                {
-                    videoDeviceManager.SelectDevice(device, _app.SenderVideoResolution, videoDeviceManager.IsEnabled,
-                        _senderVideoFps);
+                    Debug.LogError("No camera devices found! Video streaming will not work.");
                     return;
                 }
-            }
+
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+                foreach (var device in videoDeviceManager.EnumerateDevices())
+                {
+                    if (!device.IsFrontFacing)
+                    {
+                        continue;
+                    }
+
+                    if (await videoDeviceManager.TestDeviceAsync(device))
+                    {
+                        videoDeviceManager.SelectDevice(device, _app.SenderVideoResolution, videoDeviceManager.IsEnabled,
+                            _senderVideoFps);
+                        return;
+                    }
+                }
 #endif
 
-            var workingDevice = await videoDeviceManager.TryFindFirstWorkingDeviceAsync();
-            var selected = workingDevice ?? videoDeviceManager.EnumerateDevices().First();
-            if (!workingDevice.HasValue)
-            {
-                Debug.LogWarning("No working camera found. Falling back to the first device: " + selected);
-            }
+                var workingDevice = await videoDeviceManager.TryFindFirstWorkingDeviceAsync();
+                var selected = workingDevice ?? videoDeviceManager.EnumerateDevices().First();
+                if (!workingDevice.HasValue)
+                {
+                    Debug.LogWarning("No working camera found. Falling back to the first device: " + selected);
+                }
 
-            videoDeviceManager.SelectDevice(selected, _app.SenderVideoResolution, videoDeviceManager.IsEnabled,
-                _senderVideoFps);
+                videoDeviceManager.SelectDevice(selected, _app.SenderVideoResolution, videoDeviceManager.IsEnabled,
+                    _senderVideoFps);
+            }
+            finally
+            {
+                _cameraSelectionInFlight = false;
+            }
         }
 
         private void SelectMicrophone()

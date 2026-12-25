@@ -206,6 +206,8 @@ namespace StreamVideo.Core
         public async Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId, bool create, bool ring,
             bool notify, JoinCallOptions options, CancellationToken cancellationToken)
         {
+            _videoDeviceManager?.SyncCapturePermissionState();
+            _audioDeviceManager?.SyncCapturePermissionState();
             var hint = options != null && options.HintHighScaleLivestreamPublisher;
             var joinCallData = new JoinCallData(callType, callId, create, ring, notify, string.Empty, null, hint);
             await InternalLowLevelClient.StartCallSessionAsync(joinCallData, cancellationToken);
@@ -397,6 +399,12 @@ namespace StreamVideo.Core
 
         internal void ApplyMobileApplicationPause(bool pauseStatus)
         {
+            if (!pauseStatus)
+            {
+                _videoDeviceManager?.SyncCapturePermissionState();
+                _audioDeviceManager?.SyncCapturePermissionState();
+            }
+
             var rtcSession = InternalLowLevelClient.RtcSession;
             var suspendAudio = pauseStatus && (!_backgroundAudio.Enabled || _config.Audio.SuspendAudioOnBackground);
             // Release the service before capture stops. On resume, restore capture before the

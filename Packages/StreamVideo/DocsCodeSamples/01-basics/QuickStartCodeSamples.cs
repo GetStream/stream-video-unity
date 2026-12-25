@@ -72,6 +72,30 @@ namespace StreamVideoDocsCodeSamples._01_basics
         {
         }
 
+        public async Task BindParticipantMedia()
+        {
+            var callType = StreamCallType.Default; // Call type affects default permissions
+            var callId = "my-call-id";
+
+            // JoinCall to get a IStreamCall object. You can also call _client.GetOrCreateCallAsync or _client.GetCallAsync
+            var streamCall = await _client.JoinCallAsync(callType, callId, create: false, ring: true, notify: false);
+
+            // Subscribe for participants change
+            streamCall.ParticipantJoined += OnParticipantJoined;
+            streamCall.ParticipantLeft += OnParticipantLeft;
+
+            // Bind video and audio for each participant (works identically for local and remote participants).
+            // Dispose the returned handles when the view is destroyed or recycled.
+            var rawImage = GetComponent<RawImage>();
+            var audioSource = GetComponent<AudioSource>();
+            foreach (var participant in streamCall.Participants)
+            {
+                var videoBinding = participant.SetVideoRenderTarget(rawImage);
+                var audioBinding = participant.SetAudioSourceTarget(audioSource);
+                _ = (videoBinding, audioBinding);
+            }
+        }
+
         public async Task HandleTracks()
         {
             var callType = StreamCallType.Default; // Call type affects default permissions
@@ -84,16 +108,14 @@ namespace StreamVideoDocsCodeSamples._01_basics
             streamCall.ParticipantJoined += OnParticipantJoined;
             streamCall.ParticipantLeft += OnParticipantLeft;
 
-            // Process current participant
+            // Advanced track-level binding: handle currently available tracks and subscribe for future tracks
             foreach (var participant in streamCall.Participants)
             {
-                // Handle currently available tracks
                 foreach (var track in participant.GetTracks())
                 {
                     OnParticipantTrackAdded(participant, track);
                 }
 
-                // Subscribe to event in case new tracks are added
                 participant.TrackAdded += OnParticipantTrackAdded;
             }
         }

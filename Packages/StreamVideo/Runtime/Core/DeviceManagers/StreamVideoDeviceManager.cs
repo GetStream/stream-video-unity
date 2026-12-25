@@ -80,6 +80,7 @@ namespace StreamVideo.Core.DeviceManagers
             {
                 _activeCamera = _driver.Create(device.Name, (int)requestedResolution.Width, (int)requestedResolution.Height, requestedFPS);
                 SelectedDevice = device;
+                RtcSession.NotifyLocalCameraSourceChanged();
             }
             else
             {
@@ -87,6 +88,7 @@ namespace StreamVideo.Core.DeviceManagers
                 {
                     _activeCamera.deviceName = device.Name;
                     SelectedDevice = device;
+                    RtcSession.NotifyLocalCameraSourceChanged();
                 }
             }
             

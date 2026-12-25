@@ -1,6 +1,8 @@
 using System;
+using StreamVideo.Core.StatefulModels.MediaBinding;
 using Unity.WebRTC;
 using UnityEngine;
+using Object = UnityEngine.Object;
 
 namespace StreamVideo.Core.StatefulModels.Tracks
 {
@@ -8,7 +10,7 @@ namespace StreamVideo.Core.StatefulModels.Tracks
     /// Shared implementation for remote participant audio tracks (<see cref="StreamAudioTrack"/> and
     /// <see cref="StreamScreenShareAudioTrack"/>). Tracks are created and disposed by the SDK.
     /// </summary>
-    public abstract class BaseStreamAudioTrack : BaseStreamTrack, IStreamAudioTrack
+    public abstract class BaseStreamAudioTrack : BaseStreamTrack, IStreamAudioTrack, IMediaTargetOwner
     {
         internal AudioSource TargetAudioSource;
 
@@ -100,12 +102,198 @@ namespace StreamVideo.Core.StatefulModels.Tracks
                 throw new ArgumentNullException($"{nameof(audioSource)} cannot be null");
             }
 
-            TargetAudioSource = audioSource;
-            TargetAudioSource.SetTrack(_track);
-            TargetAudioSource.loop = true;
-            TargetAudioSource.Play();
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            OverrideManagedConsumerIfPresent();
+
+            if (ReferenceEquals(TargetAudioSource, audioSource) &&
+                MediaTargetOwnershipRegistry.IsOwner(audioSource, this))
+            {
+                return;
+            }
+
+            ReleaseAudioSource(releaseOwnership: true, stopPlayback: true);
+            MediaTargetOwnershipRegistry.Claim(audioSource, this);
+            BindAudioSourceInternal(audioSource);
         }
 
+        internal void AttachManagedConsumer(IManagedTrackConsumer consumer, AudioSource audioSource)
+        {
+            if (_isDisposed || audioSource == null)
+            {
+                return;
+            }
+
+            // Release any prior direct AudioSource binding before attaching under the managed consumer.
+            if (_managedConsumer == null && !ReferenceEquals(TargetAudioSource, null))
+            {
+                ReleaseAudioSource(releaseOwnership: true, stopPlayback: true);
+            }
+
+            _managedConsumer = consumer;
+
+            if (ReferenceEquals(TargetAudioSource, audioSource) && TargetAudioSource != null)
+            {
+                return;
+            }
+
+            BindAudioSourceInternal(audioSource);
+        }
+
+        internal void DetachManagedConsumer(IManagedTrackConsumer consumer, bool stopPlayback)
+        {
+            if (!ReferenceEquals(_managedConsumer, consumer))
+            {
+                return;
+            }
+
+            _managedConsumer = null;
+            ReleaseAudioSource(releaseOwnership: false, stopPlayback: stopPlayback);
+        }
+
+        void IMediaTargetOwner.OnTargetOwnershipRevoked(object target)
+        {
+            if (ReferenceEquals(TargetAudioSource, target))
+            {
+                ReleaseAudioSource(releaseOwnership: false, stopPlayback: true);
+            }
+        }
+
+        private protected override void OnDisposing()
+        {
+            _isDisposed = true;
+
+            var consumer = _managedConsumer;
+            _managedConsumer = null;
+            if (consumer != null)
+            {
+                consumer.OnTrackDisposing(this);
+                ReleaseAudioSource(releaseOwnership: false, stopPlayback: false);
+            }
+            else
+            {
+                ReleaseAudioSource(releaseOwnership: true, stopPlayback: true);
+            }
+
+            base.OnDisposing();
+        }
+
+        private void OverrideManagedConsumerIfPresent()
+        {
+            if (_managedConsumer == null)
+            {
+                return;
+            }
+
+            var consumer = _managedConsumer;
+            _managedConsumer = null;
+            consumer.OnTrackOverriddenByDirectBinding(this);
+        }
+
+        private void BindAudioSourceInternal(AudioSource audioSource)
+        {
+            // Destroy any retired WebRTC AudioCustomFilter on the target synchronously before SetTrack so
+            // AudioStreamRenderer.AddFilter creates a fresh filter instead of attaching to a dying one.
+            MediaTargetOwnershipRegistry.DestroyRetiredAudioFilterNow(audioSource);
+
+            // If this track previously detached a filter on another GameObject that is still pending end-of-frame
+            // Destroy, destroy it now so AudioStreamRenderer sees _filter == null and attaches to the new target.
+            if (_detachedAudioFilter != null)
+            {
+                var detached = _detachedAudioFilter;
+                _detachedAudioFilter = null;
+                Object.DestroyImmediate(detached);
+            }
+
+            TargetAudioSource = audioSource;
+            _originalLoop = audioSource.loop;
+            _hasSavedLoop = true;
+
+            audioSource.SetTrack(_track);
+            audioSource.loop = true;
+            audioSource.Play();
+
+            _ownedAudioFilter = FindAudioCustomFilter(audioSource.gameObject);
+        }
+
+        private void ReleaseAudioSource(bool releaseOwnership, bool stopPlayback)
+        {
+            var target = TargetAudioSource;
+            var filter = _ownedAudioFilter;
+            var hadSavedLoop = _hasSavedLoop;
+            var originalLoop = _originalLoop;
+
+            TargetAudioSource = null;
+            _ownedAudioFilter = null;
+            _hasSavedLoop = false;
+
+            if (releaseOwnership && !ReferenceEquals(target, null))
+            {
+                MediaTargetOwnershipRegistry.Release(target, this);
+            }
+
+            if (filter != null)
+            {
+                filter.enabled = false;
+                if (target != null)
+                {
+                    MediaTargetOwnershipRegistry.RegisterRetiredAudioFilter(target, filter);
+                }
+
+                if (Application.isPlaying)
+                {
+                    _detachedAudioFilter = filter;
+                    Object.Destroy(filter);
+                }
+                else
+                {
+                    Object.DestroyImmediate(filter);
+                }
+            }
+
+            if (stopPlayback && target != null && target.clip == null)
+            {
+                target.Stop();
+                if (hadSavedLoop)
+                {
+                    target.loop = originalLoop;
+                }
+            }
+        }
+
+        private static MonoBehaviour FindAudioCustomFilter(GameObject host)
+        {
+            if (host == null)
+            {
+                return null;
+            }
+
+            var behaviours = host.GetComponents<MonoBehaviour>();
+            for (var i = 0; i < behaviours.Length; i++)
+            {
+                var behaviour = behaviours[i];
+                if (behaviour != null &&
+                    behaviour.GetType().FullName == AudioCustomFilterTypeName)
+                {
+                    return behaviour;
+                }
+            }
+
+            return null;
+        }
+
+        private const string AudioCustomFilterTypeName = "Unity.WebRTC.AudioCustomFilter";
+
         private readonly AudioStreamTrack _track;
+
+        private IManagedTrackConsumer _managedConsumer;
+        private MonoBehaviour _ownedAudioFilter;
+        private MonoBehaviour _detachedAudioFilter;
+        private bool _originalLoop;
+        private bool _hasSavedLoop;
+        private bool _isDisposed;
     }
 }

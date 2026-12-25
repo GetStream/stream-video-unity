@@ -197,13 +197,6 @@ namespace StreamVideo.ExampleProject.UI.Screens
             view.Init(participant, VideoManager);
             _participantSessionIdToView.Add(participant.SessionId, view);
 
-            if (participant.IsLocalParticipant)
-            {
-                // We won't receive TrackAdded event for the local participant. The preview texture instance stays
-                // the same for the client lifetime (filter toggles, camera switches, calls), so assigning it once is enough
-                view.SetLocalCameraSource(VideoManager.Client.VideoDeviceManager.GetLocalPreviewTexture());
-            }
-
             if (sortParticipantViews)
             {
                 SortParticipantViews();

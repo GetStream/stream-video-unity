@@ -221,6 +221,7 @@ namespace StreamVideo.Core
             }
 
             ClearWatchedCalls();
+            ReleaseAllParticipantMediaBindings();
             _backgroundAudio.Dispose();
             CapturePermissionRequests.CancelPending();
             _captureCoroutineRunner = null;
@@ -794,6 +795,27 @@ namespace StreamVideo.Core
         private readonly StreamVideo.Core.IssueReporters.ILogsCollector _logsCollector;
         private readonly StreamVideo.Core.IssueReporters.IFeedbackReporter _feedbackReporter;
 #endif
+
+        private void ReleaseAllParticipantMediaBindings()
+        {
+            var participants = _cache?.CallParticipants?.AllItems;
+            if (participants == null || participants.Count == 0)
+            {
+                return;
+            }
+
+            // Snapshot in case disposal mutates the repository.
+            var snapshot = new StreamVideoCallParticipant[participants.Count];
+            for (var i = 0; i < participants.Count; i++)
+            {
+                snapshot[i] = participants[i];
+            }
+
+            for (var i = 0; i < snapshot.Length; i++)
+            {
+                snapshot[i]?.ReleaseMediaBindings();
+            }
+        }
 
         private string CurrentOrJoiningCallCid
         {

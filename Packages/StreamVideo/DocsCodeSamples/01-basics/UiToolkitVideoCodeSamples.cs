@@ -1,28 +1,34 @@
+using System;
 using StreamVideo.Core.StatefulModels;
-using StreamVideo.Core.StatefulModels.Tracks;
 using UnityEngine;
 using UnityEngine.UIElements;
 
 namespace StreamVideoDocsCodeSamples._01_basics
 {
     /// <summary>
-    /// Binds a participant video track to a UI Toolkit Image.
-    /// Size the element with USS (absolute fill or flex-grow). Otherwise it sizes itself to the texture
-    /// and the layout jumps when the incoming resolution changes.
-    /// When the publisher turns video off, the SDK clears <see cref="Image.image"/> back to null; when
-    /// paused by the server (<see cref="IStreamTrack.IsPausedByServer"/>), the last frame remains visible.
+    /// Binds a participant's camera video (local preview or remote camera) directly to a UI Toolkit Image.
+    /// Size the element with USS (absolute fill or flex-grow) and place any avatar placeholder underneath it.
+    /// When no valid video frame is available or the publisher turns video off, the SDK sets
+    /// <see cref="Image.image"/> to <c>null</c> (or restores a captured app fallback); when paused by the server,
+    /// the last valid frame stays visible.
     /// </summary>
     internal class UiToolkitVideoCodeSamples : MonoBehaviour
     {
         public void BindParticipant(IStreamVideoCallParticipant participant)
         {
-            foreach (var track in participant.GetTracks())
+            if (participant == null)
             {
-                OnParticipantTrackAdded(participant, track);
+                throw new ArgumentNullException(nameof(participant));
             }
 
-            // A reconnect creates a new track. Bind again from TrackAdded.
-            participant.TrackAdded += OnParticipantTrackAdded;
+            Unbind();
+            _videoBinding = participant.SetVideoRenderTarget(_video);
+        }
+
+        public void Unbind()
+        {
+            _videoBinding?.Dispose();
+            _videoBinding = null;
         }
 
         private void OnEnable()
@@ -31,19 +37,12 @@ namespace StreamVideoDocsCodeSamples._01_basics
             _video.scaleMode = ScaleMode.ScaleAndCrop;
         }
 
-        private void OnParticipantTrackAdded(IStreamVideoCallParticipant participant, IStreamTrack track)
-        {
-            if (!(track is StreamVideoTrack videoTrack))
-            {
-                return;
-            }
-
-            videoTrack.SetRenderTarget(_video);
-        }
+        private void OnDestroy() => Unbind();
 
         [SerializeField]
         private UIDocument _document;
 
         private Image _video;
+        private IDisposable _videoBinding;
     }
 }

@@ -1,8 +1,8 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using StreamVideo.Core;
 using StreamVideo.Core.StatefulModels;
-using StreamVideo.Core.StatefulModels.Tracks;
 using StreamVideo.Libs;
 using UnityEngine.UI;
 
@@ -20,26 +20,24 @@ namespace StreamVideoDocsCodeSamples.Other
 
             foreach (var participant in call.Participants)
             {
-                foreach (var track in participant.GetTracks())
-                {
-                    BindTrack(participant, track);
-                }
-
-                participant.TrackAdded += BindTrack;
+                _bindings.Add(participant.SetVideoRenderTarget(_rawImage));
             }
 
             await client.VideoDeviceManager.RequestCapturePermissionAsync();
             await client.AudioDeviceManager.RequestCapturePermissionAsync();
         }
 
-        private void BindTrack(IStreamVideoCallParticipant participant, IStreamTrack track)
+        public void DisposeBindings()
         {
-            if (track is StreamVideoTrack videoTrack)
+            foreach (var binding in _bindings)
             {
-                videoTrack.SetRenderTarget(_rawImage);
+                binding.Dispose();
             }
+
+            _bindings.Clear();
         }
 
         private RawImage _rawImage;
+        private readonly List<IDisposable> _bindings = new List<IDisposable>();
     }
 }

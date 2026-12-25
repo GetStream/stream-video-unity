@@ -74,6 +74,8 @@ namespace StreamVideo.Tests.Runtime
             try
             {
                 streamTrack.SetRenderTarget(rawImage);
+                Assert.That(ReferenceEquals(image.image, null), Is.True,
+                    "UI Toolkit image should be cleared to true CLR null when retargeting to RawImage.");
                 image.image = sentinel;
                 participant.UpdateRequestedVideoResolution(new VideoResolution(320, 240));
 
@@ -86,6 +88,8 @@ namespace StreamVideo.Tests.Runtime
                     "UI Toolkit updates should stop after SetRenderTarget(RawImage).");
 
                 streamTrack.SetRenderTarget(image);
+                Assert.That(ReferenceEquals(rawImage.texture, null), Is.True,
+                    "RawImage should be cleared to true CLR null when retargeting to UI Toolkit image.");
                 rawImage.texture = sentinel;
                 var (uiReceived, uiElapsed) = await WaitForConditionAsync(
                     () => image.image != null && !ReferenceEquals(image.image, sentinel), timeoutMs: 5000);
@@ -120,8 +124,8 @@ namespace StreamVideo.Tests.Runtime
 
             streamTrack.Dispose();
 
-            Assert.That(image.image, Is.Null,
-                "Dispose should clear the UI Toolkit image when it still shows this track's texture.");
+            Assert.That(ReferenceEquals(image.image, null), Is.True,
+                "Dispose should clear the UI Toolkit image to true CLR null when it still shows this track's texture.");
         }
 
         private async Task When_requested_resolution_changes_expect_render_targets_keep_live_texture_Async(

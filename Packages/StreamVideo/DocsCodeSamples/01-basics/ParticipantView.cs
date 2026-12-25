@@ -43,6 +43,15 @@ namespace StreamVideoDocsCodeSamples._01_basics
             }
         }
 
+        private void Update()
+        {
+            // Hide the RawImage while no texture is assigned so uGUI does not draw a solid white quad
+            if (_video != null)
+            {
+                _video.enabled = _video.texture != null;
+            }
+        }
+
         [SerializeField]
         private Text _name; // This will show participant name
 

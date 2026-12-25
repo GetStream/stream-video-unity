@@ -56,6 +56,13 @@ namespace StreamVideo.Core.StatefulModels
         public event Action RecordingStarted;
         public event Action RecordingStopped;
 
+        public event Action LiveStarted;
+        public event Action HLSBroadcastingStarted;
+        public event Action HLSBroadcastingStopped;
+        public event Action HLSBroadcastingFailed;
+        public event Action<CallRecording> RecordingReady;
+        public event Action RecordingFailed;
+
         //StreamTodo: rename to CustomEventReceived? It's a special kind of user-made event
         public event Action<CallEvent> EventReceived;
 
@@ -116,6 +123,10 @@ namespace StreamVideo.Core.StatefulModels
         #region State
 
         public bool Backstage { get; private set; }
+
+        public int JoinAheadTimeSeconds { get; private set; }
+
+        public bool Captioning { get; private set; }
 
         public IReadOnlyList<string> BlockedUserIds => _blockedUserIds;
         public IReadOnlyList<OwnCapability> OwnCapabilities => _ownCapabilities;
@@ -223,17 +234,56 @@ namespace StreamVideo.Core.StatefulModels
 
         #endregion
 
-        public Task GoLiveAsync() => Client.GoLiveAsync(this);
+        public Task GoLiveAsync() => GoLiveAsync(null);
 
-        public Task StopLiveAsync() => Client.StopLiveAsync(this);
+        public Task GoLiveAsync(GoLiveOptions options) => Client.GoLiveAsync(this, options);
 
-        public Task StartRecordingAsync() => Client.StartRecordingAsync(this);
+        public Task StopLiveAsync() => StopLiveAsync(null);
 
-        public Task StopRecordingAsync() => Client.StopRecordingAsync(this);
+        public Task StopLiveAsync(StopLiveOptions options) => Client.StopLiveAsync(this, options);
 
-        public Task StartHLSAsync() => LowLevelClient.InternalVideoClientApi.StartBroadcastingAsync(Type, Id);
+        public async Task StartRecordingAsync()
+        {
+            await Client.StartRecordingAsync(this);
+            ApplyRecordingState(true);
+        }
 
-        public Task StopHLSAsync() => LowLevelClient.InternalVideoClientApi.StopBroadcastingAsync(Type, Id);
+        public async Task StopRecordingAsync()
+        {
+            await Client.StopRecordingAsync(this);
+            ApplyRecordingState(false);
+        }
+
+        public async Task<IReadOnlyList<CallRecording>> ListRecordingsAsync()
+        {
+            var response = await LowLevelClient.InternalVideoClientApi.ListRecordingsAsync(Type, Id);
+            if (response?.Recordings == null || response.Recordings.Count == 0)
+            {
+                return Array.Empty<CallRecording>();
+            }
+
+            var recordings = new CallRecording[response.Recordings.Count];
+            for (var i = 0; i < response.Recordings.Count; i++)
+            {
+                recordings[i] = CallRecording.FromDto(response.Recordings[i]);
+            }
+
+            return recordings;
+        }
+
+        public async Task StartHLSAsync()
+        {
+            var response = await LowLevelClient.InternalVideoClientApi.StartBroadcastingAsync(Type, Id);
+            ApplyHlsPlaylistUrl(response?.PlaylistUrl);
+            NotifyUpdated();
+        }
+
+        public async Task StopHLSAsync()
+        {
+            await LowLevelClient.InternalVideoClientApi.StopBroadcastingAsync(Type, Id);
+            MarkHlsBroadcastStopped();
+            NotifyUpdated();
+        }
 
         public Task MuteAllUsersAsync(bool audio, bool video, bool screenShare)
             => Client.MuteAllUsersAsync(this, audio, video, screenShare);
@@ -562,10 +612,22 @@ namespace StreamVideo.Core.StatefulModels
             var wasBefore = IsLocalParticipantIncluded();
 
             Backstage = dto.Backstage;
+            if (Backstage)
+            {
+                _liveStartedNotified = false;
+            }
+
+            JoinAheadTimeSeconds = dto.JoinAheadTimeSeconds;
+            Captioning = dto.Captioning;
             _blockedUserIds.TryReplaceValuesFromDto(dto.BlockedUserIds);
             Cid = dto.Cid;
             CreatedAt = dto.CreatedAt;
-            CreatedBy = cache.TryCreateOrUpdate(dto.CreatedBy);
+            // Stop-live and some call.updated payloads send created_by with an empty id.
+            // Keep the creator already on the call instead of tracking a user with no id.
+            if (dto.CreatedBy != null && !string.IsNullOrEmpty(dto.CreatedBy.Id))
+            {
+                CreatedBy = cache.TryCreateOrUpdate(dto.CreatedBy);
+            }
             CurrentSessionId = dto.CurrentSessionId;
             Egress = cache.TryUpdateOrCreateFromDto(Egress, dto.Egress);
             EndedAt = dto.EndedAt;
@@ -863,19 +925,25 @@ namespace StreamVideo.Core.StatefulModels
 
         internal void UpdateFromCoordinator(CallSessionParticipantCountsUpdatedEventInternalDTO eventData)
         {
-            Session?.UpdateFromCoordinator(eventData, Client.InternalLowLevelClient.RtcSession.CallState);
+            Session?.UpdateFromCoordinator(eventData, GetCoordinatorCallingState());
         }
 
         internal void UpdateFromCoordinator(CallSessionParticipantJoinedEventInternalDTO eventData, ICache cache)
         {
             // ParticipantJoined event is fired by CallSession via ParticipantAdded
-            Session?.UpdateFromCoordinator(eventData, cache, Client.InternalLowLevelClient.RtcSession.CallState);
+            Session?.UpdateFromCoordinator(eventData, cache, GetCoordinatorCallingState());
         }
 
         internal void UpdateFromCoordinator(CallSessionParticipantLeftEventInternalDTO eventData, ICache cache)
         {
             // ParticipantLeft event is fired by CallSession via ParticipantRemoved
-            Session?.UpdateFromCoordinator(eventData, cache, Client.InternalLowLevelClient.RtcSession.CallState);
+            Session?.UpdateFromCoordinator(eventData, cache, GetCoordinatorCallingState());
+        }
+
+        private CallingState GetCoordinatorCallingState()
+        {
+            var rtcSession = Client.InternalLowLevelClient.RtcSession;
+            return rtcSession.ActiveCall == this ? rtcSession.CallState : CallingState.Idle;
         }
 
         //StreamTodo: missing TrackRemoved or perhaps we should not care whether a track was added/removed but only published/unpublished -> enabled/disabled
@@ -1000,11 +1068,89 @@ namespace StreamVideo.Core.StatefulModels
 
         internal void InternalHandleCallRecordingStartedEvent(
             CallRecordingStartedEventInternalDTO callRecordingStartedEvent)
-            => RecordingStarted.SafeInvoke(Logs);
+        {
+            ApplyRecordingState(true);
+            RecordingStarted.SafeInvoke(Logs);
+        }
 
         internal void InternalHandleCallRecordingStoppedEvent(
             CallRecordingStoppedEventInternalDTO callRecordingStoppedEvent)
-            => RecordingStopped.SafeInvoke(Logs);
+        {
+            ApplyRecordingState(false);
+            RecordingStopped.SafeInvoke(Logs);
+        }
+
+        internal void NotifyLiveStarted()
+        {
+            if (_liveStartedNotified)
+            {
+                return;
+            }
+
+            _liveStartedNotified = true;
+            LiveStarted.SafeInvoke(Logs);
+        }
+
+        internal void ApplyHlsBroadcastingStarted(CallHLSBroadcastingStartedEventInternalDTO eventData)
+        {
+            if (eventData?.Call != null)
+            {
+                Cache.TryCreateOrUpdate(eventData.Call);
+            }
+
+            ApplyHlsPlaylistUrl(eventData?.HlsPlaylistUrl);
+            NotifyUpdated();
+            HLSBroadcastingStarted.SafeInvoke(Logs);
+        }
+
+        internal void ApplyHlsBroadcastingStopped()
+        {
+            MarkHlsBroadcastStopped();
+            NotifyUpdated();
+            HLSBroadcastingStopped.SafeInvoke(Logs);
+        }
+
+        internal void ApplyHlsBroadcastingFailed()
+        {
+            MarkHlsBroadcastStopped();
+            NotifyUpdated();
+            HLSBroadcastingFailed.SafeInvoke(Logs);
+        }
+
+        internal void NotifyRecordingReady(CallRecording recording)
+            => RecordingReady.SafeInvoke(recording, Logs);
+
+        internal void NotifyRecordingFailed()
+            => RecordingFailed.SafeInvoke(Logs);
+
+        internal void NotifyUpdated()
+            => Updated.SafeInvoke(Logs);
+
+        private void ApplyRecordingState(bool recording)
+        {
+            if (Recording == recording)
+            {
+                return;
+            }
+
+            Recording = recording;
+            NotifyUpdated();
+        }
+
+        private void ApplyHlsPlaylistUrl(string playlistUrl)
+        {
+            if (Egress == null)
+            {
+                Egress = new CallEgress();
+            }
+
+            Egress.ApplyHlsPlaylistUrl(playlistUrl);
+        }
+
+        private void MarkHlsBroadcastStopped()
+        {
+            Egress?.MarkHlsBroadcastStopped();
+        }
 
         internal void NotifyTrackStateChanged(StreamVideoCallParticipant participant, TrackType trackType,
             bool isEnabled)
@@ -1076,6 +1222,7 @@ namespace StreamVideo.Core.StatefulModels
 
         private bool _dominantSpeakerEventBeforeJoin;
         private bool _applyingJoinParticipants;
+        private bool _liveStartedNotified;
 
         private readonly CallScopedControllerEvent<BackgroundFilterPerformance> _backgroundFilterPerformanceChanged
             = new CallScopedControllerEvent<BackgroundFilterPerformance>();
@@ -1090,7 +1237,10 @@ namespace StreamVideo.Core.StatefulModels
                 SetDominantSpeaker((StreamVideoCallParticipant)participant);
             }
 
-            LowLevelClient?.RtcSession?.NotifyParticipantJoined(participant.SessionId);
+            if (IsActiveCall)
+            {
+                LowLevelClient?.RtcSession?.NotifyParticipantJoined(participant.SessionId);
+            }
             UpdateSortedParticipants();
             ParticipantJoined.SafeInvoke(participant, Logs);
         }
@@ -1103,7 +1253,10 @@ namespace StreamVideo.Core.StatefulModels
                 DominantSpeaker = null;
             }
 
-            LowLevelClient?.RtcSession?.NotifyParticipantLeft(sessionId);
+            if (IsActiveCall)
+            {
+                LowLevelClient?.RtcSession?.NotifyParticipantLeft(sessionId);
+            }
 
             _localPinsSessionIds.RemoveAll(sessionId);
             _serverPinsSessionIds.RemoveAll(pin => pin == sessionId);

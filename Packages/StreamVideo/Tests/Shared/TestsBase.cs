@@ -74,6 +74,7 @@ namespace StreamVideo.Tests.Shared
         {
             Debug.LogWarning("[Per Test] TearDown");
 
+            StreamTestClientProvider.Instance.ResetCoordinatorReconnectPause();
             yield return StreamTestClientProvider.Instance.LeaveAllActiveCallsAsync().RunAsIEnumerator();
             DisposableAssetsProvider.DisposeInstances();
         }

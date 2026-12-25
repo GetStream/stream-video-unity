@@ -21,18 +21,29 @@ namespace StreamVideo.Core.LowLevelClient
         /// </summary>
         public readonly IReadOnlyList<string> MigratingFromSfuList;
 
+        /// <summary>
+        /// Optional high-scale livestream publisher hint. Default join leaves this false so the request omits it.
+        /// </summary>
+        public readonly bool HintHighScaleLivestreamPublisher;
+
         public JoinCallData(StreamCallType type, string id, bool create, bool ring, bool notify)
-            : this(type, id, create, ring, notify, string.Empty, null)
+            : this(type, id, create, ring, notify, string.Empty, null, false)
         {
         }
 
         public JoinCallData(StreamCallType type, string id, bool create, bool ring, bool notify, string migratingFromSfu)
-            : this(type, id, create, ring, notify, migratingFromSfu, SingleSfuList(migratingFromSfu))
+            : this(type, id, create, ring, notify, migratingFromSfu, SingleSfuList(migratingFromSfu), false)
         {
         }
 
         public JoinCallData(StreamCallType type, string id, bool create, bool ring, bool notify, string migratingFromSfu,
             IEnumerable<string> migratingFromSfuList)
+            : this(type, id, create, ring, notify, migratingFromSfu, migratingFromSfuList, false)
+        {
+        }
+
+        public JoinCallData(StreamCallType type, string id, bool create, bool ring, bool notify, string migratingFromSfu,
+            IEnumerable<string> migratingFromSfuList, bool hintHighScaleLivestreamPublisher)
         {
             Type = type;
             Id = id;
@@ -41,27 +52,31 @@ namespace StreamVideo.Core.LowLevelClient
             Notify = notify;
             MigratingFromSfu = migratingFromSfu ?? string.Empty;
             MigratingFromSfuList = CopySfuIds(migratingFromSfuList);
+            HintHighScaleLivestreamPublisher = hintHighScaleLivestreamPublisher;
         }
 
         public JoinCallData CloneWithMigratingFromSfu(string migratingFromSfu)
         {
-            return new JoinCallData(Type, Id, Create, Ring, Notify, migratingFromSfu);
+            return new JoinCallData(Type, Id, Create, Ring, Notify, migratingFromSfu, SingleSfuList(migratingFromSfu),
+                HintHighScaleLivestreamPublisher);
         }
 
         public JoinCallData CloneWithMigratingFrom(string migratingFromSfu, IEnumerable<string> migratingFromSfuList)
         {
-            return new JoinCallData(Type, Id, Create, Ring, Notify, migratingFromSfu, migratingFromSfuList);
+            return new JoinCallData(Type, Id, Create, Ring, Notify, migratingFromSfu, migratingFromSfuList,
+                HintHighScaleLivestreamPublisher);
         }
 
         public JoinCallData WithoutMigration()
         {
-            return new JoinCallData(Type, Id, Create, Ring, Notify);
+            return new JoinCallData(Type, Id, Create, Ring, Notify, string.Empty, null,
+                HintHighScaleLivestreamPublisher);
         }
 
         public JoinCallData WithoutRingAndNotify()
         {
             return new JoinCallData(Type, Id, Create, ring: false, notify: false, MigratingFromSfu,
-                MigratingFromSfuList);
+                MigratingFromSfuList, HintHighScaleLivestreamPublisher);
         }
 
         private static IReadOnlyList<string> SingleSfuList(string sfuId)

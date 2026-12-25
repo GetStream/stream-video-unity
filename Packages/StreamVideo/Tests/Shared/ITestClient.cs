@@ -9,6 +9,8 @@ namespace StreamVideo.Tests.Shared
     {
         IStreamVideoClient Client { get; }
 
+        string UserId { get; }
+
         Task<IStreamCall> JoinRandomCallAsync();
 
         Task CleanupAfterSingleTestSessionAsync();

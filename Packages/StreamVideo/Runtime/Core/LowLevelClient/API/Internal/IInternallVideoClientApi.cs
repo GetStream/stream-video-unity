@@ -28,9 +28,11 @@ namespace StreamVideo.Core.LowLevelClient.API.Internal
         Task<SendCallEventResponseInternalDTO> SendEventAsync(StreamCallType callType, string callId,
             SendCallEventRequestInternalDTO sendEventRequest);
 
-        Task<GoLiveResponseInternalDTO> GoLiveAsync(StreamCallType callType, string callId);
+        Task<GoLiveResponseInternalDTO> GoLiveAsync(StreamCallType callType, string callId,
+            GoLiveRequestInternalDTO goLiveRequest = null);
 
-        Task<StopLiveResponseInternalDTO> StopLiveAsync(StreamCallType callType, string callId);
+        Task<StopLiveResponseInternalDTO> StopLiveAsync(StreamCallType callType, string callId,
+            StopLiveRequestInternalDTO stopLiveRequest = null);
 
         Task<JoinCallResponseInternalDTO> JoinCallAsync(StreamCallType callType, string callId,
             JoinCallRequestInternalDTO joinCallRequest, CancellationToken cancellationToken = default);
@@ -61,6 +63,8 @@ namespace StreamVideo.Core.LowLevelClient.API.Internal
         Task<StartRecordingResponseInternalDTO> StartRecordingAsync(StreamCallType callType, string callId);
 
         Task<StopRecordingResponseInternalDTO> StopRecordingAsync(StreamCallType callType, string callId);
+
+        Task<ListRecordingsResponseInternalDTO> ListRecordingsAsync(StreamCallType callType, string callId);
 
         Task<StartTranscriptionResponseInternalDTO> StartTranscriptionAsync(StreamCallType callType, string callId);
 

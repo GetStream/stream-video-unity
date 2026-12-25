@@ -56,6 +56,36 @@ namespace StreamVideo.Core.StatefulModels
         /// Recording of this call stopped
         /// </summary>
         event Action RecordingStopped;
+
+        /// <summary>
+        /// The call went live. Raised after <see cref="Backstage"/> is updated.
+        /// </summary>
+        event Action LiveStarted;
+
+        /// <summary>
+        /// HLS broadcasting started. Raised after <see cref="Egress"/> is updated.
+        /// </summary>
+        event Action HLSBroadcastingStarted;
+
+        /// <summary>
+        /// HLS broadcasting stopped. Raised after <see cref="Egress"/> is updated.
+        /// </summary>
+        event Action HLSBroadcastingStopped;
+
+        /// <summary>
+        /// HLS broadcasting failed. Raised after <see cref="Egress"/> is updated.
+        /// </summary>
+        event Action HLSBroadcastingFailed;
+
+        /// <summary>
+        /// A recording is ready to list or play. The recording URL can expire and may be signed.
+        /// </summary>
+        event Action<CallRecording> RecordingReady;
+
+        /// <summary>
+        /// Recording failed.
+        /// </summary>
+        event Action RecordingFailed;
         
         /// <summary>
         /// Notifies that the <see cref="SortedParticipants"/> collection was updated
@@ -152,6 +182,27 @@ namespace StreamVideo.Core.StatefulModels
         bool Backstage { get; }
 
         /// <summary>
+        /// Seconds before <see cref="StartsAt"/> when viewers may join while the call is in backstage.
+        /// </summary>
+        int JoinAheadTimeSeconds { get; }
+
+        /// <summary>
+        /// True when closed captions are running.
+        /// </summary>
+        bool Captioning { get; }
+
+        /// <summary>
+        /// True when transcription is running.
+        /// </summary>
+        bool Transcribing { get; }
+
+        /// <summary>
+        /// Current call session, including live start/end timestamps and participant counts.
+        /// Null before a session exists.
+        /// </summary>
+        CallSession Session { get; }
+
+        /// <summary>
         /// Date/time of creation
         /// </summary>
         DateTimeOffset CreatedAt { get; }
@@ -194,11 +245,26 @@ namespace StreamVideo.Core.StatefulModels
 
         Task GoLiveAsync();
 
+        /// <summary>
+        /// Go live with optional HLS and recording flags. Null options match <see cref="GoLiveAsync()"/>.
+        /// </summary>
+        Task GoLiveAsync(GoLiveOptions options);
+
         Task StopLiveAsync();
+
+        /// <summary>
+        /// Stop live with optional flags to keep HLS or recording running. Null options match <see cref="StopLiveAsync()"/>.
+        /// </summary>
+        Task StopLiveAsync(StopLiveOptions options);
 
         Task StartRecordingAsync();
 
         Task StopRecordingAsync();
+
+        /// <summary>
+        /// List completed recordings for this call. Recording URLs can expire and may be signed.
+        /// </summary>
+        Task<IReadOnlyList<CallRecording>> ListRecordingsAsync();
 
         Task MuteAllUsersAsync(bool audio, bool video, bool screenShare);
 

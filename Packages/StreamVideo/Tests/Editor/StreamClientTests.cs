@@ -28,7 +28,7 @@ namespace StreamVideo.Tests.Editor
         {
             Assert.IsTrue(client.Client.IsConnected, "Client should be connected after ConnectUserAsync.");
             Assert.IsNotNull(client.Client.LocalUser, "LocalUser should be populated when the client connects.");
-            Assert.AreEqual("DemoUser", client.Client.LocalUser.Id,
+            Assert.AreEqual(client.UserId, client.Client.LocalUser.Id,
                 "LocalUser.Id should match the user id used to connect.");
             return Task.CompletedTask;
         }

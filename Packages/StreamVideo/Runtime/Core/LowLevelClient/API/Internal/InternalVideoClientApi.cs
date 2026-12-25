@@ -48,11 +48,19 @@ namespace StreamVideo.Core.LowLevelClient.API.Internal
             SendCallEventRequestInternalDTO sendEventRequest)
             => Post<SendCallEventRequestInternalDTO, SendCallEventResponseInternalDTO>($"/call/{callType}/{callId}/event", sendEventRequest);
 
-        public Task<GoLiveResponseInternalDTO> GoLiveAsync(StreamCallType callType, string callId)
-            => Post<GoLiveResponseInternalDTO>($"/call/{callType}/{callId}/go_live");
+        public Task<GoLiveResponseInternalDTO> GoLiveAsync(StreamCallType callType, string callId,
+            GoLiveRequestInternalDTO goLiveRequest = null)
+            => goLiveRequest == null
+                ? Post<GoLiveResponseInternalDTO>($"/call/{callType}/{callId}/go_live")
+                : Post<GoLiveRequestInternalDTO, GoLiveResponseInternalDTO>($"/call/{callType}/{callId}/go_live",
+                    goLiveRequest);
 
-        public Task<StopLiveResponseInternalDTO> StopLiveAsync(StreamCallType callType, string callId)
-            => Post<StopLiveResponseInternalDTO>($"/call/{callType}/{callId}/stop_live");
+        public Task<StopLiveResponseInternalDTO> StopLiveAsync(StreamCallType callType, string callId,
+            StopLiveRequestInternalDTO stopLiveRequest = null)
+            => stopLiveRequest == null
+                ? Post<StopLiveResponseInternalDTO>($"/call/{callType}/{callId}/stop_live")
+                : Post<StopLiveRequestInternalDTO, StopLiveResponseInternalDTO>($"/call/{callType}/{callId}/stop_live",
+                    stopLiveRequest);
 
         public Task<JoinCallResponseInternalDTO> JoinCallAsync(StreamCallType callType, string callId,
             JoinCallRequestInternalDTO joinCallRequest, CancellationToken cancellationToken = default)
@@ -100,6 +108,9 @@ namespace StreamVideo.Core.LowLevelClient.API.Internal
 
         public Task<StopRecordingResponseInternalDTO> StopRecordingAsync(StreamCallType callType, string callId)
             => Post<StopRecordingResponseInternalDTO>($"/call/{callType}/{callId}/stop_recording");
+
+        public Task<ListRecordingsResponseInternalDTO> ListRecordingsAsync(StreamCallType callType, string callId)
+            => Get<ListRecordingsResponseInternalDTO>($"/call/{callType}/{callId}/recordings");
 
         public Task<StartTranscriptionResponseInternalDTO> StartTranscriptionAsync(StreamCallType callType, string callId)
             => Post<StartTranscriptionResponseInternalDTO>($"/call/{callType}/{callId}/start_transcription");

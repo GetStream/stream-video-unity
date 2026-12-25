@@ -432,8 +432,8 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(watchedCall.ParticipantCount.Total, Is.EqualTo(1),
                 "Watched call must still update its own participant count.");
-            Assert.That(harness.GetIncomingVideoRequestedKeys(), Does.Not.Contain("watched-session-1"),
-                "Watched call participant join must not pollute the active call's video subscription map.");
+            Assert.That(harness.HasIncomingVideoSubscriptionState("watched-session-1"), Is.False,
+                "Watched call participant join must not pollute the active call's video subscription state.");
             Assert.That(harness.GetIncomingAudioRequestedKeys(), Does.Not.Contain("watched-session-1"),
                 "Watched call participant join must not pollute the active call's audio subscription map.");
             Assert.That(harness.GetTrackSubscriptionGeneration(), Is.EqualTo(0),
@@ -1032,12 +1032,13 @@ namespace StreamVideo.Tests.Editor
                 _wsMessages.Enqueue(Encoding.UTF8.GetBytes(_serializer.Serialize(dto)));
             }
 
-            public ICollection<string> GetIncomingVideoRequestedKeys()
+            public bool HasIncomingVideoSubscriptionState(string sessionId)
             {
-                var field = typeof(RtcSession).GetField("_incomingVideoRequestedByParticipantSessionId",
+                var field = typeof(RtcSession).GetField("_remoteVideoSubscriptionSelector",
                     BindingFlags.Instance | BindingFlags.NonPublic);
                 Assert.That(field, Is.Not.Null);
-                return ((Dictionary<string, bool>)field.GetValue(RtcSession)).Keys;
+                var selector = (RemoteVideoAutoSubscriptionSelector)field.GetValue(RtcSession);
+                return selector.HasEntry(sessionId);
             }
 
             public ICollection<string> GetIncomingAudioRequestedKeys()

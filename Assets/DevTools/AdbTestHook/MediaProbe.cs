@@ -159,7 +159,7 @@ namespace StreamVideo.DevTools
                         sample.audioPaused = remote.AudioTrack?.IsPausedByServer == true;
                         sample.videoPaused = remote.VideoTrack?.IsPausedByServer == true;
                         sample.subscribeAudio = Subscription("_incomingAudioRequestedByParticipantSessionId", remote);
-                        sample.subscribeVideo = Subscription("_incomingVideoRequestedByParticipantSessionId", remote);
+                        sample.subscribeVideo = VideoSubscription(remote);
                         sample.publisher = _publisher?.ConnectionState.ToString();
                         sample.subscriber = _subscriber?.ConnectionState.ToString();
                         await ReadStreams(_publisher, true, sample, timeout.Token);
@@ -195,6 +195,20 @@ namespace StreamVideo.DevTools
             if (field?.GetValue(_session) is Dictionary<string, bool> requested &&
                 requested.TryGetValue(participant.SessionId, out var enabled))
                 return enabled ? 1 : 0;
+            return -1;
+        }
+
+        private int VideoSubscription(IStreamVideoCallParticipant participant)
+        {
+            var field = typeof(RtcSession).GetField("_remoteVideoSubscriptionSelector",
+                BindingFlags.NonPublic | BindingFlags.Instance);
+            if (field?.GetValue(_session) is RemoteVideoAutoSubscriptionSelector selector)
+            {
+                if (selector.TryGetExplicit(participant.SessionId, out var enabled))
+                    return enabled ? 1 : 0;
+                return selector.IsAutoSelected(participant.SessionId) ? 1 : 0;
+            }
+
             return -1;
         }
 

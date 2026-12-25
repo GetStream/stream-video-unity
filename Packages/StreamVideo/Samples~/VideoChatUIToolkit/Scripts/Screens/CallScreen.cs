@@ -197,7 +197,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         private GameObject _screenShareTargetHost;
         private RawImage _screenShareTarget;
-        private StreamVideoTrack _boundScreenShareTrack;
+        private StreamScreenShareTrack _boundScreenShareTrack;
 
         private void Unbind()
         {
@@ -383,7 +383,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             SetPresenting(true);
             _screenShareLabel.text = GetDisplayName(sharer) + " presenting";
 
-            var track = sharer.ScreenShareTrack as StreamVideoTrack;
+            var track = sharer.ScreenShareTrack;
             if (!ReferenceEquals(track, _boundScreenShareTrack))
             {
                 // Destroy the previous RawImage so the old track stops writing into the shared surface.
@@ -487,7 +487,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         }
 
         /// <summary>
-        /// <see cref="StreamVideoTrack"/> writes the received texture into a uGUI <see cref="RawImage"/>.
+        /// <see cref="StreamScreenShareTrack"/> writes the received texture into a uGUI <see cref="RawImage"/>.
         /// UI Toolkit has no RawImage, so we keep an inactive one as a texture holder and read the texture from it every frame.
         /// </summary>
         private RawImage GetOrCreateScreenShareTarget()

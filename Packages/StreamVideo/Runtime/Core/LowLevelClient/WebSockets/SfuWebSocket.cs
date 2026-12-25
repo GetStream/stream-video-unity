@@ -88,6 +88,10 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
 
         public void DebugMarkAsOld() => LogsPrefix = "[Old SFU WS]";
 
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        public void DebugDropConnection() => DropConnection("Debug drop SFU socket");
+#endif
+
         public async Task DisconnectWithoutLeaveAsync(WebSocketCloseStatus closeStatus, string closeMessage)
         {
             _skipLeaveCallRequest = true;

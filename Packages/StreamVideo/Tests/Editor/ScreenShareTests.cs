@@ -23,6 +23,7 @@ using StreamVideo.Core.ScreenShare;
 using StreamVideo.Core.State;
 using StreamVideo.Core.State.Caches;
 using StreamVideo.Core.StatefulModels;
+using StreamVideo.Core.StatefulModels.Tracks;
 using StreamVideo.Libs.Logs;
 using StreamVideo.Libs.NetworkMonitors;
 using StreamVideo.Libs.Serialization;
@@ -345,6 +346,42 @@ namespace StreamVideo.Tests.Editor
             await DrainSfuRpcsAsync();
         }
 
+        // Controller-only guard test: real Android/iOS capturers cancel stale starts themselves,
+        // so this uses CompleteStoppedStart to verify ScreenShareController does not tear down a
+        // newer share if any IScreenShareCapturer implementation resolves a stale start cleanly.
+        [UnityTest]
+        public IEnumerator When_stale_start_succeeds_after_newer_start_expect_newer_share_kept()
+            => When_stale_start_succeeds_after_newer_start_expect_newer_share_kept_Async().RunAsIEnumerator();
+
+        private async Task When_stale_start_succeeds_after_newer_start_expect_newer_share_kept_Async()
+        {
+            _capturer.IsSupported = true;
+            _capturer.HoldStart = true;
+            _capturer.CompleteStoppedStart = true;
+            JoinCall(screenShareCapability: true, screensharingEnabled: true);
+
+            var firstStart = _session.StartScreenShareAsync(null, default);
+            await WaitForConditionAsync(() => _capturer.StartCount == 1);
+
+            await _session.StopScreenShareAsync();
+            var stopCountBeforeSecondStart = _capturer.StopCount;
+
+            var secondStart = _session.StartScreenShareAsync(null, default);
+            await WaitForConditionAsync(() => _capturer.StartCount == 2);
+
+            _capturer.ReleaseStart();
+            await IgnoreStartFailureAsync(firstStart);
+            await secondStart;
+
+            Assert.That(_session.IsLocalScreenSharing, Is.True,
+                "A stale start resolving cleanly must not tear down a newer screen share.");
+            Assert.That(_capturer.IsCapturing, Is.True,
+                "The newer start must keep capture running when a stale start resolves.");
+            Assert.That(_capturer.StopCount, Is.EqualTo(stopCountBeforeSecondStart),
+                "A stale start resolving while a newer start is active must not call Stop() on the shared capturer.");
+            await DrainSfuRpcsAsync();
+        }
+
         [UnityTest]
         public IEnumerator When_capability_lost_during_pending_start_expect_capture_stopped()
             => When_capability_lost_during_pending_start_expect_capture_stopped_Async().RunAsIEnumerator();
@@ -411,11 +448,24 @@ namespace StreamVideo.Tests.Editor
                 Assert.Ignore("AudioStreamTrack is unavailable in this Editor session: " + exception.Message);
             }
 
-            var participant = CreateParticipant("remote");
-            participant.SetTrack(PublishTrackType.ScreenShareAudio, media, out var streamTrack);
-            Assert.That(participant.GetTracks(), Does.Contain(streamTrack),
-                "GetTracks includes screenshare audio after it is bound.");
-            Assert.That(participant.ScreenShareAudioTrack, Is.SameAs(streamTrack));
+            try
+            {
+                var participant = CreateParticipant("remote");
+                participant.SetTrack(PublishTrackType.ScreenShareAudio, media, out var streamTrack);
+                Assert.That(streamTrack, Is.TypeOf<StreamScreenShareAudioTrack>(),
+                    "Screen-share audio must use its dedicated StreamScreenShareAudioTrack type.");
+                Assert.That(streamTrack, Is.InstanceOf<IStreamAudioTrack>(),
+                    "StreamScreenShareAudioTrack must implement IStreamAudioTrack.");
+                Assert.That(streamTrack, Is.Not.InstanceOf<StreamAudioTrack>(),
+                    "StreamScreenShareAudioTrack must not match StreamAudioTrack switch arms.");
+                Assert.That(participant.GetTracks(), Does.Contain(streamTrack),
+                    "GetTracks includes screenshare audio after it is bound.");
+                Assert.That(participant.ScreenShareAudioTrack, Is.SameAs(streamTrack));
+            }
+            finally
+            {
+                media?.Dispose();
+            }
         }
 
         private StreamCall JoinCall(bool screenShareCapability, bool screensharingEnabled)
@@ -574,6 +624,8 @@ namespace StreamVideo.Tests.Editor
             public Texture CaptureTexture => null;
             public bool IsShareAudioActive => false;
             public bool HoldStart { get; set; }
+            // Simulates an IScreenShareCapturer whose stale StartAsync resolves without throwing after Stop().
+            public bool CompleteStoppedStart { get; set; }
             public int StartCount { get; private set; }
             public int StopCount { get; private set; }
             public event Action Stopped;
@@ -593,7 +645,7 @@ namespace StreamVideo.Tests.Editor
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
-                if (pending.Stopped)
+                if (pending.Stopped && !CompleteStoppedStart)
                 {
                     throw new OperationCanceledException();
                 }

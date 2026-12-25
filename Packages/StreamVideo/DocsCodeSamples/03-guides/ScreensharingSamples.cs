@@ -24,14 +24,34 @@ namespace StreamVideoDocsCodeSamples._03_guides
         private void BindScreenShare(IStreamVideoCallParticipant participant, RawImage screenShareImage,
             AudioSource screenShareAudio)
         {
-            if (participant.IsScreenSharing && participant.ScreenShareTrack is StreamVideoTrack screenTrack)
+            if (participant.IsScreenSharing && participant.ScreenShareTrack != null)
             {
-                screenTrack.SetRenderTarget(screenShareImage);
+                participant.ScreenShareTrack.SetRenderTarget(screenShareImage);
             }
 
-            if (participant.ScreenShareAudioTrack is StreamAudioTrack shareAudio)
+            if (participant.ScreenShareAudioTrack != null)
             {
-                shareAudio.SetAudioSourceTarget(screenShareAudio);
+                participant.ScreenShareAudioTrack.SetAudioSourceTarget(screenShareAudio);
+            }
+        }
+
+        private void OnParticipantTrackAdded(IStreamVideoCallParticipant participant, IStreamTrack track,
+            RawImage cameraImage, AudioSource micAudio, RawImage screenShareImage, AudioSource screenShareAudio)
+        {
+            switch (track)
+            {
+                case StreamVideoTrack videoTrack:
+                    videoTrack.SetRenderTarget(cameraImage);
+                    break;
+                case StreamAudioTrack audioTrack:
+                    audioTrack.SetAudioSourceTarget(micAudio);
+                    break;
+                case StreamScreenShareTrack screenShareTrack:
+                    screenShareTrack.SetRenderTarget(screenShareImage);
+                    break;
+                case StreamScreenShareAudioTrack screenShareAudioTrack:
+                    screenShareAudioTrack.SetAudioSourceTarget(screenShareAudio);
+                    break;
             }
         }
     }

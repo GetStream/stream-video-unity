@@ -60,5 +60,13 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         Task DisconnectWithoutLeaveAsync(WebSocketCloseStatus closeStatus, string closeMessage);
 
         void DebugMarkAsOld();
+
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        /// <summary>
+        /// Drops the SFU socket the same way a missed health check does: close without a leave request
+        /// and without a clean close, then raise <see cref="Disconnected"/>.
+        /// </summary>
+        void DebugDropConnection();
+#endif
     }
 }

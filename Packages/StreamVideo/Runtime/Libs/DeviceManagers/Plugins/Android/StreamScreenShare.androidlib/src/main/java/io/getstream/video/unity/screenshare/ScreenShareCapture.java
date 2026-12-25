@@ -26,6 +26,7 @@ public final class ScreenShareCapture {
     private static final int MAX_PIXEL_COUNT = 3840 * 2160;
 
     private static MediaProjection projection;
+    private static MediaProjection.Callback projectionCallback;
     private static VirtualDisplay display;
     private static ImageReader reader;
     private static HandlerThread captureThread;
@@ -123,6 +124,10 @@ public final class ScreenShareCapture {
         }
 
         HandlerThread thread = null;
+        MediaProjection created = null;
+        MediaProjection.Callback callback = null;
+        ImageReader imageReader = null;
+        VirtualDisplay virtualDisplay = null;
         try {
             MediaProjectionManager manager =
                     (MediaProjectionManager) context.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
@@ -130,7 +135,7 @@ public final class ScreenShareCapture {
                 return false;
             }
 
-            MediaProjection created = manager.getMediaProjection(resultCode, data);
+            created = manager.getMediaProjection(resultCode, data);
             if (created == null) {
                 return false;
             }
@@ -146,25 +151,26 @@ public final class ScreenShareCapture {
                 }
             };
 
-            created.registerCallback(new MediaProjection.Callback() {
+            final MediaProjection capturedProjection = created;
+            callback = new MediaProjection.Callback() {
                 @Override
                 public void onStop() {
-                    ScreenShareForegroundService.requestNotificationStop();
-                    stop();
+                    stopInternal(capturedProjection, true);
                 }
 
                 // Android 14+ (API 34) callback when a shared single app or display resizes/rotates.
                 // Intentionally omits @Override so older compileSdk versions still compile cleanly.
                 public void onCapturedContentResize(int contentWidth, int contentHeight) {
-                    handleContentResize(contentWidth, contentHeight);
+                    handleContentResize(capturedProjection, contentWidth, contentHeight);
                 }
-            }, handler);
+            };
+            created.registerCallback(callback, handler);
 
-            ImageReader imageReader = ImageReader.newInstance(
+            imageReader = ImageReader.newInstance(
                     alignedWidth, alignedHeight, PixelFormat.RGBA_8888, 2);
             imageReader.setOnImageAvailableListener(listener, handler);
 
-            VirtualDisplay virtualDisplay = created.createVirtualDisplay(
+            virtualDisplay = created.createVirtualDisplay(
                     "StreamScreenShare",
                     alignedWidth,
                     alignedHeight,
@@ -176,6 +182,7 @@ public final class ScreenShareCapture {
 
             synchronized (LOCK) {
                 projection = created;
+                projectionCallback = callback;
                 reader = imageReader;
                 display = virtualDisplay;
                 captureThread = thread;
@@ -200,21 +207,28 @@ public final class ScreenShareCapture {
 
             return true;
         } catch (RuntimeException error) {
-            if (thread != null) {
-                quitThread(thread);
-            }
+            releaseResources(virtualDisplay, imageReader, created, callback, thread);
             stop();
             return false;
         }
     }
 
     public static void stop() {
-        nativeSourceHandle = 0L;
+        stopInternal(null, false);
+    }
+
+    private static void stopInternal(MediaProjection expectedProjection, boolean notifyService) {
         VirtualDisplay oldDisplay;
         ImageReader oldReader;
         MediaProjection oldProjection;
+        MediaProjection.Callback oldCallback;
         HandlerThread oldThread;
         synchronized (LOCK) {
+            if (expectedProjection != null && projection != expectedProjection) {
+                return;
+            }
+
+            nativeSourceHandle = 0L;
             capturing = false;
             shareAudioActive = false;
             latest = null;
@@ -228,12 +242,26 @@ public final class ScreenShareCapture {
             reader = null;
             oldProjection = projection;
             projection = null;
+            oldCallback = projectionCallback;
+            projectionCallback = null;
             oldThread = captureThread;
             captureThread = null;
             captureHandler = null;
             imageListener = null;
         }
 
+        if (notifyService) {
+            ScreenShareForegroundService.requestNotificationStop();
+        }
+        releaseResources(oldDisplay, oldReader, oldProjection, oldCallback, oldThread);
+    }
+
+    private static void releaseResources(
+            VirtualDisplay oldDisplay,
+            ImageReader oldReader,
+            MediaProjection oldProjection,
+            MediaProjection.Callback oldCallback,
+            HandlerThread oldThread) {
         if (oldDisplay != null) {
             try {
                 oldDisplay.release();
@@ -248,6 +276,12 @@ public final class ScreenShareCapture {
             }
         }
         if (oldProjection != null) {
+            if (oldCallback != null) {
+                try {
+                    oldProjection.unregisterCallback(oldCallback);
+                } catch (RuntimeException ignored) {
+                }
+            }
             try {
                 oldProjection.stop();
             } catch (RuntimeException ignored) {
@@ -290,14 +324,15 @@ public final class ScreenShareCapture {
         }
     }
 
-    private static void handleContentResize(int contentWidth, int contentHeight) {
+    private static void handleContentResize(MediaProjection sourceProjection, int contentWidth, int contentHeight) {
         if (contentWidth < 2 || contentHeight < 2) {
             return;
         }
 
         ImageReader oldReader = null;
         synchronized (LOCK) {
-            if (!capturing || display == null || captureHandler == null || imageListener == null) {
+            if (projection != sourceProjection || !capturing || display == null
+                    || captureHandler == null || imageListener == null) {
                 return;
             }
 

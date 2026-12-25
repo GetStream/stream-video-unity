@@ -123,7 +123,8 @@ namespace StreamVideo.Tests.Editor
             Assert.That(share.SessionId, Is.EqualTo("remote-session"),
                 "The screenshare subscription must target the participant who is sharing.");
             Assert.That(share.Width, Is.EqualTo(1920u), "Default screenshare width is 1920.");
-            Assert.That(share.Height, Is.EqualTo(1080u), "Default screenshare height is 1080.");
+            Assert.That(share.Height, Is.EqualTo(1920u),
+                "Default screenshare height is 1920 so portrait shares stay on the full layer.");
             Assert.That(ContainsTrackType(_session.LastRequestedTracks, SfuTrackType.Video), Is.False,
                 "Camera video stays unsubscribed when incoming video is off, even if the peer is publishing it.");
             Assert.That(ContainsTrackType(_session.LastRequestedTracks, SfuTrackType.ScreenShareAudio), Is.False,

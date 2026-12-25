@@ -110,9 +110,16 @@ namespace StreamVideo.Core.StatefulModels
         void UpdateRequestedVideoResolution(VideoResolution videoResolution);
 
         /// <summary>
-        /// Should video track of this participant be received.
+        /// Explicitly enables or disables receiving this participant's camera video track.
         /// </summary>
-        /// <param name="enabled">If enabled, the video stream will be requested from the server</param>
+        /// <remarks>
+        /// By default, the SDK automatically subscribes to up to five publishing remote cameras.
+        /// Calling this with <c>false</c> opts the participant out and releases any auto-subscription slot.
+        /// Calling this with <c>true</c> subscribes whenever the participant publishes camera video without
+        /// consuming an auto-subscription slot, allowing more than five subscribed cameras.
+        /// Screen share subscriptions are independent of this setting.
+        /// </remarks>
+        /// <param name="enabled">If enabled, the camera video stream will be requested whenever the participant publishes video.</param>
         void SetIncomingVideoEnabled(bool enabled);
 
         /// <summary>

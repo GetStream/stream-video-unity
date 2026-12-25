@@ -936,7 +936,7 @@ namespace StreamVideo.Core.LowLevelClient
                     }
 
                     var desiredTracks = GetDesiredTracksDetails();
-                    if (desiredTracks.Any())
+                    if (desiredTracks.Count > 0)
                     {
                         reconnectDetails.Subscriptions.AddRange(desiredTracks);
                     }
@@ -1544,7 +1544,7 @@ namespace StreamVideo.Core.LowLevelClient
 
         public void UpdateIncomingVideoRequested(string participantSessionId, bool isRequested)
         {
-            _incomingVideoRequestedByParticipantSessionId[participantSessionId] = isRequested;
+            _remoteVideoSubscriptionSelector.SetExplicit(participantSessionId, isRequested);
             QueueTracksSubscriptionRequest();
         }
 
@@ -1554,26 +1554,21 @@ namespace StreamVideo.Core.LowLevelClient
             QueueTracksSubscriptionRequest();
         }
 
-        // Let's request video for the first 10 participants that join
         public void NotifyParticipantJoined(string participantSessionId)
         {
-            if (ActiveCall == null)
+            if (ActiveCall == null || string.IsNullOrEmpty(participantSessionId))
             {
                 return;
             }
 
-            var participantCount = ActiveCall.Participants?.Count ?? 0;
-            var requestVideo = participantCount <= MaxParticipantsForVideoAutoSubscription;
-            var requestAudio = true; // No limit by default
-
-            _incomingVideoRequestedByParticipantSessionId.TryAdd(participantSessionId, requestVideo);
+            const bool requestAudio = true; // No limit by default
             _incomingAudioRequestedByParticipantSessionId.TryAdd(participantSessionId, requestAudio);
         }
 
         public void NotifyParticipantLeft(string participantSessionId)
         {
             _videoResolutionByParticipantSessionId.Remove(participantSessionId);
-            _incomingVideoRequestedByParticipantSessionId.Remove(participantSessionId);
+            _remoteVideoSubscriptionSelector.RemoveParticipant(participantSessionId);
             _incomingAudioRequestedByParticipantSessionId.Remove(participantSessionId);
             QueueTracksSubscriptionRequest();
         }
@@ -2342,8 +2337,10 @@ namespace StreamVideo.Core.LowLevelClient
         private readonly Dictionary<string, VideoResolution> _videoResolutionByParticipantSessionId
             = new Dictionary<string, VideoResolution>();
 
-        private readonly Dictionary<string, bool> _incomingVideoRequestedByParticipantSessionId
-            = new Dictionary<string, bool>();
+        private readonly RemoteVideoAutoSubscriptionSelector _remoteVideoSubscriptionSelector
+            = new RemoteVideoAutoSubscriptionSelector(MaxParticipantsForVideoAutoSubscription);
+
+        private readonly List<string> _tempPublishingVideoSessionIds = new List<string>();
 
         private readonly Dictionary<string, bool> _incomingAudioRequestedByParticipantSessionId
             = new Dictionary<string, bool>();
@@ -2470,7 +2467,8 @@ namespace StreamVideo.Core.LowLevelClient
             _pendingTracks.Clear();
             _reconnectAnnouncedTracks.Clear();
             _videoResolutionByParticipantSessionId.Clear();
-            _incomingVideoRequestedByParticipantSessionId.Clear();
+            _remoteVideoSubscriptionSelector.Clear();
+            _tempPublishingVideoSessionIds.Clear();
             _incomingAudioRequestedByParticipantSessionId.Clear();
             _tracerManager?.Clear();
 
@@ -2626,14 +2624,32 @@ namespace StreamVideo.Core.LowLevelClient
             => RpcCallAsync(request, GeneratedAPI.UpdateSubscriptions,
                 nameof(GeneratedAPI.UpdateSubscriptions), cancellationToken, response => response.Error);
 
-        private IEnumerable<TrackSubscriptionDetails> GetDesiredTracksDetails()
+        private List<TrackSubscriptionDetails> GetDesiredTracksDetails()
         {
+            var desiredTracks = new List<TrackSubscriptionDetails>();
             if (ActiveCall.Participants == null || ActiveCall.Participants.Count == 0)
             {
                 var count = ActiveCall.Participants?.Count.ToString() ?? "null";
                 _logs.WarningIfDebug($"{nameof(GetDesiredTracksDetails)} participants null or empty. Participants: " + count);
-                yield break;
+                return desiredTracks;
             }
+
+            _tempPublishingVideoSessionIds.Clear();
+            for (var i = 0; i < ActiveCall.Participants.Count; i++)
+            {
+                var participant = ActiveCall.Participants[i];
+                if (participant != null
+                    && !participant.IsLocalParticipant
+                    && !string.IsNullOrEmpty(participant.SessionId)
+                    && IsParticipantPublishingTrack(participant, TrackType.Video))
+                {
+                    _tempPublishingVideoSessionIds.Add(participant.SessionId);
+                }
+            }
+
+            _remoteVideoSubscriptionSelector.Reconcile(_tempPublishingVideoSessionIds);
+            _tempPublishingVideoSessionIds.Clear();
+
             foreach (var participant in ActiveCall.Participants)
             {
                 if (participant == null)
@@ -2658,12 +2674,12 @@ namespace StreamVideo.Core.LowLevelClient
                 var shouldConsumeAudio = ShouldSubscribeToAudioTrack(participant);
                 if (shouldConsumeAudio)
                 {
-                    yield return new TrackSubscriptionDetails
+                    desiredTracks.Add(new TrackSubscriptionDetails
                     {
                         UserId = userId,
                         SessionId = participant.SessionId,
                         TrackType = SfuTrackType.Audio,
-                    };
+                    });
                 }
 
                 var shouldConsumeVideo = ShouldSubscribeToVideoTrack(participant);
@@ -2671,45 +2687,48 @@ namespace StreamVideo.Core.LowLevelClient
                 {
                     var requestedVideoResolution = GetRequestedVideoResolution(participant);
 
-                    yield return new TrackSubscriptionDetails
+                    desiredTracks.Add(new TrackSubscriptionDetails
                     {
                         UserId = userId,
                         SessionId = participant.SessionId,
                         TrackType = SfuTrackType.Video,
                         Dimension = requestedVideoResolution.ToVideoDimension()
-                    };
+                    });
                 }
 
                 // Screenshare is independent of camera video: the five-participant cap and
                 // SetIncomingVideoEnabled must not hide a presenter in a large call.
                 if (IsParticipantPublishingTrack(participant, TrackType.ScreenShare))
                 {
-                    yield return new TrackSubscriptionDetails
+                    desiredTracks.Add(new TrackSubscriptionDetails
                     {
                         UserId = userId,
                         SessionId = participant.SessionId,
                         TrackType = SfuTrackType.ScreenShare,
                         Dimension = GetRequestedScreenShareResolution(participant).ToVideoDimension()
-                    };
+                    });
                 }
 
                 // Type 4 is subscribed only when that track is published. Incoming microphone
                 // audio disable does not drop it.
                 if (IsParticipantPublishingTrack(participant, TrackType.ScreenShareAudio))
                 {
-                    yield return new TrackSubscriptionDetails
+                    desiredTracks.Add(new TrackSubscriptionDetails
                     {
                         UserId = userId,
                         SessionId = participant.SessionId,
                         TrackType = SfuTrackType.ScreenShareAudio
-                    };
+                    });
                 }
             }
+
+            return desiredTracks;
         }
 
         private bool ShouldSubscribeToVideoTrack(IStreamVideoCallParticipant participant)
-            => _incomingVideoRequestedByParticipantSessionId.GetValueOrDefault(participant.SessionId, false)
-               && IsParticipantPublishingTrack(participant, TrackType.Video);
+            => _remoteVideoSubscriptionSelector.ShouldSubscribe(
+                participant.SessionId,
+                IsParticipantPublishingTrack(participant, TrackType.Video));
 
         private bool ShouldSubscribeToAudioTrack(IStreamVideoCallParticipant participant)
             => _incomingAudioRequestedByParticipantSessionId.GetValueOrDefault(participant.SessionId, false);
@@ -3871,6 +3890,7 @@ namespace StreamVideo.Core.LowLevelClient
             _logs.Info($"Participant: {id} left");
 
             _videoResolutionByParticipantSessionId.Remove(participantLeft.Participant.SessionId);
+            _remoteVideoSubscriptionSelector.RemoveParticipant(participantLeft.Participant.SessionId);
 
             QueueTracksSubscriptionRequest();
         }

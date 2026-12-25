@@ -2,6 +2,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net.Http;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -25,6 +26,8 @@ using StreamVideo.Tests.Shared;
 using StreamVideo.v1.Sfu.Models;
 using StreamVideo.v1.Sfu.Signal;
 using UnityEngine.TestTools;
+using PublishTrackType = StreamVideo.Core.Models.Sfu.TrackType;
+using SfuTrackType = StreamVideo.v1.Sfu.Models.TrackType;
 
 namespace StreamVideo.Tests.Editor
 {
@@ -67,7 +70,8 @@ namespace StreamVideo.Tests.Editor
 
         private async Task When_request_queued_during_in_flight_update_subscriptions_expect_follow_up_rpc_Async()
         {
-            SetupCallWithRemoteParticipant("remote-session");
+            SetupCallWithRemoteParticipant("remote-session", PublishTrackType.Audio, PublishTrackType.Video);
+            _session.UpdateIncomingVideoRequested("remote-session", false);
             _session.UpdateIncomingAudioRequested("remote-session", true);
 
             _session.BeginBlockingFirstUpdateSubscriptionsRpc();
@@ -76,6 +80,13 @@ namespace StreamVideo.Tests.Editor
 
             await TestUtils.WaitUntilAsync(() => _session.UpdateSubscriptionsCallCount == 1,
                 "The first UpdateSubscriptions RPC should start while the request is in flight.");
+
+            Assert.That(_session.SentRequests[0].Tracks.Any(t =>
+                    t.SessionId == "remote-session" && t.TrackType == SfuTrackType.Audio), Is.True,
+                "The first UpdateSubscriptionsRequest should include the requested audio track.");
+            Assert.That(_session.SentRequests[0].Tracks.Any(t =>
+                    t.SessionId == "remote-session" && t.TrackType == SfuTrackType.Video), Is.False,
+                "The first UpdateSubscriptionsRequest should not include video while explicit incoming video is false.");
 
             _session.UpdateIncomingVideoRequested("remote-session", true);
             _session.CompleteBlockedFirstUpdateSubscriptionsRpc();
@@ -91,6 +102,10 @@ namespace StreamVideo.Tests.Editor
 
             await TestUtils.WaitUntilAsync(() => _session.UpdateSubscriptionsCallCount == 2,
                 "A follow-up UpdateSubscriptions RPC should be sent after the stale in-flight request completes.");
+
+            Assert.That(_session.SentRequests[1].Tracks.Any(t =>
+                    t.SessionId == "remote-session" && t.TrackType == SfuTrackType.Video), Is.True,
+                "The follow-up UpdateSubscriptionsRequest must include the newly enabled video track.");
         }
 
         [UnityTest]
@@ -121,11 +136,15 @@ namespace StreamVideo.Tests.Editor
 
             await TestUtils.WaitUntilAsync(() => _session.UpdateSubscriptionsCallCount == 2,
                 "The pending subscription request should be retried after the failed RPC.");
+
+            Assert.That(_session.SentRequests[1].Tracks.Any(t =>
+                    t.SessionId == "remote-session" && t.TrackType == SfuTrackType.Audio), Is.True,
+                "The retried UpdateSubscriptionsRequest must still include the requested audio track.");
         }
 
-        private void SetupCallWithRemoteParticipant(string remoteSessionId)
+        private void SetupCallWithRemoteParticipant(string remoteSessionId, params PublishTrackType[] publishedTracks)
         {
-            _session.ActiveCall = CreateCallWithRemoteParticipant(_session, remoteSessionId);
+            _session.ActiveCall = CreateCallWithRemoteParticipant(_session, remoteSessionId, publishedTracks);
         }
 
         private void AdvanceTimePastDebounce()
@@ -133,7 +152,8 @@ namespace StreamVideo.Tests.Editor
             _currentTime += TrackSubscriptionDebounceTime + 0.01f;
         }
 
-        private static StreamCall CreateCallWithRemoteParticipant(RtcSession session, string remoteSessionId)
+        private static StreamCall CreateCallWithRemoteParticipant(RtcSession session, string remoteSessionId,
+            IEnumerable<PublishTrackType> publishedTracks)
         {
             var call = new StreamCall("test:call",
                 Substitute.For<ICacheRepository<StreamCall>>(),
@@ -148,6 +168,14 @@ namespace StreamVideo.Tests.Editor
             ((IUpdateableFrom<Participant, StreamVideoCallParticipant>)participant).UpdateFromDto(
                 new Participant { SessionId = remoteSessionId, UserId = "remote-user" },
                 participantContext.Cache);
+
+            if (publishedTracks != null)
+            {
+                foreach (var publishedTrack in publishedTracks)
+                {
+                    participant.AddPublishedTrack(publishedTrack);
+                }
+            }
 
             var callSession = new CallSession();
             var participants = (List<StreamVideoCallParticipant>)typeof(CallSession)
@@ -204,6 +232,7 @@ namespace StreamVideo.Tests.Editor
             private TaskCompletionSource<bool> _firstRpcBlock;
 
             public int UpdateSubscriptionsCallCount { get; private set; }
+            public List<UpdateSubscriptionsRequest> SentRequests { get; } = new List<UpdateSubscriptionsRequest>();
             public bool FailNextUpdateSubscriptionsRpc { get; set; }
 
             public bool IsTrackSubscriptionRequestInProgress =>
@@ -232,6 +261,7 @@ namespace StreamVideo.Tests.Editor
                 UpdateSubscriptionsRequest request, CancellationToken cancellationToken)
             {
                 UpdateSubscriptionsCallCount++;
+                SentRequests.Add(request);
 
                 if (FailNextUpdateSubscriptionsRpc)
                 {

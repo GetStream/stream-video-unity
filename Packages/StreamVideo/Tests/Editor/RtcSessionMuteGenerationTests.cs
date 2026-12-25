@@ -1,12 +1,15 @@
 #if STREAM_TESTS_ENABLED
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using NUnit.Framework;
+using StreamVideo.Core.DeviceManagers;
 using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Tests.Shared;
 using StreamVideo.v1.Sfu.Models;
+using StreamVideo.v1.Sfu.Signal;
 using UnityEngine.TestTools;
 using PublicTrackType = StreamVideo.Core.Models.Sfu.TrackType;
 using SfuTrackType = StreamVideo.v1.Sfu.Models.TrackType;
@@ -73,45 +76,84 @@ namespace StreamVideo.Tests.Editor
         public void When_native_audio_capture_toggled_rapidly_expect_coalesced_to_final_state_after_cooldown()
         {
             var transitions = new List<bool>();
-            var t = 1f;
+            _harness.Session.NativeAudioCaptureHandlerForTests = start => transitions.Add(start);
+            _harness.Session.SetAudioRecordingDevice(new MicrophoneDeviceInfo(0, "Test Mic"));
+            _harness.Clock.Advance(TimeSpan.FromSeconds(1.0));
 
-            var firstApplied = _harness.Session.TryApplyNativeAudioCaptureUpdate(
-                nativeAudioInUse: true, track: null, shouldRecord: true, now: t, force: false,
-                applyCapture: start => transitions.Add(start));
-            Assert.That(firstApplied, Is.True,
-                "The first native audio capture transition must apply immediately.");
+            _harness.Session.TrySetPublisherAudioTrackEnabled(true);
             Assert.That(transitions, Is.EqualTo(new[] { true }),
-                "The initial capture state must be started.");
+                "The first native audio capture transition must apply immediately.");
 
             // Rapidly toggle off -> on -> off within the cooldown window.
-            Assert.That(_harness.Session.TryApplyNativeAudioCaptureUpdate(
-                true, null, shouldRecord: false, now: t + 0.02f, force: false,
-                applyCapture: start => transitions.Add(start)), Is.False,
-                "Rapid toggles inside the cooldown window must not synchronously thrash native capture.");
-            Assert.That(_harness.Session.TryApplyNativeAudioCaptureUpdate(
-                true, null, shouldRecord: true, now: t + 0.04f, force: false,
-                applyCapture: start => transitions.Add(start)), Is.False,
-                "Returning to the already-applied state inside cooldown must not call native capture.");
-            Assert.That(_harness.Session.TryApplyNativeAudioCaptureUpdate(
-                true, null, shouldRecord: false, now: t + 0.06f, force: false,
-                applyCapture: start => transitions.Add(start)), Is.False,
-                "The final muted toggle inside cooldown must be deferred until cooldown elapses.");
+            _harness.Clock.Advance(TimeSpan.FromSeconds(0.02));
+            _harness.Session.TrySetPublisherAudioTrackEnabled(false);
+            _harness.Clock.Advance(TimeSpan.FromSeconds(0.02));
+            _harness.Session.TrySetPublisherAudioTrackEnabled(true);
+            _harness.Clock.Advance(TimeSpan.FromSeconds(0.02));
+            _harness.Session.TrySetPublisherAudioTrackEnabled(false);
             Assert.That(transitions, Is.EqualTo(new[] { true }),
-                "No intermediate native start/stop calls should run during a tap storm.");
+                "No intermediate native start/stop calls should run during a tap storm inside the cooldown window.");
 
-            // Before due time, flush is a no-op.
-            Assert.That(_harness.Session.FlushPendingNativeAudioCaptureUpdate(
-                true, null, shouldRecord: false, now: t + 0.06f + RtcSession.NativeAudioCaptureCooldownSeconds - 0.01f,
-                applyCapture: start => transitions.Add(start)), Is.False,
+            // Before due time, Update() does not flush the deferred stop.
+            _harness.Clock.Advance(TimeSpan.FromSeconds(RtcSession.NativeAudioCaptureCooldownSeconds - 0.02f));
+            _harness.Session.Update();
+            Assert.That(transitions, Is.EqualTo(new[] { true }),
                 "Pending native capture update must wait for the cooldown deadline.");
 
-            // At due time, flush applies once with the final desired state (false = stopped).
-            Assert.That(_harness.Session.FlushPendingNativeAudioCaptureUpdate(
-                true, null, shouldRecord: false, now: t + 0.06f + RtcSession.NativeAudioCaptureCooldownSeconds,
-                applyCapture: start => transitions.Add(start)), Is.True,
-                "Pending native capture update must apply once the cooldown elapses.");
+            // Once cooldown elapses, Update() flushes once with the final desired state (false = stopped).
+            _harness.Clock.Advance(TimeSpan.FromSeconds(0.03));
+            _harness.Session.Update();
             Assert.That(transitions, Is.EqualTo(new[] { true, false }),
-                "Rapid capture toggles must settle to the final muted state with a single stop call.");
+                "Rapid capture toggles must settle through Update() to the final muted state with a single stop call.");
+        }
+
+        [Test]
+        public void When_app_resumes_muted_after_deferred_native_capture_stop_expect_capture_stopped_and_subsequent_unmute_restarts_capture()
+        {
+            var transitions = new List<bool>();
+            _harness.Session.NativeAudioCaptureHandlerForTests = start => transitions.Add(start);
+            _harness.Session.SetAudioRecordingDevice(new MicrophoneDeviceInfo(0, "Test Mic"));
+            _harness.Session.SetNativeAudioPlaybackOpenForTests(true);
+            _harness.Clock.Advance(TimeSpan.FromSeconds(1.0));
+
+            _harness.Session.TrySetPublisherAudioTrackEnabled(true);
+            Assert.That(transitions, Is.EqualTo(new[] { true }),
+                "Precondition: initial unmute starts native capture.");
+
+            // Mute inside the cooldown window so StopLocalAudioCapture is deferred.
+            _harness.Clock.Advance(TimeSpan.FromSeconds(0.02));
+            _harness.Session.TrySetPublisherAudioTrackEnabled(false);
+            Assert.That(transitions, Is.EqualTo(new[] { true }),
+                "Precondition: mute inside cooldown defers native capture stop.");
+
+            // App pauses and resumes while still muted (playback-only resume).
+            _harness.Session.RestartAudioDevicesAfterResume(nativeAudioInUse: true, isIos: true);
+            Assert.That(transitions, Is.EqualTo(new[] { true, false }),
+                "Muted resume must apply the deferred native capture stop instead of leaving capture marked started.");
+
+            // Unmuting after resume must restart native capture rather than skipping it as already started.
+            _harness.Clock.Advance(TimeSpan.FromSeconds(RtcSession.NativeAudioCaptureCooldownSeconds + 0.05));
+            _harness.Session.TrySetPublisherAudioTrackEnabled(true);
+            Assert.That(transitions, Is.EqualTo(new[] { true, false, true }),
+                "Unmuting after a muted resume must restart native capture.");
+        }
+
+        [Test]
+        public void When_audio_suspended_inside_native_capture_cooldown_expect_capture_stopped_immediately()
+        {
+            var transitions = new List<bool>();
+            _harness.Session.NativeAudioCaptureHandlerForTests = start => transitions.Add(start);
+            _harness.Session.SetAudioRecordingDevice(new MicrophoneDeviceInfo(0, "Test Mic"));
+            _harness.Clock.Advance(TimeSpan.FromSeconds(1.0));
+
+            _harness.Session.TrySetPublisherAudioTrackEnabled(true);
+            Assert.That(transitions, Is.EqualTo(new[] { true }),
+                "Precondition: initial unmute starts native capture.");
+
+            _harness.Clock.Advance(TimeSpan.FromSeconds(0.02));
+            _harness.Session.SetPublisherAudioSuspended(true);
+            Assert.That(transitions, Is.EqualTo(new[] { true, false }),
+                "Suspending audio on pause must stop native capture immediately even inside the cooldown window.");
         }
 
         private async Task When_mic_toggled_rapidly_ending_muted_expect_single_flight_and_final_muted_state_applied_Async()
@@ -228,6 +270,7 @@ namespace StreamVideo.Tests.Editor
             var requestsBefore = _harness.Sfu.UpdateMuteStatesRequests.Count;
 
             var firstRpcGate = _harness.Sfu.GateNextUpdateMuteStates();
+            var secondRpcGate = _harness.Sfu.GateNextUpdateMuteStates();
 
             // Burst ending in muted = true (enabled = false).
             ToggleAudio(enabled: true);
@@ -236,14 +279,18 @@ namespace StreamVideo.Tests.Editor
             ToggleAudio(enabled: false);
             await _harness.SettleAsync(4);
 
-            // Fail the follow-up RPC once transiently; the next retry should succeed.
-            _harness.Sfu.FailNextUpdateMuteStates(1);
+            // Release the superseded first RPC so the coalesced follow-up RPC enters secondRpcGate.
             firstRpcGate.TrySetResult(true);
-            await _harness.SettleAsync();
+            await _harness.SettleAsync(4);
 
             var beforeRetry = GetAudioMuteRequestsSince(requestsBefore);
             Assert.That(beforeRetry.Count, Is.EqualTo(2),
                 "After releasing the first RPC, the final muted state must be attempted immediately.");
+
+            // Fail the follow-up RPC once transiently; the next retry should succeed.
+            _harness.Sfu.FailNextUpdateMuteStates(1);
+            secondRpcGate.TrySetResult(true);
+            await _harness.SettleAsync(4);
 
             await _harness.AdvanceSecondsAsync(2.0);
 

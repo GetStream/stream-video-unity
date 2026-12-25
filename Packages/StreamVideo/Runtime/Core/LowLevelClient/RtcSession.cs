@@ -174,7 +174,7 @@ namespace StreamVideo.Core.LowLevelClient
             _publisherAudioSuspended = suspended;
             if (wasPublished != IsPublisherAudioPublished)
             {
-                ApplyPublisherAudioOutputState();
+                ApplyPublisherAudioOutputState(forceAudioRecording: suspended);
 
                 // A FAST reconnect during suspension skips the suspended track
                 TryCreateMissingPublisherTracks(audio: true, video: false);
@@ -1681,6 +1681,10 @@ namespace StreamVideo.Core.LowLevelClient
                 ApplyAudioResumeSteps();
                 NoteNativeAudioCaptureStateAfterResume(restartCapture);
             }
+            else if (NativeAudioCaptureHandlerForTests != null && _audioResumeSteps.Count > 0)
+            {
+                NoteNativeAudioCaptureStateAfterResume(restartCapture);
+            }
         }
 
         /// <summary>
@@ -2402,6 +2406,14 @@ namespace StreamVideo.Core.LowLevelClient
         private float _lastNativeAudioCaptureTransitionTime = float.NegativeInfinity;
         internal const float NativeAudioCaptureCooldownSeconds = 0.15f;
 
+        /// <summary>
+        /// Editor tests hook native capture transitions here because <see cref="UseNativeAudioBindings"/>
+        /// is false in the Editor. Leave null in production.
+        /// </summary>
+        internal Action<bool> NativeAudioCaptureHandlerForTests { get; set; }
+
+        private bool IsNativeAudioCaptureActive => UseNativeAudioBindings || NativeAudioCaptureHandlerForTests != null;
+
         private AudioSource _audioInput;
         private WebCamTexture _videoInput;
         private Camera _videoSceneInput;
@@ -2848,6 +2860,19 @@ namespace StreamVideo.Core.LowLevelClient
 
         private void UpdateAudioRecording(bool force = false)
         {
+            if (NativeAudioCaptureHandlerForTests != null)
+            {
+                var shouldRecordForTests = _activeAudioRecordingDevice.IsValid && IsPublisherAudioPublished;
+                TryApplyNativeAudioCaptureUpdate(
+                    nativeAudioInUse: true,
+                    track: Publisher?.PublisherAudioTrack,
+                    shouldRecord: shouldRecordForTests,
+                    now: _timeService.Time,
+                    force: force,
+                    applyCapture: NativeAudioCaptureHandlerForTests);
+                return;
+            }
+
             if (Publisher?.PublisherAudioTrack == null || !UseNativeAudioBindings)
             {
                 _logs.WarningIfDebug($"RtcSession.UpdateAudioRecording -> IGNORE because publisher ({Publisher == null}) or audio track ({Publisher?.PublisherAudioTrack == null}) are null");
@@ -2902,7 +2927,7 @@ namespace StreamVideo.Core.LowLevelClient
         /// Coalesces rapid native audio capture start/stop transitions within
         /// <see cref="NativeAudioCaptureCooldownSeconds"/> while applying normal single transitions immediately.
         /// </summary>
-        internal bool TryApplyNativeAudioCaptureUpdate(
+        private bool TryApplyNativeAudioCaptureUpdate(
             bool nativeAudioInUse,
             AudioStreamTrack track,
             bool shouldRecord,
@@ -2937,26 +2962,9 @@ namespace StreamVideo.Core.LowLevelClient
             return true;
         }
 
-        internal bool FlushPendingNativeAudioCaptureUpdate(
-            bool nativeAudioInUse,
-            AudioStreamTrack track,
-            bool shouldRecord,
-            float now,
-            Action<bool> applyCapture)
-        {
-            if (!_nativeAudioCaptureSyncPending || now < _nativeAudioCaptureSyncDueTime)
-            {
-                return false;
-            }
-
-            _nativeAudioCaptureSyncPending = false;
-            return TryApplyNativeAudioCaptureUpdate(nativeAudioInUse, track, shouldRecord, now, force: false,
-                applyCapture);
-        }
-
         private void TryExecutePendingNativeAudioCaptureUpdate()
         {
-            if (!_nativeAudioCaptureSyncPending || !UseNativeAudioBindings ||
+            if (!_nativeAudioCaptureSyncPending || !IsNativeAudioCaptureActive ||
                 _timeService.Time < _nativeAudioCaptureSyncDueTime)
             {
                 return;
@@ -2974,6 +2982,24 @@ namespace StreamVideo.Core.LowLevelClient
                 _nativeAudioCaptureTrack = ResumeAudioTrack;
                 _nativeAudioCaptureStarted = true;
                 _lastNativeAudioCaptureTransitionTime = _timeService.Time;
+                return;
+            }
+
+            if (_nativeAudioCaptureStarted)
+            {
+                _nativeAudioCaptureTrack = ResumeAudioTrack;
+                _nativeAudioCaptureStarted = false;
+                _lastNativeAudioCaptureTransitionTime = _timeService.Time;
+                if (NativeAudioCaptureHandlerForTests != null)
+                {
+                    NativeAudioCaptureHandlerForTests(false);
+                }
+#if STREAM_NATIVE_AUDIO
+                else if (UseNativeAudioBindings)
+                {
+                    ResumeAudioTrack?.StopLocalAudioCapture();
+                }
+#endif
             }
         }
 
@@ -4035,7 +4061,7 @@ namespace StreamVideo.Core.LowLevelClient
             }
         }
 
-        private void ApplyPublisherAudioOutputState()
+        private void ApplyPublisherAudioOutputState(bool forceAudioRecording = false)
         {
             // The old SFU still receives this track until the migration completes
             if (_migratingFromPublisher?.PublisherAudioTrack != null)
@@ -4045,6 +4071,11 @@ namespace StreamVideo.Core.LowLevelClient
 
             if (Publisher?.PublisherAudioTrack == null)
             {
+                if (NativeAudioCaptureHandlerForTests != null)
+                {
+                    UpdateAudioRecording(force: forceAudioRecording);
+                }
+
                 _logs.WarningIfDebug("[Audio] ApplyPublisherAudioOutputState -> track not available yet");
                 return;
             }
@@ -4054,7 +4085,7 @@ namespace StreamVideo.Core.LowLevelClient
 
             Publisher.PublisherAudioTrack.Enabled = published;
             SendLatestMuteState(TrackType.Audio, published);
-            UpdateAudioRecording();
+            UpdateAudioRecording(force: forceAudioRecording);
         }
 
         private void ApplyPublisherVideoOutputState()

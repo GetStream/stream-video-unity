@@ -6,10 +6,9 @@ namespace StreamVideo.Libs.iOSAudioManagers
     /// <summary>
     /// Manages iOS AVAudioSession configuration for WebRTC calls.
     /// Sets <c>category = PlayAndRecord</c> and <c>mode = VideoChat</c> with options
-    /// <c>DefaultToSpeaker | AllowBluetooth | AllowBluetoothA2DP | AllowAirPlay</c>,
-    /// which engages the <b>VoiceProcessingIO</b> audio unit (hardware AEC, NS, AGC)
-    /// and the same media-volume / loudspeaker-default routing used by Zoom, Meet
-    /// and Teams.
+    /// <c>AllowBluetooth | AllowBluetoothA2DP | AllowAirPlay</c>, plus
+    /// <c>DefaultToSpeaker</c> when the stored output route is Speaker.
+    /// That engages the <b>VoiceProcessingIO</b> audio unit (hardware AEC, NS, AGC).
     ///
     /// <para>
     /// All members except <see cref="IsSupported"/> are <b>iOS-only</b> and throw
@@ -43,6 +42,21 @@ namespace StreamVideo.Libs.iOSAudioManagers
 
         [DllImport("__Internal")]
         private static extern int _StreamConsumeAudioDeviceRestartRequest();
+
+        [DllImport("__Internal")]
+        private static extern void _StreamSetOutputRoute(int route);
+
+        [DllImport("__Internal")]
+        private static extern int _StreamGetOutputRoute();
+
+        [DllImport("__Internal")]
+        private static extern int _StreamIsHeadsetAttached();
+
+        [DllImport("__Internal")]
+        private static extern int _StreamSupportsEarpiece();
+
+        [DllImport("__Internal")]
+        private static extern void _StreamResetOutputRoute();
 #endif
 
         /// <summary>
@@ -99,10 +113,8 @@ namespace StreamVideo.Libs.iOSAudioManagers
         /// <summary>
         /// Hard-override the output to the built-in loudspeaker even if a wired or
         /// Bluetooth headset is connected. Use sparingly: this overrides the user's
-        /// headphone choice. <see cref="ConfigureForWebRTC"/> already defaults to the
-        /// loudspeaker while still letting headphones take over automatically; only
-        /// call this for an explicit speakerphone toggle.
-        /// Use <see cref="ClearOutputOverride"/> to undo.
+        /// headphone choice. The default stored Speaker route does not apply this
+        /// override; an explicit Speaker selection does. Use <see cref="ClearOutputOverride"/> to undo.
         /// </summary>
         /// <exception cref="PlatformNotSupportedException">Thrown on non-iOS targets.</exception>
         public static void ForceLoudspeaker()
@@ -116,7 +128,8 @@ namespace StreamVideo.Libs.iOSAudioManagers
 
         /// <summary>
         /// Removes a previous <see cref="ForceLoudspeaker"/> override so iOS picks the
-        /// route normally (headphones if connected, otherwise the built-in loudspeaker).
+        /// route normally (headphones if connected, otherwise the receiver unless
+        /// DefaultToSpeaker is set for the Speaker route).
         /// </summary>
         /// <exception cref="PlatformNotSupportedException">Thrown on non-iOS targets.</exception>
         public static void ClearOutputOverride()
@@ -179,6 +192,55 @@ namespace StreamVideo.Libs.iOSAudioManagers
             return _StreamConsumeAudioDeviceRestartRequest() == 1;
 #else
             throw NotSupported(nameof(ConsumeAudioDeviceRestartRequest));
+#endif
+        }
+
+        /// <summary>
+        /// Stores and, if the session is already configured, applies Speaker (0), Earpiece (1), or Headset (2).
+        /// Interruption reapply restores this stored route.
+        /// </summary>
+        internal static void SetOutputRoute(int route)
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            _StreamSetOutputRoute(route);
+#else
+            throw NotSupported(nameof(SetOutputRoute));
+#endif
+        }
+
+        internal static int GetOutputRoute()
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            return _StreamGetOutputRoute();
+#else
+            throw NotSupported(nameof(GetOutputRoute));
+#endif
+        }
+
+        internal static bool IsHeadsetAttached()
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            return _StreamIsHeadsetAttached() == 1;
+#else
+            throw NotSupported(nameof(IsHeadsetAttached));
+#endif
+        }
+
+        internal static bool SupportsEarpiece()
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            return _StreamSupportsEarpiece() == 1;
+#else
+            throw NotSupported(nameof(SupportsEarpiece));
+#endif
+        }
+
+        internal static void ResetOutputRoute()
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            _StreamResetOutputRoute();
+#else
+            throw NotSupported(nameof(ResetOutputRoute));
 #endif
         }
 

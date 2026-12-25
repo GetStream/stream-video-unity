@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -75,11 +76,61 @@ namespace StreamVideo.Core.DeviceManagers
     public delegate void AudioDeviceErrorHandler(AudioDeviceError error);
 
     /// <summary>
-    /// Manages interactions with audio recording devices (Microphones).
+    /// Manages interactions with audio recording devices (Microphones) and call output routing.
     /// Owned by <see cref="IStreamVideoClient"/> and disposed together with it.
     /// </summary>
     public interface IStreamAudioDeviceManager : IDeviceManager<MicrophoneDeviceInfo>
     {
+        /// <summary>
+        /// Output routes the app can select right now.
+        /// Always contains <see cref="AudioOutputRoute.Speaker"/>.
+        /// Phones also include <see cref="AudioOutputRoute.Earpiece"/>.
+        /// <see cref="AudioOutputRoute.Headset"/> is included only while a wired, USB, or Bluetooth accessory is attached.
+        /// The Editor, Windows, and macOS return Speaker only.
+        /// This is a snapshot. Query it again after plugging or unplugging a headset.
+        /// Call from the main thread.
+        /// </summary>
+        IReadOnlyList<AudioOutputRoute> AvailableOutputRoutes { get; }
+
+        /// <summary>
+        /// The output route requested by the app.
+        /// Defaults to <see cref="AudioOutputRoute.Speaker"/> until <see cref="SelectOutputRoute"/> is called.
+        /// This is the requested route, not a live hardware observer.
+        /// Until the app selects a route, default Speaker prefers the loudspeaker and still allows a connected headset.
+        /// If a headset is attached, the OS may keep the accessory even after Earpiece is requested.
+        /// If Headset was selected and the accessory disconnects, this falls back to Speaker.
+        /// Disposing the manager resets this to Speaker without raising <see cref="SelectedOutputRouteChanged"/>.
+        /// Call from the main thread.
+        /// </summary>
+        AudioOutputRoute SelectedOutputRoute { get; }
+
+        /// <summary>
+        /// Raised when <see cref="SelectedOutputRoute"/> changes, including the Headset disconnect fallback to Speaker.
+        /// Selecting the already selected route does not raise this event.
+        /// Disposing the manager resets <see cref="SelectedOutputRoute"/> to Speaker silently without raising this event.
+        /// </summary>
+        event SelectedOutputRouteChangeHandler SelectedOutputRouteChanged;
+
+        /// <summary>
+        /// Selects the call output route.
+        /// <see cref="AudioOutputRoute.Speaker"/> is always valid. After this call, Speaker forces the loudspeaker even if a headset is attached.
+        /// Until the app calls this method, default Speaker still allows a connected headset.
+        /// <see cref="AudioOutputRoute.Earpiece"/> uses the receiver when no accessory is attached.
+        /// If a headset is attached, the OS usually keeps the headset.
+        /// Selecting Earpiece on a device that does not expose a receiver throws <see cref="InvalidOperationException"/> and leaves the previous route selected.
+        /// <see cref="AudioOutputRoute.Headset"/> prefers the attached accessory.
+        /// Selecting Headset when no accessory is attached throws <see cref="InvalidOperationException"/> and leaves the previous route selected.
+        /// On the Editor, Windows, and macOS, Earpiece and Headset are ignored and <see cref="SelectedOutputRoute"/> stays Speaker, so game UI can call this without platform <c>#if</c>s.
+        /// Selecting the already selected route is a no-op after that route has been applied. The first <see cref="AudioOutputRoute.Speaker"/> selection still applies the loudspeaker force.
+        /// The choice is kept for the current client lifetime and restored after background return.
+        /// Call from the main thread.
+        /// Microphone capture still uses <see cref="SelectDevice"/>.
+        /// </summary>
+        /// <param name="route">Speaker, Earpiece, or Headset.</param>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="route"/> is not a defined value.</exception>
+        /// <exception cref="InvalidOperationException">Thrown on Android and iOS when Headset is requested and no accessory is attached, or when Earpiece is requested and the device has no receiver.</exception>
+        void SelectOutputRoute(AudioOutputRoute route);
+
         /// <summary>
         /// Raised when the selected microphone fails to start or times out waiting for audio samples.
         /// When this occurs, recording is stopped and <see cref="IDeviceManager{TDeviceInfo}.IsEnabled"/> is set to <c>false</c>.
@@ -88,6 +139,7 @@ namespace StreamVideo.Core.DeviceManagers
 
         /// <summary>
         /// Select a microphone device for audio capturing.
+        /// This does not select speaker, earpiece, or headset output. Use <see cref="SelectOutputRoute"/> for playback routing.
         /// </summary>
         /// <param name="device">Device to select</param>
         /// <param name="enable">Enable this device (Start Capturing Audio)</param>

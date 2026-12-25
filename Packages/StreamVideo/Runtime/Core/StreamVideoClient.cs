@@ -278,6 +278,7 @@ namespace StreamVideo.Core
             {
                 _logs.Info("iOS audio session requested a capture and playback restart.");
                 rtcSession.RestartAudioDevicesAfterResume();
+                _audioDeviceManager.ReapplySelectedOutputRoute();
                 BeginAudioDeviceCheck(unscaledNow);
                 return;
             }
@@ -319,6 +320,7 @@ namespace StreamVideo.Core
             _logs.Warning("Audio device is not running after resume. Restart attempt " + _audioDeviceRestartAttempts
                 + " of " + MaxAudioDeviceRestartAttempts + ".");
             rtcSession.RestartAudioDevicesAfterResume();
+            _audioDeviceManager.ReapplySelectedOutputRoute();
             ScheduleAudioDeviceCheck(unscaledNow);
         }
 
@@ -366,6 +368,10 @@ namespace StreamVideo.Core
             if (pauseStatus)
             {
                 CancelAudioDeviceCheck();
+                if (suspendAudio)
+                {
+                    _audioDeviceManager.CancelPendingOutputRouteRestart();
+                }
                 // Only iOS exposes the duplex callback counter. Never tear down a working
                 // background call just because Unity resumes its player loop.
                 _iosFramesAtPause = _backgroundAudio.KeepsAudioAlive
@@ -382,6 +388,8 @@ namespace StreamVideo.Core
                 {
                     rtcSession.RestartAudioDevicesAfterResume();
                 }
+
+                _audioDeviceManager.ReapplySelectedOutputRoute();
 
                 // Progress during the lock doesn't rule out a stall near unlock.
                 BeginAudioDeviceCheck(Time.unscaledTime);

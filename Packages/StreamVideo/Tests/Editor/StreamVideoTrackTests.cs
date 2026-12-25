@@ -68,13 +68,18 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
-        public void When_retarget_to_raw_image_expect_ui_toolkit_updates_stop()
+        public void When_retarget_to_raw_image_expect_ui_toolkit_cleared_and_updates_stop()
         {
             _track.SetRenderTarget(_uiImage);
             _track.Update();
             var firstTexture = _mediaTrack.Texture;
+            Assert.That(_uiImage.image, Is.SameAs(firstTexture),
+                "Precondition: the UI Toolkit image should show the initial track texture.");
 
             _track.SetRenderTarget(_rawImage);
+            Assert.That(ReferenceEquals(_uiImage.image, null), Is.True,
+                "Retargeting away from a UI Toolkit image should immediately clear the SDK-owned texture.");
+
             _replacement = CreateTexture(320, 180);
             _mediaTrack.ReplaceSourceTexture(_replacement);
             _track.Update();
@@ -83,26 +88,357 @@ namespace StreamVideo.Tests.Editor
                 "A source size change should replace the sending texture instance.");
             Assert.That(_rawImage.texture, Is.SameAs(_mediaTrack.Texture),
                 "The RawImage should receive the new texture after retargeting.");
-            Assert.That(_uiImage.image, Is.SameAs(firstTexture),
-                "The UI Toolkit image should stop updating after a RawImage target is set.");
+            Assert.That(ReferenceEquals(_uiImage.image, null), Is.True,
+                "The UI Toolkit image should remain null and stop updating after a RawImage target is set.");
         }
 
         [Test]
-        public void When_retarget_to_ui_toolkit_expect_raw_image_updates_stop()
+        public void When_retarget_to_ui_toolkit_expect_raw_image_cleared_and_updates_stop()
         {
             _track.SetRenderTarget(_rawImage);
             _track.Update();
             var firstTexture = _mediaTrack.Texture;
+            Assert.That(_rawImage.texture, Is.SameAs(firstTexture),
+                "Precondition: the RawImage should show the initial track texture.");
 
             _track.SetRenderTarget(_uiImage);
+            Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                "Retargeting away from a RawImage should immediately clear the SDK-owned texture.");
+
             _replacement = CreateTexture(320, 180);
             _mediaTrack.ReplaceSourceTexture(_replacement);
             _track.Update();
 
             Assert.That(_uiImage.image, Is.SameAs(_mediaTrack.Texture),
                 "The UI Toolkit image should receive the new texture after retargeting.");
-            Assert.That(_rawImage.texture, Is.SameAs(firstTexture),
-                "The RawImage should stop updating after a UI Toolkit target is set.");
+            Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                "The RawImage should remain null and stop updating after a UI Toolkit target is set.");
+        }
+
+        [Test]
+        public void When_retarget_between_same_target_types_expect_previous_target_cleared()
+        {
+            var secondRawHost = new GameObject("StreamVideoTrackTests.SecondRawImage");
+            var secondRawImage = secondRawHost.AddComponent<RawImage>();
+            var secondUiImage = new UiImage();
+            try
+            {
+                _track.SetRenderTarget(_rawImage);
+                _track.Update();
+                Assert.That(_rawImage.texture, Is.SameAs(_mediaTrack.Texture),
+                    "Precondition: first RawImage shows the track texture.");
+
+                _track.SetRenderTarget(secondRawImage);
+                Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                    "Retargeting to another RawImage should clear the previous RawImage to true CLR null.");
+
+                _track.Update();
+                Assert.That(secondRawImage.texture, Is.SameAs(_mediaTrack.Texture),
+                    "The new RawImage should receive the track texture.");
+                Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                    "The previous RawImage should remain null after subsequent updates.");
+
+                _track.SetRenderTarget(_uiImage);
+                Assert.That(ReferenceEquals(secondRawImage.texture, null), Is.True,
+                    "Retargeting from the second RawImage to a UI Toolkit image should clear it.");
+
+                _track.Update();
+                Assert.That(_uiImage.image, Is.SameAs(_mediaTrack.Texture),
+                    "Precondition: first UI Toolkit image shows the track texture.");
+
+                _track.SetRenderTarget(secondUiImage);
+                Assert.That(ReferenceEquals(_uiImage.image, null), Is.True,
+                    "Retargeting to another UI Toolkit image should clear the previous image to true CLR null.");
+
+                _track.Update();
+                Assert.That(secondUiImage.image, Is.SameAs(_mediaTrack.Texture),
+                    "The new UI Toolkit image should receive the track texture.");
+                Assert.That(ReferenceEquals(_uiImage.image, null), Is.True,
+                    "The previous UI Toolkit image should remain null after subsequent updates.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(secondRawHost);
+            }
+        }
+
+        [Test]
+        public void When_retarget_to_same_target_expect_texture_preserved()
+        {
+            _track.SetRenderTarget(_rawImage);
+            _track.Update();
+            var liveTexture = _mediaTrack.Texture;
+
+            _track.SetRenderTarget(_rawImage);
+            Assert.That(_rawImage.texture, Is.SameAs(liveTexture),
+                "Calling SetRenderTarget with the already-bound RawImage should be a no-op and keep its texture.");
+
+            _track.SetRenderTarget(_uiImage);
+            _track.Update();
+
+            _track.SetRenderTarget(_uiImage);
+            Assert.That(_uiImage.image, Is.SameAs(liveTexture),
+                "Calling SetRenderTarget with the already-bound UI Toolkit image should be a no-op and keep its texture.");
+        }
+
+        [Test]
+        public void When_retarget_from_target_with_app_fallback_expect_fallback_preserved()
+        {
+            var fallback = new Texture2D(16, 16);
+            try
+            {
+                _rawImage.texture = fallback;
+                _track.SetRenderTarget(_rawImage);
+                _track.SetRenderTarget(_uiImage);
+                Assert.That(_rawImage.texture, Is.SameAs(fallback),
+                    "Retargeting before the track writes a frame should not clear an application fallback on RawImage.");
+
+                _uiImage.image = fallback;
+                _track.SetRenderTarget(_rawImage);
+                Assert.That(_uiImage.image, Is.SameAs(fallback),
+                    "Retargeting before the track writes a frame should not clear an application fallback on UI Toolkit image.");
+
+                _track.Update();
+                _rawImage.texture = fallback;
+                _track.SetRenderTarget(_uiImage);
+                Assert.That(_rawImage.texture, Is.SameAs(fallback),
+                    "Retargeting should not clear an application texture that replaced the track texture on RawImage.");
+
+                _track.Update();
+                _uiImage.image = fallback;
+                _track.SetRenderTarget(_rawImage);
+                Assert.That(_uiImage.image, Is.SameAs(fallback),
+                    "Retargeting should not clear an application texture that replaced the track texture on UI Toolkit image.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(fallback);
+            }
+        }
+
+        [Test]
+        public void When_retarget_from_target_holding_destroyed_owned_texture_expect_target_cleared()
+        {
+            var receiveSource = new VideoTrackSource();
+            VideoStreamTrack receiveMedia = null;
+            StreamVideoTrack receiveTrack = null;
+            try
+            {
+                receiveMedia = CreateReceiveVideoTrack(receiveSource);
+                receiveTrack = new StreamVideoTrack(receiveMedia);
+                receiveTrack.SetRenderTarget(_rawImage);
+
+                receiveMedia.m_renderer.OnVideoFrameResizeInternal(320, 180);
+                receiveTrack.Update();
+                Assert.That(_rawImage.texture, Is.Not.Null,
+                    "Precondition: RawImage holds the receive track texture.");
+
+                receiveMedia.Dispose();
+                receiveMedia = null;
+
+                receiveTrack.SetRenderTarget(_uiImage);
+                Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                    "Retargeting should clear a destroyed SDK-owned texture from RawImage to true CLR null.");
+
+                receiveTrack.Dispose();
+                receiveTrack = null;
+
+                receiveMedia = CreateReceiveVideoTrack(receiveSource);
+                receiveTrack = new StreamVideoTrack(receiveMedia);
+                receiveTrack.SetRenderTarget(_uiImage);
+
+                receiveMedia.m_renderer.OnVideoFrameResizeInternal(320, 180);
+                receiveTrack.Update();
+                Assert.That(_uiImage.image, Is.Not.Null,
+                    "Precondition: UI Toolkit image holds the receive track texture.");
+
+                receiveMedia.Dispose();
+                receiveMedia = null;
+
+                receiveTrack.SetRenderTarget(_rawImage);
+                Assert.That(ReferenceEquals(_uiImage.image, null), Is.True,
+                    "Retargeting should clear a destroyed SDK-owned texture from UI Toolkit image to true CLR null.");
+            }
+            finally
+            {
+                receiveTrack?.Dispose();
+                receiveMedia?.Dispose();
+                receiveSource.Dispose();
+            }
+        }
+
+        [Test]
+        public void When_second_track_binds_raw_image_expect_first_track_revoked_and_cannot_overwrite_or_clear()
+        {
+            var otherSource = CreateTexture(192, 108);
+            VideoStreamTrack otherMedia = null;
+            StreamVideoTrack otherTrack = null;
+            try
+            {
+                otherMedia = new VideoStreamTrack(otherSource);
+                otherTrack = new StreamVideoTrack(otherMedia);
+
+                _track.SetRenderTarget(_rawImage);
+                _track.Update();
+                Assert.That(_rawImage.texture, Is.SameAs(_mediaTrack.Texture),
+                    "Precondition: first track renders into RawImage.");
+
+                otherTrack.SetRenderTarget(_rawImage);
+                Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                    "Taking over RawImage should revoke the first track and clear its SDK-owned texture.");
+
+                _track.Update();
+                Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                    "Revoked first track must not write to RawImage after takeover.");
+
+                otherTrack.Update();
+                Assert.That(_rawImage.texture, Is.SameAs(otherMedia.Texture),
+                    "Second track should render into RawImage after takeover.");
+
+                _track.Update();
+                Assert.That(_rawImage.texture, Is.SameAs(otherMedia.Texture),
+                    "Revoked first track must not overwrite the second track's texture on RawImage.");
+
+                _track.Dispose();
+                _track = null;
+                Assert.That(_rawImage.texture, Is.SameAs(otherMedia.Texture),
+                    "Disposing the revoked first track must not clear the second track's texture on RawImage.");
+
+                otherTrack.Dispose();
+                otherTrack = null;
+                Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                    "Disposing the current owner should clear RawImage to true CLR null.");
+            }
+            finally
+            {
+                otherTrack?.Dispose();
+                otherMedia?.Dispose();
+                DestroyTexture(otherSource);
+            }
+        }
+
+        [Test]
+        public void When_second_track_binds_ui_toolkit_image_expect_first_track_revoked_and_cannot_overwrite_or_clear()
+        {
+            var otherSource = CreateTexture(192, 108);
+            VideoStreamTrack otherMedia = null;
+            StreamVideoTrack otherTrack = null;
+            try
+            {
+                otherMedia = new VideoStreamTrack(otherSource);
+                otherTrack = new StreamVideoTrack(otherMedia);
+
+                _track.SetRenderTarget(_uiImage);
+                _track.Update();
+                Assert.That(_uiImage.image, Is.SameAs(_mediaTrack.Texture),
+                    "Precondition: first track renders into UI Toolkit image.");
+
+                otherTrack.SetRenderTarget(_uiImage);
+                Assert.That(ReferenceEquals(_uiImage.image, null), Is.True,
+                    "Taking over UI Toolkit image should revoke the first track and clear its SDK-owned texture.");
+
+                _track.Update();
+                Assert.That(ReferenceEquals(_uiImage.image, null), Is.True,
+                    "Revoked first track must not write to UI Toolkit image after takeover.");
+
+                otherTrack.Update();
+                Assert.That(_uiImage.image, Is.SameAs(otherMedia.Texture),
+                    "Second track should render into UI Toolkit image after takeover.");
+
+                _track.Update();
+                Assert.That(_uiImage.image, Is.SameAs(otherMedia.Texture),
+                    "Revoked first track must not overwrite the second track's texture on UI Toolkit image.");
+
+                _track.Dispose();
+                _track = null;
+                Assert.That(_uiImage.image, Is.SameAs(otherMedia.Texture),
+                    "Disposing the revoked first track must not clear the second track's texture on UI Toolkit image.");
+
+                otherTrack.Dispose();
+                otherTrack = null;
+                Assert.That(ReferenceEquals(_uiImage.image, null), Is.True,
+                    "Disposing the current owner should clear UI Toolkit image to true CLR null.");
+            }
+            finally
+            {
+                otherTrack?.Dispose();
+                otherMedia?.Dispose();
+                DestroyTexture(otherSource);
+            }
+        }
+
+        [Test]
+        public void When_screenshare_track_binds_camera_track_target_expect_camera_track_revoked()
+        {
+            var screenSource = CreateTexture(192, 108);
+            VideoStreamTrack screenMedia = null;
+            StreamScreenShareTrack screenTrack = null;
+            try
+            {
+                screenMedia = new VideoStreamTrack(screenSource);
+                screenTrack = new StreamScreenShareTrack(screenMedia);
+
+                _track.SetRenderTarget(_rawImage);
+                _track.Update();
+                screenTrack.SetRenderTarget(_rawImage);
+                screenTrack.Update();
+                _track.Update();
+
+                Assert.That(_rawImage.texture, Is.SameAs(screenMedia.Texture),
+                    "Screen-share track taking over a camera track's RawImage should revoke the camera track.");
+
+                _track.SetRenderTarget(_uiImage);
+                _track.Update();
+                screenTrack.SetRenderTarget(_uiImage);
+                Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                    "Retargeting the screen-share track to UI Toolkit image should clear its previous RawImage.");
+
+                screenTrack.Update();
+                _track.Update();
+                Assert.That(_uiImage.image, Is.SameAs(screenMedia.Texture),
+                    "Screen-share track taking over a camera track's UI Toolkit image should revoke the camera track.");
+            }
+            finally
+            {
+                screenTrack?.Dispose();
+                screenMedia?.Dispose();
+                DestroyTexture(screenSource);
+            }
+        }
+
+        [Test]
+        public void When_second_track_binds_target_with_app_fallback_expect_fallback_preserved()
+        {
+            var fallback = new Texture2D(16, 16);
+            var otherSource = CreateTexture(192, 108);
+            VideoStreamTrack otherMedia = null;
+            StreamVideoTrack otherTrack = null;
+            try
+            {
+                otherMedia = new VideoStreamTrack(otherSource);
+                otherTrack = new StreamVideoTrack(otherMedia);
+
+                _rawImage.texture = fallback;
+                _track.SetRenderTarget(_rawImage);
+                otherTrack.SetRenderTarget(_rawImage);
+                _track.Update();
+                Assert.That(_rawImage.texture, Is.SameAs(fallback),
+                    "Revoking a track that has not written its texture should not clear an application fallback on RawImage.");
+
+                _uiImage.image = fallback;
+                _track.SetRenderTarget(_uiImage);
+                otherTrack.SetRenderTarget(_uiImage);
+                _track.Update();
+                Assert.That(_uiImage.image, Is.SameAs(fallback),
+                    "Revoking a track that has not written its texture should not clear an application fallback on UI Toolkit image.");
+            }
+            finally
+            {
+                otherTrack?.Dispose();
+                otherMedia?.Dispose();
+                DestroyTexture(otherSource);
+                Object.DestroyImmediate(fallback);
+            }
         }
 
         [Test]
@@ -147,8 +483,112 @@ namespace StreamVideo.Tests.Editor
             _track.Dispose();
             _track = null;
 
-            Assert.That(_uiImage.image, Is.Null,
-                "Dispose should clear the UI Toolkit image when it still shows this track's texture.");
+            Assert.That(ReferenceEquals(_uiImage.image, null), Is.True,
+                "Dispose should clear the UI Toolkit image to true CLR null when it still shows this track's live texture.");
+        }
+
+        [Test]
+        public void When_track_disposed_with_live_texture_expect_raw_image_cleared()
+        {
+            _track.SetRenderTarget(_rawImage);
+            _track.Update();
+            Assert.That(_rawImage.texture, Is.SameAs(_mediaTrack.Texture),
+                "Precondition: RawImage shows this track's live texture before dispose.");
+
+            _track.Dispose();
+            _track = null;
+
+            Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                "Dispose should clear RawImage to true CLR null when it still shows this track's live texture.");
+        }
+
+        [Test]
+        public void When_track_disposed_with_app_fallback_expect_fallback_preserved()
+        {
+            var fallback = new Texture2D(16, 16);
+            var otherSource = CreateTexture(192, 108);
+            VideoStreamTrack otherMedia = null;
+            StreamVideoTrack otherTrack = null;
+            try
+            {
+                otherMedia = new VideoStreamTrack(otherSource);
+                otherTrack = new StreamVideoTrack(otherMedia);
+
+                _track.SetRenderTarget(_rawImage);
+                _track.Update();
+                _rawImage.texture = fallback;
+                _track.Dispose();
+                _track = null;
+
+                Assert.That(_rawImage.texture, Is.SameAs(fallback),
+                    "Dispose should not clear an application fallback texture on RawImage.");
+
+                otherTrack.SetRenderTarget(_uiImage);
+                otherTrack.Update();
+                _uiImage.image = fallback;
+                otherTrack.Dispose();
+                otherTrack = null;
+
+                Assert.That(_uiImage.image, Is.SameAs(fallback),
+                    "Dispose should not clear an application fallback texture on UI Toolkit image.");
+            }
+            finally
+            {
+                otherTrack?.Dispose();
+                otherMedia?.Dispose();
+                DestroyTexture(otherSource);
+                Object.DestroyImmediate(fallback);
+            }
+        }
+
+        [Test]
+        public void When_track_disposed_after_raw_image_destroyed_expect_no_exception()
+        {
+            _track.SetRenderTarget(_rawImage);
+            _track.Update();
+            Object.DestroyImmediate(_rawHost);
+            _rawHost = null;
+            _rawImage = null;
+
+            Assert.DoesNotThrow(() =>
+            {
+                _track.Dispose();
+                _track = null;
+            }, "Dispose should cleanly release ownership when the bound RawImage was already destroyed.");
+        }
+
+        [Test]
+        public void When_set_render_target_after_dispose_expect_ignored_and_live_owner_kept()
+        {
+            var otherSource = CreateTexture(192, 108);
+            VideoStreamTrack otherMedia = null;
+            StreamVideoTrack otherTrack = null;
+            try
+            {
+                otherMedia = new VideoStreamTrack(otherSource);
+                otherTrack = new StreamVideoTrack(otherMedia);
+
+                otherTrack.SetRenderTarget(_rawImage);
+                otherTrack.Update();
+
+                _track.Dispose();
+                _track.SetRenderTarget(_rawImage);
+                _track.Update();
+
+                Assert.That(_rawImage.texture, Is.SameAs(otherMedia.Texture),
+                    "Calling SetRenderTarget on a disposed track must not revoke or overwrite a live owner.");
+
+                otherTrack.Dispose();
+                otherTrack = null;
+                Assert.That(ReferenceEquals(_rawImage.texture, null), Is.True,
+                    "Live owner should retain ownership and clear RawImage on dispose.");
+            }
+            finally
+            {
+                otherTrack?.Dispose();
+                otherMedia?.Dispose();
+                DestroyTexture(otherSource);
+            }
         }
 
         [Test]

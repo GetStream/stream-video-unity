@@ -79,9 +79,15 @@ namespace StreamVideo.Core.StatefulModels
         /// </summary>
         bool IsLocalParticipant { get; }
         IStreamVideoUser User { get; set; }
-        IStreamTrack VideoTrack { get; } //StreamTOdo: change to IVideoStreamTrack
-        IStreamTrack AudioTrack { get; }
-        IStreamTrack ScreenShareTrack { get; }
+        StreamVideoTrack VideoTrack { get; }
+        StreamAudioTrack AudioTrack { get; }
+        StreamScreenShareTrack ScreenShareTrack { get; }
+
+        /// <summary>
+        /// Remote screenshare audio, when the publisher sent <c>TRACK_TYPE_SCREEN_SHARE_AUDIO</c>.
+        /// Null until that stream arrives. Playback is independent of <see cref="AudioTrack"/>.
+        /// </summary>
+        StreamScreenShareAudioTrack ScreenShareAudioTrack { get; }
         DateTimeOffset JoinedAt { get; }
         float AudioLevel { get; }
         bool IsSpeaking { get; }

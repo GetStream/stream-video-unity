@@ -6,6 +6,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using StreamVideo.Core.BackgroundFilters;
@@ -546,6 +547,19 @@ namespace StreamVideo.Core.LowLevelClient
             Tracer?.Trace(PeerConnectionTraceKey.OnNegotiationNeeded, null);
         }
 
+        internal RTCRtpReceiver TryGetVideoReceiver(VideoStreamTrack track)
+        {
+            if (track == null)
+            {
+                return null;
+            }
+
+            return _videoReceivers.TryGetValue(track, out var receiver) ? receiver : null;
+        }
+
+        private readonly ConditionalWeakTable<VideoStreamTrack, RTCRtpReceiver> _videoReceivers =
+            new ConditionalWeakTable<VideoStreamTrack, RTCRtpReceiver>();
+
         private void OnTrack(RTCTrackEvent trackEvent)
         {
             try
@@ -553,6 +567,12 @@ namespace StreamVideo.Core.LowLevelClient
 #if STREAM_DEBUG_ENABLED
                 Logs.Warning($"[{PeerType}] OnTrack {trackEvent.Track.GetType().Name}, Id: {trackEvent.Track.Id}");
 #endif
+
+                if (trackEvent.Track is VideoStreamTrack receivedVideoTrack && trackEvent.Receiver != null)
+                {
+                    _videoReceivers.Remove(receivedVideoTrack);
+                    _videoReceivers.Add(receivedVideoTrack, trackEvent.Receiver);
+                }
 
                 var trackType = trackEvent.Track is AudioStreamTrack ? "audio" : "video";
                 var trackId = trackEvent.Track.Id;

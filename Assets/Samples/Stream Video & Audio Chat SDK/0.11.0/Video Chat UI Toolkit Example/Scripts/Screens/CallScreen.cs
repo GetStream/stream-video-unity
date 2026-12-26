@@ -6,13 +6,10 @@ using StreamVideo.Core;
 using StreamVideo.Core.DeviceManagers;
 using StreamVideo.Core.Models;
 using StreamVideo.Core.StatefulModels;
-using StreamVideo.Core.StatefulModels.Tracks;
 using StreamVideo.ExampleProject.UIToolkit.Views;
 using UnityEngine;
 using UnityEngine.UIElements;
 using Debug = UnityEngine.Debug;
-using Object = UnityEngine.Object;
-using RawImage = UnityEngine.UI.RawImage;
 
 namespace StreamVideo.ExampleProject.UIToolkit.Screens
 {
@@ -225,9 +222,8 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private Vector2 _lastStageSize;
         private Vector2 _lastCallStageSize;
 
-        private GameObject _screenShareTargetHost;
-        private RawImage _screenShareTarget;
-        private StreamScreenShareTrack _boundScreenShareTrack;
+        private IStreamVideoCallParticipant _boundScreenShareParticipant;
+        private IDisposable _screenShareBinding;
 
         private void Unbind()
         {
@@ -410,27 +406,18 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             {
                 SetPresenting(false);
                 ClearScreenShareBinding();
-                _screenShareSurface.SetSource(null, 0);
                 return;
             }
 
             SetPresenting(true);
             _screenShareLabel.text = GetDisplayName(sharer) + " presenting";
 
-            var track = sharer.ScreenShareTrack;
-            if (!ReferenceEquals(track, _boundScreenShareTrack))
+            if (!ReferenceEquals(sharer, _boundScreenShareParticipant))
             {
-                // Destroy the previous RawImage so the old track stops writing into the shared surface.
                 ClearScreenShareBinding();
-                _boundScreenShareTrack = track;
-                if (track != null)
-                {
-                    track.SetRenderTarget(GetOrCreateScreenShareTarget());
-                }
+                _boundScreenShareParticipant = sharer;
+                _screenShareBinding = sharer.SetScreenShareRenderTarget(_screenShareSurface.TargetImage);
             }
-
-            var texture = track != null && _screenShareTarget != null ? _screenShareTarget.texture : null;
-            _screenShareSurface.SetSource(texture, 0);
         }
 
         private void SetPresenting(bool isPresenting)
@@ -466,7 +453,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _sharingBanner.AddToClassList(HiddenClass);
             _screenShareLabel.EnableInClassList(ScreenShareLabelBelowBannerClass, false);
             SetPresenting(false);
-            _screenShareSurface.SetSource(null, 0);
+            ClearScreenShareBinding();
         }
 
         private async void OnShareClicked()
@@ -520,33 +507,11 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             }
         }
 
-        /// <summary>
-        /// <see cref="StreamScreenShareTrack"/> writes the received texture into a uGUI <see cref="RawImage"/>.
-        /// UI Toolkit has no RawImage, so we keep an inactive one as a texture holder and read the texture from it every frame.
-        /// </summary>
-        private RawImage GetOrCreateScreenShareTarget()
-        {
-            if (_screenShareTarget != null)
-            {
-                return _screenShareTarget;
-            }
-
-            _screenShareTargetHost = new GameObject("ScreenShare", typeof(RectTransform));
-            _screenShareTargetHost.SetActive(false);
-            _screenShareTargetHost.transform.SetParent(App.transform, worldPositionStays: false);
-            _screenShareTarget = _screenShareTargetHost.AddComponent<RawImage>();
-            return _screenShareTarget;
-        }
-
         private void ClearScreenShareBinding()
         {
-            _boundScreenShareTrack = null;
-            if (_screenShareTargetHost != null)
-            {
-                Object.Destroy(_screenShareTargetHost);
-                _screenShareTargetHost = null;
-                _screenShareTarget = null;
-            }
+            _screenShareBinding?.Dispose();
+            _screenShareBinding = null;
+            _boundScreenShareParticipant = null;
         }
 
         private static string GetDisplayName(IStreamVideoCallParticipant participant)

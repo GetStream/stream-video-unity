@@ -4,6 +4,8 @@ using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.Models.Sfu;
 using StreamVideo.Core.State;
 using StreamVideo.Core.StatefulModels.Tracks;
+using UnityEngine;
+using UnityEngine.UI;
 
 namespace StreamVideo.Core.StatefulModels
 {
@@ -127,5 +129,92 @@ namespace StreamVideo.Core.StatefulModels
         /// </summary>
         /// <param name="enabled">If enabled, the audio stream will be requested from the server</param>
         void SetIncomingAudioEnabled(bool enabled);
+
+        /// <summary>
+        /// Binds this participant's camera video (local preview or remote camera) to a uGUI <see cref="RawImage"/>.
+        /// </summary>
+        /// <remarks>
+        /// Call from the Unity main thread and dispose the returned handle when the view is no longer needed.
+        /// Valid before or after a track arrives. While the binding is active, the SDK owns
+        /// <see cref="RawImage.texture"/> and <see cref="Behaviour.enabled"/> on rendering state transitions:
+        /// when no valid video frame is available or the publisher turns video off, the SDK clears any SDK-owned
+        /// texture and disables the <see cref="RawImage"/> (or restores an application-provided fallback texture and
+        /// its initial enabled state captured at bind time). When the Stream Server (SFU) pauses an enabled remote
+        /// stream, the last valid rendered frame stays visible until delivery resumes; publisher-off takes precedence
+        /// over server pause. Rebinds replacement tracks automatically across fast reconnects, SFU migrations, and
+        /// full rejoins where this participant keeps its <see cref="SessionId"/>; if a participant rejoins with a new
+        /// <see cref="SessionId"/> (including the local participant on full rejoin), bind the new participant from
+        /// <see cref="IStreamCall.ParticipantJoined"/>. Each target has one active owner across participant-level and
+        /// direct track-level bindings; the latest claim wins.
+        /// </remarks>
+        /// <param name="targetImage">Target <see cref="RawImage"/> that receives camera video. Must not be null or destroyed.</param>
+        /// <returns>An <see cref="IDisposable"/> handle that releases only the binding created by this call.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="targetImage"/> is null or destroyed.</exception>
+        /// <exception cref="ObjectDisposedException">This participant has been disposed.</exception>
+        IDisposable SetVideoRenderTarget(RawImage targetImage);
+
+        /// <summary>
+        /// Binds this participant's camera video (local preview or remote camera) to a UI Toolkit
+        /// <see cref="UnityEngine.UIElements.Image"/>.
+        /// </summary>
+        /// <remarks>
+        /// Call from the Unity main thread and dispose the returned handle when the view is permanently removed or
+        /// recycled. Sets <see cref="UnityEngine.UIElements.Image.image"/> to <c>null</c> (or restores a captured
+        /// application fallback texture) when no valid video frame is available, assigns the live texture once a
+        /// fresh frame is ready, and triggers repaint invalidation on in-place preview dimension changes without
+        /// modifying layout, styling, scale mode, or visibility. Publisher-off clears SDK-owned video; SFU pause holds
+        /// the last valid frame. Rebinds replacement tracks automatically whenever this participant keeps its
+        /// <see cref="SessionId"/>; when a participant rejoins with a new <see cref="SessionId"/>, bind the new
+        /// participant from <see cref="IStreamCall.ParticipantJoined"/>.
+        /// </remarks>
+        /// <param name="targetImage">Target <see cref="UnityEngine.UIElements.Image"/> that receives camera video. Must not be null.</param>
+        /// <returns>An <see cref="IDisposable"/> handle that releases only the binding created by this call.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="targetImage"/> is null.</exception>
+        /// <exception cref="ObjectDisposedException">This participant has been disposed.</exception>
+        IDisposable SetVideoRenderTarget(UnityEngine.UIElements.Image targetImage);
+
+        /// <summary>
+        /// Binds this participant's screen-share video to a uGUI <see cref="RawImage"/>.
+        /// </summary>
+        /// <remarks>
+        /// Independent of camera video binding. Follows the same rendering, ownership, fallback, and reconnect rules
+        /// as <see cref="SetVideoRenderTarget(RawImage)"/>. For the local participant, where local screen-share
+        /// preview textures are not exposed, the target remains in its empty/fallback state.
+        /// </remarks>
+        /// <param name="targetImage">Target <see cref="RawImage"/> that receives screen-share video. Must not be null or destroyed.</param>
+        /// <returns>An <see cref="IDisposable"/> handle that releases only the binding created by this call.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="targetImage"/> is null or destroyed.</exception>
+        /// <exception cref="ObjectDisposedException">This participant has been disposed.</exception>
+        IDisposable SetScreenShareRenderTarget(RawImage targetImage);
+
+        /// <summary>
+        /// Binds this participant's screen-share video to a UI Toolkit <see cref="UnityEngine.UIElements.Image"/>.
+        /// </summary>
+        /// <remarks>
+        /// Independent of camera video binding. Follows the same rendering, ownership, fallback, and reconnect rules
+        /// as <see cref="SetVideoRenderTarget(UnityEngine.UIElements.Image)"/>. For the local participant, where local
+        /// screen-share preview textures are not exposed, the target remains in its empty/fallback state.
+        /// </remarks>
+        /// <param name="targetImage">Target <see cref="UnityEngine.UIElements.Image"/> that receives screen-share video. Must not be null.</param>
+        /// <returns>An <see cref="IDisposable"/> handle that releases only the binding created by this call.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="targetImage"/> is null.</exception>
+        /// <exception cref="ObjectDisposedException">This participant has been disposed.</exception>
+        IDisposable SetScreenShareRenderTarget(UnityEngine.UIElements.Image targetImage);
+
+        /// <summary>
+        /// Binds a remote participant's microphone audio to a Unity <see cref="AudioSource"/>.
+        /// </summary>
+        /// <remarks>
+        /// Call from the Unity main thread and dispose the returned handle when the view is no longer needed.
+        /// Automatically binds the audio track when it arrives and rebinds replacement tracks on the same
+        /// <see cref="AudioSource"/> without modifying app-owned volume, spatial blend, mixer routing, or unrelated
+        /// clips. For the local participant, returns a valid no-op disposable without touching the
+        /// <see cref="AudioSource"/> or looping microphone audio locally.
+        /// </remarks>
+        /// <param name="targetAudioSource">Target <see cref="AudioSource"/> for remote playback. Must not be null or destroyed.</param>
+        /// <returns>An <see cref="IDisposable"/> handle that releases only the binding created by this call.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="targetAudioSource"/> is null or destroyed.</exception>
+        /// <exception cref="ObjectDisposedException">This participant has been disposed.</exception>
+        IDisposable SetAudioSourceTarget(AudioSource targetAudioSource);
     }
 }

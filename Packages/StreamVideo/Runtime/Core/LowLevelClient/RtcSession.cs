@@ -21,6 +21,7 @@ using StreamVideo.Core.Models;
 using StreamVideo.Core.Models.Sfu;
 using StreamVideo.Core.State.Caches;
 using StreamVideo.Core.StatefulModels;
+using StreamVideo.Core.StatefulModels.MediaBinding;
 using StreamVideo.Core.StatefulModels.Tracks;
 using StreamVideo.Core.Utils;
 using StreamVideo.Libs.Logs;
@@ -122,8 +123,14 @@ namespace StreamVideo.Core.LowLevelClient
                 }
 
                 _publisherVideoTrackIsEnabled = value;
+                if (!IsPublisherVideoPublished)
+                {
+                    LocalPreview.InvalidateFrame();
+                }
+
                 ApplyPublisherVideoOutputState();
                 PublisherVideoTrackIsEnabledChanged?.Invoke(value);
+                LocalPreviewStateChanged?.Invoke();
             }
         }
 
@@ -146,6 +153,11 @@ namespace StreamVideo.Core.LowLevelClient
         /// Raised when <see cref="IsPublisherVideoPublished"/> changes due to <see cref="SetPublisherVideoSuspended"/>.
         /// </summary>
         internal event Action PublisherVideoSuspendedChanged;
+
+        /// <summary>
+        /// Raised when local camera preview availability, enabled state, or dimensions change.
+        /// </summary>
+        internal event Action LocalPreviewStateChanged;
 
         internal bool IsPublisherAudioPublished
             => _publisherAudioTrackIsEnabled && !_publisherAudioSuspended;
@@ -198,9 +210,15 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
+            if (!IsPublisherVideoPublished)
+            {
+                LocalPreview.InvalidateFrame();
+            }
+
             ApplyPublisherVideoOutputState();
             UpdateBackgroundFilterState();
             PublisherVideoSuspendedChanged?.Invoke();
+            LocalPreviewStateChanged?.Invoke();
 
             // A FAST reconnect during suspension skips the suspended track
             TryCreateMissingPublisherTracks(audio: false, video: true);
@@ -325,7 +343,9 @@ namespace StreamVideo.Core.LowLevelClient
 
                 if (prev != _videoInput)
                 {
+                    LocalPreview.InvalidateFrame();
                     VideoInputChanged?.Invoke(value);
+                    LocalPreviewStateChanged?.Invoke();
                 }
             }
         }
@@ -379,6 +399,7 @@ namespace StreamVideo.Core.LowLevelClient
             _statsSender = new WebRtcStatsSender(this, statsCollector, _timeService, _logs);
             BackgroundFilterController = new BackgroundFilterController(_logs);
             PublisherVideoTrackIsEnabledChanged += OnBackgroundFilterVideoEnabledChanged;
+            LocalPreview.FrameStateChanged += OnLocalPreviewFrameStateChanged;
 
             //StreamTodo: enable this only if a special mode e.g. compiler flag 
 #if STREAM_AUDIO_BENCHMARK_ENABLED
@@ -400,6 +421,7 @@ namespace StreamVideo.Core.LowLevelClient
             StopAsync("Video Client is being disposed").LogIfFailed();
 
             PublisherVideoTrackIsEnabledChanged -= OnBackgroundFilterVideoEnabledChanged;
+            LocalPreview.FrameStateChanged -= OnLocalPreviewFrameStateChanged;
             BackgroundFilterController?.Dispose();
             LocalPreview.Dispose();
 
@@ -1528,6 +1550,14 @@ namespace StreamVideo.Core.LowLevelClient
                 CallState = CallingState.Left;
                 if (ActiveCall != null)
                 {
+                    if (ActiveCall.Participants != null)
+                    {
+                        foreach (StreamVideoCallParticipant participant in ActiveCall.Participants)
+                        {
+                            participant.ReleaseMediaBindings();
+                        }
+                    }
+
                     ActiveCall.DetachBackgroundFilterEvents();
                     ActiveCall = null;
                 }
@@ -4491,7 +4521,17 @@ namespace StreamVideo.Core.LowLevelClient
 
             foreach (var track in mediaStream.GetTracks())
             {
-                participant.SetTrack(trackType, track, out var streamTrack);
+                IRemoteVideoFrameReadinessProbe probe = null;
+                if (track is VideoStreamTrack receivedVideoTrack)
+                {
+                    var receiver = Subscriber?.TryGetVideoReceiver(receivedVideoTrack);
+                    if (receiver != null)
+                    {
+                        probe = new WebRtcReceiverFrameReadinessProbe(receiver);
+                    }
+                }
+
+                participant.SetTrack(trackType, track, out var streamTrack, probe);
                 ActiveCall.NotifyTrackAdded(participant, streamTrack);
             }
 
@@ -4700,8 +4740,21 @@ namespace StreamVideo.Core.LowLevelClient
 
         private void OnBackgroundFilterVideoEnabledChanged(bool isEnabled) => UpdateBackgroundFilterState();
 
+        internal void NotifyLocalCameraSourceChanged()
+        {
+            LocalPreview.InvalidateFrame();
+            LocalPreviewStateChanged?.Invoke();
+        }
+
+        private void OnLocalPreviewFrameStateChanged() => LocalPreviewStateChanged?.Invoke();
+
         private void UpdateLocalPreview()
         {
+            if (!IsPublisherVideoPublished)
+            {
+                return;
+            }
+
             var published = Publisher?.PublishedVideoTexture;
             LocalPreview.Render(VideoInput, published != null && published.IsCreated() ? published : null);
         }

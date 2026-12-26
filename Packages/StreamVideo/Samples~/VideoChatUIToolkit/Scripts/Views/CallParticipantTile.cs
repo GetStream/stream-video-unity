@@ -1,17 +1,15 @@
 using System;
-using System.Collections.Generic;
 using StreamVideo.Core;
 using StreamVideo.Core.StatefulModels;
-using StreamVideo.Core.StatefulModels.Tracks;
 using UnityEngine;
-using UnityEngine.UI;
 using UnityEngine.UIElements;
 using Object = UnityEngine.Object;
 
 namespace StreamVideo.ExampleProject.UIToolkit.Views
 {
     /// <summary>
-    /// Binds a call participant to a <see cref="ParticipantTileView"/>: renders video, plays audio, and shows the participant state.
+    /// Binds a call participant to a <see cref="ParticipantTileView"/>: renders camera video directly on the
+    /// UI Toolkit <see cref="Image"/>, plays remote audio, and updates participant metadata.
     /// </summary>
     internal sealed class CallParticipantTile : IDisposable
     {
@@ -25,30 +23,19 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
             _view = new ParticipantTileView(root);
             _view.SetName(GetDisplayName(participant));
 
-            // Tracks can be received before this tile is created (e.g. while joining the call)
-            foreach (var track in Participant.GetTracks())
-            {
-                HandleTrack(track);
-            }
+            // Bind camera video (local preview or remote camera) directly to the UI Toolkit Image.
+            _videoBinding = Participant.SetVideoRenderTarget(_view.VideoImage);
 
-            Participant.TrackAdded += OnTrackAdded;
+            // Bind remote audio (safe no-op for the local participant).
+            _audioSourceHost = new GameObject("Audio: " + Participant.UserId);
+            _audioSourceHost.transform.SetParent(_app.transform, worldPositionStays: false);
+            _audioBinding = Participant.SetAudioSourceTarget(_audioSourceHost.AddComponent<AudioSource>());
         }
 
         public void Update(bool highlightSpeaker)
         {
-            if (Participant.IsLocalParticipant)
+            if (!Participant.IsLocalParticipant)
             {
-                var client = _app.Client;
-                // Preview is already upright. It stays 16x16 until the camera delivers a frame.
-                var preview = client.VideoDeviceManager.GetLocalPreviewTexture();
-                var hasFrame = preview != null && preview.width > 16 && preview.height > 16;
-                _view.SetVideo(hasFrame ? preview : null, 0, client.VideoDeviceManager.IsEnabled);
-            }
-            else
-            {
-                var texture = _videoTarget != null ? _videoTarget.texture : null;
-                // Frames are rotated upright before encoding, so received video needs no display rotation.
-                _view.SetVideo(texture, 0, Participant.IsVideoEnabled);
                 UpdateRequestedResolution();
             }
 
@@ -60,16 +47,15 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
 
         public void Dispose()
         {
-            Participant.TrackAdded -= OnTrackAdded;
+            _videoBinding?.Dispose();
+            _audioBinding?.Dispose();
+            _videoBinding = null;
+            _audioBinding = null;
 
             if (_audioSourceHost != null)
             {
                 Object.Destroy(_audioSourceHost);
-            }
-
-            if (_videoTargetHost != null)
-            {
-                Object.Destroy(_videoTargetHost);
+                _audioSourceHost = null;
             }
 
             Root.RemoveFromHierarchy();
@@ -77,67 +63,14 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
 
         private readonly VideoChatApp _app;
         private readonly ParticipantTileView _view;
-        private readonly HashSet<IStreamTrack> _processedTracks = new HashSet<IStreamTrack>();
 
+        private IDisposable _videoBinding;
+        private IDisposable _audioBinding;
         private GameObject _audioSourceHost;
-        private GameObject _videoTargetHost;
-        private RawImage _videoTarget;
         private Vector2Int _lastRequestedResolution;
 
         private static string GetDisplayName(IStreamVideoCallParticipant participant)
             => string.IsNullOrEmpty(participant.Name) ? participant.UserId : participant.Name;
-
-        private void OnTrackAdded(IStreamVideoCallParticipant participant, IStreamTrack track) => HandleTrack(track);
-
-        private void HandleTrack(IStreamTrack track)
-        {
-            if (!_processedTracks.Add(track))
-            {
-                return;
-            }
-
-            switch (track)
-            {
-                case StreamAudioTrack audioTrack:
-                    if (Participant.IsLocalParticipant)
-                    {
-                        return;
-                    }
-
-                    // A new track for the same participant can be received after reconnecting
-                    if (_audioSourceHost != null)
-                    {
-                        Object.Destroy(_audioSourceHost);
-                    }
-
-                    _audioSourceHost = new GameObject("Audio: " + Participant.UserId);
-                    _audioSourceHost.transform.SetParent(_app.transform, worldPositionStays: false);
-                    audioTrack.SetAudioSourceTarget(_audioSourceHost.AddComponent<AudioSource>());
-                    break;
-
-                case StreamVideoTrack videoTrack:
-                    videoTrack.SetRenderTarget(GetOrCreateVideoTarget());
-                    break;
-            }
-        }
-
-        /// <summary>
-        /// <see cref="StreamVideoTrack"/> writes the received texture into a uGUI <see cref="RawImage"/>.
-        /// UI Toolkit has no RawImage, so we keep an inactive one as a texture holder and read the texture from it every frame.
-        /// </summary>
-        private RawImage GetOrCreateVideoTarget()
-        {
-            if (_videoTarget != null)
-            {
-                return _videoTarget;
-            }
-
-            _videoTargetHost = new GameObject("Video: " + Participant.UserId, typeof(RectTransform));
-            _videoTargetHost.SetActive(false);
-            _videoTargetHost.transform.SetParent(_app.transform, worldPositionStays: false);
-            _videoTarget = _videoTargetHost.AddComponent<RawImage>();
-            return _videoTarget;
-        }
 
         /// <summary>
         /// Request the video resolution that matches the rendered size to save bandwidth

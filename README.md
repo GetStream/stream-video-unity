@@ -83,7 +83,7 @@ From the main thread, in this order:
 1. `StreamVideoClient.CreateDefaultClient`
 2. Connect with `ITokenProvider`
 3. `JoinCallAsync`
-4. Bind tracks with `GetTracks`, then `TrackAdded`
+4. Bind participant media with `SetVideoRenderTarget` / `SetScreenShareRenderTarget` / `SetAudioSourceTarget` (and dispose the returned handles when the view is removed)
 5. `RequestCapturePermissionAsync` on mobile devices before capture
 
 What this client does not do is listed in [Limits](https://getstream.io/video/docs/unity/guides/limits/).
@@ -97,12 +97,9 @@ var call = await client.JoinCallAsync(StreamCallType.Default, "my-call-id", crea
 
 foreach (var participant in call.Participants)
 {
-    foreach (var track in participant.GetTracks())
-    {
-        BindTrack(participant, track);
-    }
-
-    participant.TrackAdded += BindTrack;
+    // Give each participant its own RawImage; dispose the handle when its view is destroyed or recycled
+    var participantImage = CreateParticipantRawImage(participant);
+    _bindings.Add(participant.SetVideoRenderTarget(participantImage));
 }
 
 await client.VideoDeviceManager.RequestCapturePermissionAsync();

@@ -551,6 +551,115 @@ namespace StreamVideo.Tests.Editor
                 "A cancelled Android route restart must not restart audio devices.");
         }
 
+        [UnityTest]
+        public IEnumerator When_android_bt_headset_becomes_ready_after_polling_expect_restart_waits_for_readiness()
+        {
+            _backend.HeadsetAttached = true;
+            var readyChecks = 0;
+            _backend.IsRouteReadyHandler = route =>
+            {
+                Assert.That(route, Is.EqualTo(AudioOutputRoute.Headset));
+                readyChecks++;
+                return readyChecks >= 4;
+            };
+
+            var observedDelays = new List<int>();
+            var pendingGates = new Queue<TaskCompletionSource<bool>>();
+            _androidManager = CreateAndroidPollingManager(_backend, (ms, ct) =>
+            {
+                observedDelays.Add(ms);
+                var tcs = new TaskCompletionSource<bool>();
+                ct.Register(() => tcs.TrySetCanceled(ct));
+                pendingGates.Enqueue(tcs);
+                return tcs.Task;
+            });
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Headset);
+
+            // First 3 polls return not-ready (300ms elapsed); restart must not fire yet.
+            for (var i = 0; i < 3; i++)
+            {
+                Assert.That(_rtcSession.RestartCount, Is.EqualTo(0),
+                    "Restart must wait while Bluetooth SCO is still negotiating.");
+                Assert.That(pendingGates, Has.Count.EqualTo(1));
+                pendingGates.Dequeue().SetResult(true);
+                yield return null;
+            }
+
+            // On the 4th check the route reports ready and enters the post-ready settle wait.
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(0),
+                "Restart must wait for the post-ready settle window.");
+            Assert.That(pendingGates, Has.Count.EqualTo(1));
+            pendingGates.Dequeue().SetResult(true);
+            yield return null;
+
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(1),
+                "Restart must run once after Bluetooth route readiness and settle complete.");
+            Assert.That(observedDelays, Is.EqualTo(new[]
+            {
+                StreamAudioDeviceManager.AndroidRoutePollIntervalMs,
+                StreamAudioDeviceManager.AndroidRoutePollIntervalMs,
+                StreamAudioDeviceManager.AndroidRoutePollIntervalMs,
+                StreamAudioDeviceManager.AndroidRoutePostReadySettleMs,
+            }));
+        }
+
+        [UnityTest]
+        public IEnumerator When_android_route_never_reports_ready_expect_bounded_timeout_then_restart()
+        {
+            _backend.HeadsetAttached = true;
+            _backend.IsRouteReadyHandler = _ => false;
+
+            var pollCount = 0;
+            _androidManager = CreateAndroidPollingManager(_backend, (ms, ct) =>
+            {
+                pollCount++;
+                return Task.CompletedTask;
+            });
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Headset);
+            yield return null;
+
+            var expectedPolls = StreamAudioDeviceManager.AndroidRouteReadyTimeoutMs
+                                / StreamAudioDeviceManager.AndroidRoutePollIntervalMs;
+            Assert.That(pollCount, Is.EqualTo(expectedPolls + 1),
+                "Polling must stop after the bounded readiness timeout plus one settle delay.");
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(1),
+                "Restart must still run once after the bounded readiness timeout expires.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_disposed_while_polling_android_route_readiness_expect_cancelled_without_restart()
+        {
+            _backend.HeadsetAttached = true;
+            _backend.IsRouteReadyHandler = _ => false;
+
+            var cancelled = false;
+            var gate = new TaskCompletionSource<bool>();
+            _androidManager = CreateAndroidPollingManager(_backend, (ms, ct) =>
+            {
+                ct.Register(() =>
+                {
+                    cancelled = true;
+                    gate.TrySetCanceled(ct);
+                });
+                return gate.Task;
+            });
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Headset);
+            _androidManager.Dispose();
+            _androidManager = null;
+            yield return null;
+
+            Assert.That(cancelled, Is.True,
+                "Disposing while polling Android route readiness must cancel the poll wait.");
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(0),
+                "Cancelled readiness polling must not restart audio devices.");
+        }
+
         [Test]
         public void When_editor_backend_expect_speaker_only_and_other_routes_ignored()
         {
@@ -595,6 +704,21 @@ namespace StreamVideo.Tests.Editor
                 () => true,
                 restartDelay);
 
+        private StreamAudioDeviceManager CreateAndroidPollingManager(
+            IAudioOutputRouteBackend backend,
+            Func<int, CancellationToken, Task> pollDelay)
+            => new StreamAudioDeviceManager(
+                _rtcSession,
+                _client,
+                _logs,
+                new SilentMicrophoneAdapter(),
+                () => 0f,
+                () => false,
+                backend,
+                () => true,
+                androidRouteRestartDelay: null,
+                androidRoutePollDelay: pollDelay);
+
         private sealed class SpyRtcSession : RtcSession
         {
             public int RestartCount { get; private set; }
@@ -626,6 +750,8 @@ namespace StreamVideo.Tests.Editor
 
             public bool ApplyReturnsChanged { get; set; } = true;
 
+            public Func<AudioOutputRoute, bool> IsRouteReadyHandler { get; set; }
+
             public AudioOutputRoute LastApplied { get; private set; } = AudioOutputRoute.Speaker;
 
             public int ApplyCount { get; private set; }
@@ -644,6 +770,9 @@ namespace StreamVideo.Tests.Editor
                 ApplyCount++;
                 return ApplyReturnsChanged;
             }
+
+            public bool IsRouteReady(AudioOutputRoute route)
+                => IsRouteReadyHandler == null || IsRouteReadyHandler(route);
 
             public void Reset()
             {

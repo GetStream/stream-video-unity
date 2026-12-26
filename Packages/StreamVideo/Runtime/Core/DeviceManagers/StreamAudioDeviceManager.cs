@@ -307,7 +307,7 @@ namespace StreamVideo.Core.DeviceManagers
             if (_shouldRestartAndroidAudioAfterRouteChange()
                 && ApplyRouteToBackend(_selectedOutputRoute))
             {
-                RestartAndroidAudioAfterRouteChange();
+                RestartAndroidAudioAfterRouteChange(_selectedOutputRoute);
             }
         }
 
@@ -334,7 +334,8 @@ namespace StreamVideo.Core.DeviceManagers
             Func<bool> hasActiveAudioTrack = null,
             IAudioOutputRouteBackend outputRouteBackend = null,
             Func<bool> shouldRestartAndroidAudioAfterRouteChange = null,
-            Func<CancellationToken, Task> androidRouteRestartDelay = null)
+            Func<CancellationToken, Task> androidRouteRestartDelay = null,
+            Func<int, CancellationToken, Task> androidRoutePollDelay = null)
             : base(rtcSession, client, logs)
         {
             _microphone = microphone ?? throw new ArgumentNullException(nameof(microphone));
@@ -350,7 +351,8 @@ namespace StreamVideo.Core.DeviceManagers
                     return false;
 #endif
                 });
-            _androidRouteRestartDelay = androidRouteRestartDelay ?? (ct => Task.Delay(500, ct));
+            _androidRouteRestartDelay = androidRouteRestartDelay;
+            _androidRoutePollDelay = androidRoutePollDelay ?? ((ms, ct) => Task.Delay(ms, ct));
             _selectedOutputRoute = AudioOutputRoute.Speaker;
 
             RtcSession.PublisherAudioTrackIsEnabledChanged += OnPublisherAudioTrackIsEnabledChanged;
@@ -436,6 +438,11 @@ namespace StreamVideo.Core.DeviceManagers
         private readonly IAudioOutputRouteBackend _outputRouteBackend;
         private readonly Func<bool> _shouldRestartAndroidAudioAfterRouteChange;
         private readonly Func<CancellationToken, Task> _androidRouteRestartDelay;
+        private readonly Func<int, CancellationToken, Task> _androidRoutePollDelay;
+
+        internal const int AndroidRoutePollIntervalMs = 100;
+        internal const int AndroidRouteReadyTimeoutMs = 1500;
+        internal const int AndroidRoutePostReadySettleMs = 150;
         private AudioOutputRoute _selectedOutputRoute = AudioOutputRoute.Speaker;
         private bool _outputRouteExplicitlySelected;
         private bool _outputRouteDisposed;
@@ -514,7 +521,7 @@ namespace StreamVideo.Core.DeviceManagers
 
             if (restartAndroidAudio && routeChanged)
             {
-                RestartAndroidAudioAfterRouteChange();
+                RestartAndroidAudioAfterRouteChange(route);
             }
 
             if (raiseEvent && previous != route)
@@ -536,7 +543,7 @@ namespace StreamVideo.Core.DeviceManagers
             }
         }
 
-        private void RestartAndroidAudioAfterRouteChange()
+        private void RestartAndroidAudioAfterRouteChange(AudioOutputRoute route)
         {
             if (_outputRouteDisposed
                 || !_shouldRestartAndroidAudioAfterRouteChange()
@@ -549,17 +556,25 @@ namespace StreamVideo.Core.DeviceManagers
             var generation = ++_androidRouteRestartGeneration;
             var cts = new CancellationTokenSource();
             _androidRouteRestartCts = cts;
-            RestartAndroidAudioAfterRouteChangeAsync(generation, cts, cts.Token).LogIfFailed();
+            RestartAndroidAudioAfterRouteChangeAsync(route, generation, cts, cts.Token).LogIfFailed();
         }
 
         private async Task RestartAndroidAudioAfterRouteChangeAsync(
+            AudioOutputRoute route,
             int generation,
             CancellationTokenSource cts,
             CancellationToken cancellationToken)
         {
             try
             {
-                await _androidRouteRestartDelay(cancellationToken);
+                if (_androidRouteRestartDelay != null)
+                {
+                    await _androidRouteRestartDelay(cancellationToken);
+                }
+                else
+                {
+                    await WaitForAndroidRouteReadyAsync(route, cancellationToken);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -583,6 +598,36 @@ namespace StreamVideo.Core.DeviceManagers
             }
 
             RtcSession.RestartAudioDevicesAfterResume();
+        }
+
+        private async Task WaitForAndroidRouteReadyAsync(AudioOutputRoute route, CancellationToken cancellationToken)
+        {
+            var elapsedMs = 0;
+            while (elapsedMs < AndroidRouteReadyTimeoutMs)
+            {
+                if (IsRouteReadySafe(route))
+                {
+                    break;
+                }
+
+                await _androidRoutePollDelay(AndroidRoutePollIntervalMs, cancellationToken);
+                elapsedMs += AndroidRoutePollIntervalMs;
+            }
+
+            await _androidRoutePollDelay(AndroidRoutePostReadySettleMs, cancellationToken);
+        }
+
+        private bool IsRouteReadySafe(AudioOutputRoute route)
+        {
+            try
+            {
+                return _outputRouteBackend.IsRouteReady(route);
+            }
+            catch (Exception e)
+            {
+                Logs.Exception(e);
+                return true;
+            }
         }
 
         private void CancelPendingAndroidRouteRestart()

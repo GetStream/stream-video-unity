@@ -19,6 +19,8 @@ namespace StreamVideo.Core.DeviceManagers
 
         bool Apply(AudioOutputRoute route);
 
+        bool IsRouteReady(AudioOutputRoute route);
+
         void Reset();
     }
 
@@ -46,6 +48,8 @@ namespace StreamVideo.Core.DeviceManagers
 
         public bool Apply(AudioOutputRoute route) => false;
 
+        public bool IsRouteReady(AudioOutputRoute route) => true;
+
         public void Reset()
         {
         }
@@ -61,6 +65,9 @@ namespace StreamVideo.Core.DeviceManagers
 
         public bool Apply(AudioOutputRoute route)
             => NativeAudioDeviceManager.ApplyOutputRoute((int)route);
+
+        public bool IsRouteReady(AudioOutputRoute route)
+            => NativeAudioDeviceManager.IsOutputRouteReady((int)route);
 
         public void Reset()
             => NativeAudioDeviceManager.ResetOutputRoute();

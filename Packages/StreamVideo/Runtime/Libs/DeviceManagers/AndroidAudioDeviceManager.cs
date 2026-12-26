@@ -25,11 +25,19 @@ namespace StreamVideo.Libs.DeviceManagers
         
         /// <summary>
         /// Applies Speaker (0), Earpiece (1), or Headset (2) through <c>android.media.AudioManager</c>.
-        /// Returns true when <c>AudioManager</c> mode, speakerphone, or Bluetooth SCO state changed.
+        /// Uses <c>setCommunicationDevice</c> on Android 12+ (API 31+) with fallback to legacy
+        /// <c>setSpeakerphoneOn</c> / <c>startBluetoothSco</c> on API 23-30 or OEM failure.
+        /// Returns true when <c>AudioManager</c> routing state changed.
         /// Does not change microphone enumeration.
         /// </summary>
         public static bool ApplyOutputRoute(int route)
         {
+            if (route != OutputRouteSpeaker && route != OutputRouteEarpiece && route != OutputRouteHeadset)
+            {
+                Debug.LogError("[AndroidAudioDeviceManager] Unknown output route: " + route);
+                return false;
+            }
+
             try
             {
                 using (var audioManager = GetAudioManager())
@@ -40,71 +48,13 @@ namespace StreamVideo.Libs.DeviceManagers
                         return false;
                     }
 
-                    var currentMode = audioManager.Call<int>("getMode");
-                    var currentSpeakerphoneOn = audioManager.Call<bool>("isSpeakerphoneOn");
-                    var currentBluetoothScoOn = audioManager.Call<bool>("isBluetoothScoOn");
-
-                    var headset = QueryHeadsetKind(audioManager);
-                    int targetMode;
-                    bool targetSpeakerphoneOn;
-                    bool targetBluetoothScoOn;
-                    switch (route)
+                    if (GetSdkInt() >= ApiLevelCommunicationDevice
+                        && TryApplyCommunicationDeviceRoute(audioManager, route, out var modernRouteChanged))
                     {
-                        case OutputRouteSpeaker:
-                            targetMode = ModeNormal;
-                            targetSpeakerphoneOn = true;
-                            targetBluetoothScoOn = false;
-                            break;
-                        case OutputRouteEarpiece:
-                            targetMode = ModeInCommunication;
-                            targetSpeakerphoneOn = false;
-                            targetBluetoothScoOn = false;
-                            break;
-                        case OutputRouteHeadset:
-                            targetMode = ModeInCommunication;
-                            targetSpeakerphoneOn = false;
-                            targetBluetoothScoOn = headset == HeadsetKind.Bluetooth;
-                            break;
-                        default:
-                            Debug.LogError("[AndroidAudioDeviceManager] Unknown output route: " + route);
-                            return false;
+                        return modernRouteChanged;
                     }
 
-                    if (currentMode == targetMode
-                        && currentSpeakerphoneOn == targetSpeakerphoneOn
-                        && currentBluetoothScoOn == targetBluetoothScoOn)
-                    {
-                        return false;
-                    }
-
-                    switch (route)
-                    {
-                        case OutputRouteSpeaker:
-                            StopBluetoothSco(audioManager);
-                            audioManager.Call("setMode", ModeNormal);
-                            audioManager.Call("setSpeakerphoneOn", true);
-                            break;
-                        case OutputRouteEarpiece:
-                            StopBluetoothSco(audioManager);
-                            audioManager.Call("setSpeakerphoneOn", false);
-                            audioManager.Call("setMode", ModeInCommunication);
-                            break;
-                        case OutputRouteHeadset:
-                            audioManager.Call("setSpeakerphoneOn", false);
-                            if (targetBluetoothScoOn)
-                            {
-                                audioManager.Call("setMode", ModeInCommunication);
-                                StartBluetoothSco(audioManager);
-                            }
-                            else
-                            {
-                                StopBluetoothSco(audioManager);
-                                audioManager.Call("setMode", ModeInCommunication);
-                            }
-                            break;
-                    }
-
-                    return true;
+                    return ApplyLegacyOutputRoute(audioManager, route);
                 }
             }
             catch (Exception e)
@@ -115,8 +65,59 @@ namespace StreamVideo.Libs.DeviceManagers
         }
 
         /// <summary>
-        /// Clears Bluetooth SCO, speakerphone override, and communication mode without forcing
-        /// the loudspeaker on.
+        /// Returns true when Android's <c>AudioManager</c> reports the requested output route as active.
+        /// Used to avoid restarting native Oboe streams mid-transition while Bluetooth SCO is still negotiating.
+        /// </summary>
+        public static bool IsOutputRouteReady(int route)
+        {
+            try
+            {
+                using (var audioManager = GetAudioManager())
+                {
+                    if (audioManager == null)
+                    {
+                        return true;
+                    }
+
+                    if (GetSdkInt() >= ApiLevelCommunicationDevice
+                        && TryCheckCommunicationDeviceReady(audioManager, route, out var isReady))
+                    {
+                        return isReady;
+                    }
+
+                    var mode = audioManager.Call<int>("getMode");
+                    var speakerphoneOn = audioManager.Call<bool>("isSpeakerphoneOn");
+                    var bluetoothScoOn = audioManager.Call<bool>("isBluetoothScoOn");
+
+                    switch (route)
+                    {
+                        case OutputRouteSpeaker:
+                            return speakerphoneOn && !bluetoothScoOn;
+                        case OutputRouteEarpiece:
+                            return mode == ModeInCommunication && !speakerphoneOn && !bluetoothScoOn;
+                        case OutputRouteHeadset:
+                            var headset = QueryHeadsetKind(audioManager);
+                            if (headset == HeadsetKind.Bluetooth)
+                            {
+                                return mode == ModeInCommunication && bluetoothScoOn;
+                            }
+
+                            return mode == ModeInCommunication && !speakerphoneOn && !bluetoothScoOn;
+                        default:
+                            return true;
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Clears communication device, Bluetooth SCO, speakerphone override, and communication mode
+        /// without forcing the loudspeaker on.
         /// </summary>
         public static void ResetOutputRoute()
         {
@@ -127,6 +128,11 @@ namespace StreamVideo.Libs.DeviceManagers
                     if (audioManager == null)
                     {
                         return;
+                    }
+
+                    if (GetSdkInt() >= ApiLevelCommunicationDevice)
+                    {
+                        TryClearCommunicationDevice(audioManager);
                     }
 
                     StopBluetoothSco(audioManager);
@@ -285,8 +291,10 @@ namespace StreamVideo.Libs.DeviceManagers
         private const int OutputRouteSpeaker = 0;
         private const int OutputRouteEarpiece = 1;
         private const int OutputRouteHeadset = 2;
+        private const int ApiLevelCommunicationDevice = 31;
         private const int GetDevicesOutputs = 2;
         private const int TypeBuiltinEarpiece = 1;
+        private const int TypeBuiltinSpeaker = 2;
         private const int TypeWiredHeadset = 3;
         private const int TypeWiredHeadphones = 4;
         private const int TypeBluetoothSco = 7;
@@ -294,14 +302,336 @@ namespace StreamVideo.Libs.DeviceManagers
         private const int TypeUsbDevice = 11;
         private const int TypeUsbAccessory = 12;
         private const int TypeUsbHeadset = 22;
+        private const int TypeHearingAid = 23;
+        private const int TypeBleHeadset = 26;
+        private const int TypeBleSpeaker = 27;
         private const int ModeNormal = 0;
         private const int ModeInCommunication = 3;
+
+        private static int _cachedSdkInt = -1;
 
         private enum HeadsetKind
         {
             None,
             WiredOrUsb,
             Bluetooth
+        }
+
+        private static int GetSdkInt()
+        {
+            if (_cachedSdkInt >= 0)
+            {
+                return _cachedSdkInt;
+            }
+
+            try
+            {
+                using (var versionClass = new AndroidJavaClass("android.os.Build$VERSION"))
+                {
+                    _cachedSdkInt = versionClass.GetStatic<int>("SDK_INT");
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                _cachedSdkInt = 0;
+            }
+
+            return _cachedSdkInt;
+        }
+
+        private static bool ApplyLegacyOutputRoute(AndroidJavaObject audioManager, int route)
+        {
+            var currentMode = audioManager.Call<int>("getMode");
+            var currentSpeakerphoneOn = audioManager.Call<bool>("isSpeakerphoneOn");
+            var currentBluetoothScoOn = audioManager.Call<bool>("isBluetoothScoOn");
+
+            var headset = QueryHeadsetKind(audioManager);
+            int targetMode;
+            bool targetSpeakerphoneOn;
+            bool targetBluetoothScoOn;
+            switch (route)
+            {
+                case OutputRouteSpeaker:
+                    targetMode = ModeNormal;
+                    targetSpeakerphoneOn = true;
+                    targetBluetoothScoOn = false;
+                    break;
+                case OutputRouteEarpiece:
+                    targetMode = ModeInCommunication;
+                    targetSpeakerphoneOn = false;
+                    targetBluetoothScoOn = false;
+                    break;
+                case OutputRouteHeadset:
+                    targetMode = ModeInCommunication;
+                    targetSpeakerphoneOn = false;
+                    targetBluetoothScoOn = headset == HeadsetKind.Bluetooth;
+                    break;
+                default:
+                    return false;
+            }
+
+            if (currentMode == targetMode
+                && currentSpeakerphoneOn == targetSpeakerphoneOn
+                && currentBluetoothScoOn == targetBluetoothScoOn)
+            {
+                return false;
+            }
+
+            switch (route)
+            {
+                case OutputRouteSpeaker:
+                    StopBluetoothSco(audioManager);
+                    audioManager.Call("setMode", ModeNormal);
+                    audioManager.Call("setSpeakerphoneOn", true);
+                    break;
+                case OutputRouteEarpiece:
+                    StopBluetoothSco(audioManager);
+                    audioManager.Call("setSpeakerphoneOn", false);
+                    audioManager.Call("setMode", ModeInCommunication);
+                    break;
+                case OutputRouteHeadset:
+                    audioManager.Call("setSpeakerphoneOn", false);
+                    if (targetBluetoothScoOn)
+                    {
+                        audioManager.Call("setMode", ModeInCommunication);
+                        StartBluetoothSco(audioManager);
+                    }
+                    else
+                    {
+                        StopBluetoothSco(audioManager);
+                        audioManager.Call("setMode", ModeInCommunication);
+                    }
+                    break;
+            }
+
+            return true;
+        }
+
+        private static bool TryApplyCommunicationDeviceRoute(
+            AndroidJavaObject audioManager, int route, out bool routeChanged)
+        {
+            routeChanged = false;
+            AndroidJavaObject targetDevice = null;
+            try
+            {
+                targetDevice = FindPreferredCommunicationDevice(audioManager, route);
+                if (targetDevice == null)
+                {
+                    return false;
+                }
+
+                var targetId = targetDevice.Call<int>("getId");
+                var currentMode = audioManager.Call<int>("getMode");
+                var alreadySelected = false;
+
+                using (var currentDevice = audioManager.Call<AndroidJavaObject>("getCommunicationDevice"))
+                {
+                    if (currentDevice != null && currentDevice.GetRawObject() != IntPtr.Zero)
+                    {
+                        alreadySelected = currentMode == ModeInCommunication
+                                          && currentDevice.Call<int>("getId") == targetId;
+                    }
+                }
+
+                if (alreadySelected)
+                {
+                    routeChanged = false;
+                    return true;
+                }
+
+                // setCommunicationDevice requires MODE_IN_COMMUNICATION to route call streams.
+                if (currentMode != ModeInCommunication)
+                {
+                    audioManager.Call("setMode", ModeInCommunication);
+                }
+
+                var applied = audioManager.Call<bool>("setCommunicationDevice", targetDevice);
+                if (!applied)
+                {
+                    return false;
+                }
+
+                routeChanged = true;
+                return true;
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[AndroidAudioDeviceManager] setCommunicationDevice failed, falling back to legacy routing: " + e.Message);
+                return false;
+            }
+            finally
+            {
+                targetDevice?.Dispose();
+            }
+        }
+
+        private static bool TryCheckCommunicationDeviceReady(
+            AndroidJavaObject audioManager, int route, out bool isReady)
+        {
+            isReady = false;
+            try
+            {
+                using (var currentDevice = audioManager.Call<AndroidJavaObject>("getCommunicationDevice"))
+                {
+                    if (currentDevice == null || currentDevice.GetRawObject() == IntPtr.Zero)
+                    {
+                        return false;
+                    }
+
+                    var mode = audioManager.Call<int>("getMode");
+                    if (mode != ModeInCommunication)
+                    {
+                        isReady = false;
+                        return true;
+                    }
+
+                    var deviceType = currentDevice.Call<int>("getType");
+                    switch (route)
+                    {
+                        case OutputRouteSpeaker:
+                            isReady = deviceType == TypeBuiltinSpeaker;
+                            return true;
+                        case OutputRouteEarpiece:
+                            isReady = deviceType == TypeBuiltinEarpiece;
+                            return true;
+                        case OutputRouteHeadset:
+                            if (IsWiredOrUsbDeviceType(deviceType))
+                            {
+                                isReady = true;
+                                return true;
+                            }
+
+                            if (deviceType == TypeBluetoothSco)
+                            {
+                                // On Android 12+, getCommunicationDevice() can report BT_SCO before HFP SCO audio
+                                // finishes negotiating (~700-1000 ms). Wait for isBluetoothScoOn() as well.
+                                isReady = audioManager.Call<bool>("isBluetoothScoOn");
+                                return true;
+                            }
+
+                            if (deviceType == TypeBleHeadset || deviceType == TypeHearingAid)
+                            {
+                                isReady = true;
+                                return true;
+                            }
+
+                            isReady = false;
+                            return true;
+                        default:
+                            isReady = true;
+                            return true;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static AndroidJavaObject FindPreferredCommunicationDevice(AndroidJavaObject audioManager, int route)
+        {
+            using (var deviceList = audioManager.Call<AndroidJavaObject>("getAvailableCommunicationDevices"))
+            {
+                if (deviceList == null || deviceList.GetRawObject() == IntPtr.Zero)
+                {
+                    return null;
+                }
+
+                var count = deviceList.Call<int>("size");
+                AndroidJavaObject bestDevice = null;
+                var bestPriority = int.MaxValue;
+
+                for (var i = 0; i < count; i++)
+                {
+                    var candidate = deviceList.Call<AndroidJavaObject>("get", i);
+                    if (candidate == null || candidate.GetRawObject() == IntPtr.Zero)
+                    {
+                        candidate?.Dispose();
+                        continue;
+                    }
+
+                    var priority = GetCommunicationDevicePriority(route, candidate.Call<int>("getType"));
+                    if (priority < bestPriority)
+                    {
+                        bestDevice?.Dispose();
+                        bestDevice = candidate;
+                        bestPriority = priority;
+                    }
+                    else
+                    {
+                        candidate.Dispose();
+                    }
+                }
+
+                return bestDevice;
+            }
+        }
+
+        private static int GetCommunicationDevicePriority(int route, int deviceType)
+        {
+            switch (route)
+            {
+                case OutputRouteSpeaker:
+                    return deviceType == TypeBuiltinSpeaker ? 0 : int.MaxValue;
+                case OutputRouteEarpiece:
+                    return deviceType == TypeBuiltinEarpiece ? 0 : int.MaxValue;
+                case OutputRouteHeadset:
+                    if (IsWiredOrUsbDeviceType(deviceType))
+                    {
+                        return 0;
+                    }
+
+                    if (deviceType == TypeBluetoothSco)
+                    {
+                        return 1;
+                    }
+
+                    if (deviceType == TypeBleHeadset)
+                    {
+                        return 2;
+                    }
+
+                    if (deviceType == TypeHearingAid)
+                    {
+                        return 3;
+                    }
+
+                    return int.MaxValue;
+                default:
+                    return int.MaxValue;
+            }
+        }
+
+        private static void TryClearCommunicationDevice(AndroidJavaObject audioManager)
+        {
+            try
+            {
+                audioManager.Call("clearCommunicationDevice");
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[AndroidAudioDeviceManager] clearCommunicationDevice failed: " + e.Message);
+            }
+        }
+
+        private static bool IsWiredOrUsbDeviceType(int deviceType)
+        {
+            return deviceType == TypeWiredHeadset
+                   || deviceType == TypeWiredHeadphones
+                   || deviceType == TypeUsbHeadset
+                   || deviceType == TypeUsbDevice
+                   || deviceType == TypeUsbAccessory;
+        }
+
+        private static bool IsBluetoothDeviceType(int deviceType)
+        {
+            return deviceType == TypeBluetoothSco
+                   || deviceType == TypeBluetoothA2dp
+                   || deviceType == TypeBleHeadset
+                   || deviceType == TypeBleSpeaker
+                   || deviceType == TypeHearingAid;
         }
 
         private static AndroidJavaObject GetAudioManager()
@@ -320,19 +650,20 @@ namespace StreamVideo.Libs.DeviceManagers
                 return HeadsetKind.None;
             }
 
-            var wiredOrUsb = types.Contains(TypeWiredHeadset)
-                             || types.Contains(TypeWiredHeadphones)
-                             || types.Contains(TypeUsbHeadset)
-                             || types.Contains(TypeUsbDevice)
-                             || types.Contains(TypeUsbAccessory);
-            if (wiredOrUsb)
+            foreach (var type in types)
             {
-                return HeadsetKind.WiredOrUsb;
+                if (IsWiredOrUsbDeviceType(type))
+                {
+                    return HeadsetKind.WiredOrUsb;
+                }
             }
 
-            if (types.Contains(TypeBluetoothSco) || types.Contains(TypeBluetoothA2dp))
+            foreach (var type in types)
             {
-                return HeadsetKind.Bluetooth;
+                if (IsBluetoothDeviceType(type))
+                {
+                    return HeadsetKind.Bluetooth;
+                }
             }
 
             return HeadsetKind.None;

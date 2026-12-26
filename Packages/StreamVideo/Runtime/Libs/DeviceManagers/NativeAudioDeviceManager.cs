@@ -124,6 +124,15 @@ namespace StreamVideo.Libs.DeviceManagers
 #endif
         }
 
+        public static bool IsOutputRouteReady(int route)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            return AndroidAudioDeviceManager.IsOutputRouteReady(route);
+#else
+            return true;
+#endif
+        }
+
         public static void GetAudioInputDevices(ref AudioDeviceInfo[] result)
         {
 #if UNITY_ANDROID

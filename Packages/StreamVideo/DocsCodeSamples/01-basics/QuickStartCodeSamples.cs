@@ -1,4 +1,6 @@
-﻿using System.Linq;
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using StreamVideo.Core;
 using StreamVideo.Core.StatefulModels;
@@ -84,16 +86,27 @@ namespace StreamVideoDocsCodeSamples._01_basics
             streamCall.ParticipantJoined += OnParticipantJoined;
             streamCall.ParticipantLeft += OnParticipantLeft;
 
-            // Bind video and audio for each participant (works identically for local and remote participants).
-            // Dispose the returned handles when the view is destroyed or recycled.
-            var rawImage = GetComponent<RawImage>();
-            var audioSource = GetComponent<AudioSource>();
+            // Give each participant its own RawImage and AudioSource (each target has one active owner).
+            // Store the returned handles and dispose them when the views are destroyed or recycled.
             foreach (var participant in streamCall.Participants)
             {
-                var videoBinding = participant.SetVideoRenderTarget(rawImage);
-                var audioBinding = participant.SetAudioSourceTarget(audioSource);
-                _ = (videoBinding, audioBinding);
+                var tile = Instantiate(_participantTilePrefab, _participantsContainer);
+                var rawImage = tile.GetComponentInChildren<RawImage>();
+                var audioSource = tile.GetComponentInChildren<AudioSource>();
+
+                _mediaBindings.Add(participant.SetVideoRenderTarget(rawImage));
+                _mediaBindings.Add(participant.SetAudioSourceTarget(audioSource));
             }
+        }
+
+        private void OnDestroy()
+        {
+            foreach (var binding in _mediaBindings)
+            {
+                binding.Dispose();
+            }
+
+            _mediaBindings.Clear();
         }
 
         public async Task HandleTracks()
@@ -227,6 +240,13 @@ namespace StreamVideoDocsCodeSamples._01_basics
             }
         }
 
+        [SerializeField]
+        private GameObject _participantTilePrefab;
+
+        [SerializeField]
+        private Transform _participantsContainer;
+
+        private readonly List<IDisposable> _mediaBindings = new List<IDisposable>();
         private IStreamVideoClient _client;
 
         private string _activeMicrophoneDeviceName;

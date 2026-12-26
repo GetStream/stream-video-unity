@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using StreamVideo.Core;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Libs;
+using UnityEngine;
 using UnityEngine.UI;
 
 namespace StreamVideoDocsCodeSamples.Other
@@ -20,7 +21,9 @@ namespace StreamVideoDocsCodeSamples.Other
 
             foreach (var participant in call.Participants)
             {
-                _bindings.Add(participant.SetVideoRenderTarget(_rawImage));
+                // Give each participant its own RawImage; dispose the handle when its view is destroyed or recycled
+                var participantImage = CreateParticipantRawImage(participant);
+                _bindings.Add(participant.SetVideoRenderTarget(participantImage));
             }
 
             await client.VideoDeviceManager.RequestCapturePermissionAsync();
@@ -37,7 +40,9 @@ namespace StreamVideoDocsCodeSamples.Other
             _bindings.Clear();
         }
 
-        private RawImage _rawImage;
+        private RawImage CreateParticipantRawImage(IStreamVideoCallParticipant participant)
+            => new GameObject(participant.SessionId).AddComponent<RawImage>();
+
         private readonly List<IDisposable> _bindings = new List<IDisposable>();
     }
 }

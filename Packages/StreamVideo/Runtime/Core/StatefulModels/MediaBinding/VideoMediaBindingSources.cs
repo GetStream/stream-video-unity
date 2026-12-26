@@ -33,16 +33,25 @@ namespace StreamVideo.Core.StatefulModels.MediaBinding
     /// <summary>
     /// Uses <see cref="RTCRtpReceiver.GetStats"/> (<see cref="RTCInboundRTPStreamStats.framesDecoded"/>) to confirm
     /// that at least one new frame was decoded after a remote publisher re-enables video on a reused
-    /// <see cref="VideoStreamTrack"/> at unchanged resolution.
+    /// <see cref="VideoStreamTrack"/> at unchanged resolution. Falls back after <see cref="DefaultMaxWaitSeconds"/>
+    /// (or immediately if the receiver is no longer alive) so a stuck camera, static source, or stats failure
+    /// cannot hide a remote tile or poll <c>GetStats()</c> indefinitely.
     /// </summary>
     internal sealed class WebRtcReceiverFrameReadinessProbe : IRemoteVideoFrameReadinessProbe
     {
-        private const float PollIntervalSeconds = 0.05f;
+        private const float FastPollIntervalSeconds = 0.05f;
+        private const float SlowPollIntervalSeconds = 0.2f;
+        private const float FastPollWindowSeconds = 0.5f;
+        internal const float DefaultMaxWaitSeconds = 3.0f;
 
-        internal WebRtcReceiverFrameReadinessProbe(RTCRtpReceiver receiver, Func<float> unscaledTimeProvider = null)
+        internal WebRtcReceiverFrameReadinessProbe(
+            RTCRtpReceiver receiver,
+            Func<float> unscaledTimeProvider = null,
+            float maxWaitSeconds = DefaultMaxWaitSeconds)
         {
             _receiver = new WeakReference<RTCRtpReceiver>(receiver ?? throw new ArgumentNullException(nameof(receiver)));
             _unscaledTimeProvider = unscaledTimeProvider ?? (() => Time.unscaledTime);
+            _maxWaitSeconds = Math.Max(0f, maxWaitSeconds);
         }
 
         public void Reset()
@@ -50,6 +59,7 @@ namespace StreamVideo.Core.StatefulModels.MediaBinding
             CompleteAndDisposeInFlight();
             _baselineFramesDecoded = null;
             _waiting = false;
+            _waitStartedAt = 0f;
             _nextPollTime = 0f;
         }
 
@@ -57,7 +67,9 @@ namespace StreamVideo.Core.StatefulModels.MediaBinding
         {
             Reset();
             _waiting = true;
-            TryStartStatsRequest();
+            _waitStartedAt = _unscaledTimeProvider();
+            _nextPollTime = _waitStartedAt;
+            TryStartStatsRequest(_waitStartedAt);
         }
 
         public bool PollHasFreshFrame()
@@ -67,10 +79,19 @@ namespace StreamVideo.Core.StatefulModels.MediaBinding
                 return false;
             }
 
+            var now = _unscaledTimeProvider();
+
             if (_inFlightOp != null)
             {
                 if (!_inFlightOp.IsDone)
                 {
+                    if (HasWaitTimedOut(now))
+                    {
+                        CompleteAndDisposeInFlight();
+                        _waiting = false;
+                        return true;
+                    }
+
                     return false;
                 }
 
@@ -91,13 +112,29 @@ namespace StreamVideo.Core.StatefulModels.MediaBinding
                     }
                 }
 
-                _nextPollTime = _unscaledTimeProvider() + PollIntervalSeconds;
+                if (HasWaitTimedOut(now))
+                {
+                    _waiting = false;
+                    return true;
+                }
+
+                _nextPollTime = now + GetPollInterval(now);
                 return false;
             }
 
-            if (_unscaledTimeProvider() >= _nextPollTime)
+            if (HasWaitTimedOut(now))
             {
-                TryStartStatsRequest();
+                _waiting = false;
+                return true;
+            }
+
+            if (now >= _nextPollTime)
+            {
+                if (!TryStartStatsRequest(now))
+                {
+                    _waiting = false;
+                    return true;
+                }
             }
 
             return false;
@@ -108,11 +145,16 @@ namespace StreamVideo.Core.StatefulModels.MediaBinding
             Reset();
         }
 
-        private void TryStartStatsRequest()
+        private bool HasWaitTimedOut(float now) => now - _waitStartedAt >= _maxWaitSeconds;
+
+        private float GetPollInterval(float now)
+            => now - _waitStartedAt < FastPollWindowSeconds ? FastPollIntervalSeconds : SlowPollIntervalSeconds;
+
+        private bool TryStartStatsRequest(float now)
         {
             if (!_receiver.TryGetTarget(out var receiver) || receiver == null)
             {
-                return;
+                return false;
             }
 
             try
@@ -122,8 +164,10 @@ namespace StreamVideo.Core.StatefulModels.MediaBinding
             catch (Exception)
             {
                 _inFlightOp = null;
-                _nextPollTime = _unscaledTimeProvider() + PollIntervalSeconds;
+                _nextPollTime = now + GetPollInterval(now);
             }
+
+            return true;
         }
 
         private void CompleteAndDisposeInFlight()
@@ -180,9 +224,11 @@ namespace StreamVideo.Core.StatefulModels.MediaBinding
 
         private readonly WeakReference<RTCRtpReceiver> _receiver;
         private readonly Func<float> _unscaledTimeProvider;
+        private readonly float _maxWaitSeconds;
 
         private RTCStatsReportAsyncOperation _inFlightOp;
         private ulong? _baselineFramesDecoded;
+        private float _waitStartedAt;
         private float _nextPollTime;
         private bool _waiting;
     }

@@ -97,8 +97,9 @@ var call = await client.JoinCallAsync(StreamCallType.Default, "my-call-id", crea
 
 foreach (var participant in call.Participants)
 {
-    var videoBinding = participant.SetVideoRenderTarget(_rawImage);
-    // Dispose videoBinding when the participant view is destroyed or recycled
+    // Give each participant its own RawImage; dispose the handle when its view is destroyed or recycled
+    var participantImage = CreateParticipantRawImage(participant);
+    _bindings.Add(participant.SetVideoRenderTarget(participantImage));
 }
 
 await client.VideoDeviceManager.RequestCapturePermissionAsync();

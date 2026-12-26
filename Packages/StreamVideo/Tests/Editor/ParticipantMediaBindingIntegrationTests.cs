@@ -88,6 +88,16 @@ namespace StreamVideo.Tests.Editor
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
+        public IEnumerator When_remote_video_fresh_frame_wait_times_out_expect_fallback_display_and_polling_stops()
+            => When_remote_video_fresh_frame_wait_times_out_expect_fallback_display_and_polling_stops_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_remote_video_server_paused_during_fresh_frame_wait_expect_probe_restarts_on_unpause()
+            => When_remote_video_server_paused_during_fresh_frame_wait_expect_probe_restarts_on_unpause_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
         public IEnumerator When_direct_track_binding_overrides_managed_binding_expect_cancelled_and_not_resurrected()
             => When_direct_track_binding_overrides_managed_binding_expect_cancelled_and_not_resurrected_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
@@ -305,6 +315,93 @@ namespace StreamVideo.Tests.Editor
                 "RawImage should display the video texture once the probe confirms a fresh decoded frame.");
             Assert.That(raw.enabled, Is.True,
                 "RawImage should enable once the fresh frame is confirmed.");
+        }
+
+        private async Task When_remote_video_fresh_frame_wait_times_out_expect_fallback_display_and_polling_stops_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var remote = await AddRemoteParticipantAsync("remote-fresh-timeout", "user-remote-fresh-timeout");
+            var mediaTrack = TryCreateSendingVideoTrack(160, 90);
+            var receiver = TryCreateVideoReceiver();
+            var fakeTime = 10f;
+            var probe = new WebRtcReceiverFrameReadinessProbe(
+                receiver,
+                () => fakeTime,
+                WebRtcReceiverFrameReadinessProbe.DefaultMaxWaitSeconds);
+            remote.SetTrack(PublicTrackType.Video, mediaTrack, out _, probe);
+
+            var raw = CreateRawImage("RemoteFreshTimeoutRaw", initiallyEnabled: false);
+            using var handle = remote.SetVideoRenderTarget(raw);
+
+            Assert.That(raw.texture, Is.SameAs(mediaTrack.Texture), "Precondition: initial live frame displayed.");
+            Assert.That(raw.enabled, Is.True, "Precondition: RawImage enabled.");
+
+            remote.NotifyTrackEnabled(PublicTrackType.Video, false);
+            Assert.That(raw.enabled, Is.False, "Publisher-off must hide RawImage synchronously.");
+
+            remote.NotifyTrackEnabled(PublicTrackType.Video, true);
+            remote.Update();
+            Assert.That(raw.enabled, Is.False,
+                "RawImage must stay hidden immediately after re-enable before a fresh frame or timeout.");
+
+            fakeTime = 10f + WebRtcReceiverFrameReadinessProbe.DefaultMaxWaitSeconds - 0.1f;
+            remote.Update();
+            Assert.That(raw.enabled, Is.False,
+                "RawImage must stay hidden while within the bounded fresh-frame wait window.");
+
+            fakeTime = 10f + WebRtcReceiverFrameReadinessProbe.DefaultMaxWaitSeconds;
+            remote.Update();
+            Assert.That(raw.texture, Is.SameAs(mediaTrack.Texture),
+                "RawImage should fall back to the track texture once the bounded fresh-frame wait expires.");
+            Assert.That(raw.enabled, Is.True,
+                "RawImage should re-enable once the bounded fresh-frame wait expires.");
+            Assert.That(probe.PollHasFreshFrame(), Is.False,
+                "Probe should stop waiting and polling once the wait window expires.");
+        }
+
+        private async Task When_remote_video_server_paused_during_fresh_frame_wait_expect_probe_restarts_on_unpause_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var remote = await AddRemoteParticipantAsync("remote-fresh-pause", "user-remote-fresh-pause");
+            var mediaTrack = TryCreateSendingVideoTrack(160, 90);
+            var probe = new FakeFrameReadinessProbe();
+            remote.SetTrack(PublicTrackType.Video, mediaTrack, out _, probe);
+
+            var raw = CreateRawImage("RemoteFreshPauseRaw", initiallyEnabled: false);
+            using var handle = remote.SetVideoRenderTarget(raw);
+
+            remote.NotifyTrackEnabled(PublicTrackType.Video, false);
+            remote.SetTrackPausedByServer(PublicTrackType.Video, true);
+
+            // Re-enabling while server-paused must defer starting the fresh-frame wait until unpause.
+            remote.NotifyTrackEnabled(PublicTrackType.Video, true);
+            Assert.That(probe.BeginWaitingCount, Is.EqualTo(0),
+                "Fresh-frame probe must not start waiting while the track is paused by the server.");
+            Assert.That(raw.enabled, Is.False,
+                "RawImage must stay hidden while awaiting a fresh frame during server pause.");
+
+            // Server unpauses -> probe starts waiting.
+            remote.SetTrackPausedByServer(PublicTrackType.Video, false);
+            Assert.That(probe.BeginWaitingCount, Is.EqualTo(1),
+                "Fresh-frame probe should start waiting once server pause clears.");
+
+            // Server pauses again before a fresh frame arrives -> probe resets cleanly.
+            var resetBeforePause = probe.ResetCount;
+            remote.SetTrackPausedByServer(PublicTrackType.Video, true);
+            Assert.That(probe.ResetCount, Is.EqualTo(resetBeforePause + 1),
+                "Fresh-frame probe should reset when server pause interrupts waiting.");
+
+            // Server unpauses again -> probe restarts waiting and clears once a fresh frame arrives.
+            remote.SetTrackPausedByServer(PublicTrackType.Video, false);
+            Assert.That(probe.BeginWaitingCount, Is.EqualTo(2),
+                "Fresh-frame probe should restart waiting after server unpause.");
+
+            probe.IsFreshFrameReady = true;
+            remote.Update();
+            Assert.That(raw.texture, Is.SameAs(mediaTrack.Texture),
+                "RawImage should display the video texture once the probe confirms a fresh frame after unpause.");
+            Assert.That(raw.enabled, Is.True,
+                "RawImage should enable once the fresh frame is confirmed after unpause.");
         }
 
         private async Task When_direct_track_binding_overrides_managed_binding_expect_cancelled_and_not_resurrected_Async()
@@ -640,6 +737,24 @@ namespace StreamVideo.Tests.Editor
             }
         }
 
+        private RTCRtpReceiver TryCreateVideoReceiver()
+        {
+            try
+            {
+                var pc = new RTCPeerConnection();
+                _disposables.Add(pc);
+                var transceiver = pc.AddTransceiver(TrackKind.Video);
+                return transceiver.Receiver;
+            }
+            catch (Exception exception)
+            {
+                Assert.Ignore(
+                    "RTCPeerConnection/RTCRtpReceiver cannot be constructed in this Editor session (" +
+                    exception.GetType().Name + ": " + exception.Message + ").");
+                return null;
+            }
+        }
+
         private AudioStreamTrack TryCreateAudioTrack()
         {
             try
@@ -748,10 +863,12 @@ namespace StreamVideo.Tests.Editor
         private sealed class FakeFrameReadinessProbe : IRemoteVideoFrameReadinessProbe
         {
             public int BeginWaitingCount { get; private set; }
+            public int ResetCount { get; private set; }
             public bool IsFreshFrameReady { get; set; }
 
             public void Reset()
             {
+                ResetCount++;
                 IsFreshFrameReady = false;
             }
 

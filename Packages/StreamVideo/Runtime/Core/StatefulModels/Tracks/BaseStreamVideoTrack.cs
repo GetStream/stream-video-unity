@@ -241,7 +241,7 @@ namespace StreamVideo.Core.StatefulModels.Tracks
                     _frameReadinessProbe.Reset();
                 }
             }
-            else if (_awaitingFreshFrame && _frameReadinessProbe != null)
+            else if (_awaitingFreshFrame && !IsPausedByServer && _frameReadinessProbe != null)
             {
                 _frameReadinessProbe.BeginWaitingForFreshFrame();
             }
@@ -254,6 +254,18 @@ namespace StreamVideo.Core.StatefulModels.Tracks
             if (_isDisposed)
             {
                 return;
+            }
+
+            if (_awaitingFreshFrame && _frameReadinessProbe != null)
+            {
+                if (paused)
+                {
+                    _frameReadinessProbe.Reset();
+                }
+                else if (IsPublisherEnabled)
+                {
+                    _frameReadinessProbe.BeginWaitingForFreshFrame();
+                }
             }
 
             _managedConsumer?.OnTrackStateChanged();

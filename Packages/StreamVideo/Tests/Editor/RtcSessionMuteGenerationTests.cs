@@ -156,6 +156,69 @@ namespace StreamVideo.Tests.Editor
                 "Suspending audio on pause must stop native capture immediately even inside the cooldown window.");
         }
 
+        [Test]
+        public void When_muted_inside_native_capture_cooldown_and_audio_suspended_expect_capture_stopped_immediately()
+        {
+            var transitions = new List<bool>();
+            _harness.Session.NativeAudioCaptureHandlerForTests = start => transitions.Add(start);
+            _harness.Session.SetAudioRecordingDevice(new MicrophoneDeviceInfo(0, "Test Mic"));
+            _harness.Clock.Advance(TimeSpan.FromSeconds(1.0));
+
+            _harness.Session.TrySetPublisherAudioTrackEnabled(true);
+            Assert.That(transitions, Is.EqualTo(new[] { true }),
+                "Precondition: initial unmute starts native capture.");
+
+            // Mute inside cooldown so native stop is deferred.
+            _harness.Clock.Advance(TimeSpan.FromSeconds(0.02));
+            _harness.Session.TrySetPublisherAudioTrackEnabled(false);
+            Assert.That(transitions, Is.EqualTo(new[] { true }),
+                "Precondition: mute inside cooldown defers native capture stop.");
+
+            // App pauses and suspends audio while already muted.
+            _harness.Clock.Advance(TimeSpan.FromSeconds(0.02));
+            _harness.Session.SetPublisherAudioSuspended(true);
+            Assert.That(transitions, Is.EqualTo(new[] { true, false }),
+                "Suspending audio while already muted must still flush a deferred native capture stop immediately.");
+
+            // Resuming while still muted must not restart or spuriously re-stop capture.
+            _harness.Session.SetPublisherAudioSuspended(false);
+            _harness.Session.RestartAudioDevicesAfterResume(nativeAudioInUse: true, isIos: true);
+            Assert.That(transitions, Is.EqualTo(new[] { true, false }),
+                "Resuming while still muted after a forced stop must not emit extra capture transitions.");
+
+            // Unmuting after cooldown must restart native capture cleanly.
+            _harness.Clock.Advance(TimeSpan.FromSeconds(RtcSession.NativeAudioCaptureCooldownSeconds + 0.05));
+            _harness.Session.TrySetPublisherAudioTrackEnabled(true);
+            Assert.That(transitions, Is.EqualTo(new[] { true, false, true }),
+                "Unmuting after resume must restart native capture.");
+        }
+
+        [Test]
+        public void When_muted_inside_native_capture_cooldown_and_flushed_for_background_pause_expect_capture_stopped_immediately()
+        {
+            var transitions = new List<bool>();
+            _harness.Session.NativeAudioCaptureHandlerForTests = start => transitions.Add(start);
+            _harness.Session.SetAudioRecordingDevice(new MicrophoneDeviceInfo(0, "Test Mic"));
+            _harness.Clock.Advance(TimeSpan.FromSeconds(1.0));
+
+            _harness.Session.TrySetPublisherAudioTrackEnabled(true);
+            _harness.Session.FlushPendingNativeAudioCaptureUpdate();
+            Assert.That(transitions, Is.EqualTo(new[] { true }),
+                "Flushing when no deferred native capture update is pending must be a no-op.");
+
+            // Mute inside cooldown so native stop is deferred.
+            _harness.Clock.Advance(TimeSpan.FromSeconds(0.02));
+            _harness.Session.TrySetPublisherAudioTrackEnabled(false);
+            Assert.That(transitions, Is.EqualTo(new[] { true }),
+                "Precondition: mute inside cooldown defers native capture stop.");
+
+            // Background pause with background audio enabled (no suspension) must still flush the deferred stop.
+            _harness.Clock.Advance(TimeSpan.FromSeconds(0.02));
+            _harness.Session.FlushPendingNativeAudioCaptureUpdate();
+            Assert.That(transitions, Is.EqualTo(new[] { true, false }),
+                "Flushing pending native capture updates on background pause must stop capture immediately.");
+        }
+
         private async Task When_mic_toggled_rapidly_ending_muted_expect_single_flight_and_final_muted_state_applied_Async()
         {
             await _harness.ConnectAndJoinAsync();

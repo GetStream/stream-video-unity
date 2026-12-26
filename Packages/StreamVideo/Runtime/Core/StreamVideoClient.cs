@@ -417,6 +417,7 @@ namespace StreamVideo.Core
 
             if (pauseStatus)
             {
+                rtcSession.FlushPendingNativeAudioCaptureUpdate();
                 CancelAudioDeviceCheck();
                 if (suspendAudio)
                 {

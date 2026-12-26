@@ -21,6 +21,8 @@ namespace StreamVideo.Core.DeviceManagers
 
         bool IsRouteReady(AudioOutputRoute route);
 
+        bool TryConsumeExternalRouteChange(out AudioOutputRoute activeRoute);
+
         void Reset();
     }
 
@@ -50,6 +52,12 @@ namespace StreamVideo.Core.DeviceManagers
 
         public bool IsRouteReady(AudioOutputRoute route) => true;
 
+        public bool TryConsumeExternalRouteChange(out AudioOutputRoute activeRoute)
+        {
+            activeRoute = AudioOutputRoute.Speaker;
+            return false;
+        }
+
         public void Reset()
         {
         }
@@ -68,6 +76,19 @@ namespace StreamVideo.Core.DeviceManagers
 
         public bool IsRouteReady(AudioOutputRoute route)
             => NativeAudioDeviceManager.IsOutputRouteReady((int)route);
+
+        public bool TryConsumeExternalRouteChange(out AudioOutputRoute activeRoute)
+        {
+            if (NativeAudioDeviceManager.TryConsumeExternalOutputRouteChange(out var route)
+                && System.Enum.IsDefined(typeof(AudioOutputRoute), route))
+            {
+                activeRoute = (AudioOutputRoute)route;
+                return true;
+            }
+
+            activeRoute = AudioOutputRoute.Speaker;
+            return false;
+        }
 
         public void Reset()
             => NativeAudioDeviceManager.ResetOutputRoute();

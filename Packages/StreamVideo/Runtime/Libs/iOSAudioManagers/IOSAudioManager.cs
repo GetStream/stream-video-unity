@@ -50,6 +50,9 @@ namespace StreamVideo.Libs.iOSAudioManagers
         private static extern int _StreamGetOutputRoute();
 
         [DllImport("__Internal")]
+        private static extern int _StreamConsumeActiveOutputRouteChange();
+
+        [DllImport("__Internal")]
         private static extern int _StreamIsHeadsetAttached();
 
         [DllImport("__Internal")]
@@ -214,6 +217,23 @@ namespace StreamVideo.Libs.iOSAudioManagers
             return _StreamGetOutputRoute();
 #else
             throw NotSupported(nameof(GetOutputRoute));
+#endif
+        }
+
+        internal static bool TryConsumeActiveOutputRouteChange(out int route)
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            var observed = _StreamConsumeActiveOutputRouteChange();
+            if (observed >= 0)
+            {
+                route = observed;
+                return true;
+            }
+
+            route = 0;
+            return false;
+#else
+            throw NotSupported(nameof(TryConsumeActiveOutputRouteChange));
 #endif
         }
 

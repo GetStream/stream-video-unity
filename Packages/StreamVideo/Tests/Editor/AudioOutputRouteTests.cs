@@ -769,6 +769,91 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_external_route_change_to_headset_arrives_expect_update_syncs_and_raises_event()
+        {
+            _backend.HeadsetAttached = true;
+            _backend.EnqueueExternalRouteChange(AudioOutputRoute.Headset);
+
+            _manager.Update();
+
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Headset),
+                "An external OS route change to Headset must update SelectedOutputRoute on Update().");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(0),
+                "Syncing an external OS route change must not call Apply back into the backend.");
+            Assert.That(_routeChanges, Has.Count.EqualTo(1),
+                "An external OS route change must raise SelectedOutputRouteChanged once.");
+            Assert.That(_routeChanges[0].previous, Is.EqualTo(AudioOutputRoute.Speaker));
+            Assert.That(_routeChanges[0].current, Is.EqualTo(AudioOutputRoute.Headset));
+        }
+
+        [Test]
+        public void When_external_route_change_to_headset_arrives_expect_getter_syncs_before_update()
+        {
+            _backend.HeadsetAttached = true;
+            _backend.EnqueueExternalRouteChange(AudioOutputRoute.Headset);
+
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Headset),
+                "Reading SelectedOutputRoute must consume a pending external OS route change.");
+            Assert.That(_routeChanges, Has.Count.EqualTo(1));
+            Assert.That(_routeChanges[0].previous, Is.EqualTo(AudioOutputRoute.Speaker));
+            Assert.That(_routeChanges[0].current, Is.EqualTo(AudioOutputRoute.Headset));
+        }
+
+        [Test]
+        public void When_headset_connects_after_explicit_speaker_expect_selecting_speaker_again_applies()
+        {
+            _manager.SelectOutputRoute(AudioOutputRoute.Speaker);
+            Assert.That(_backend.ApplyCount, Is.EqualTo(1));
+
+            _backend.HeadsetAttached = true;
+            _backend.EnqueueExternalRouteChange(AudioOutputRoute.Headset);
+            _manager.Update();
+
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Headset));
+            _routeChanges.Clear();
+
+            _manager.SelectOutputRoute(AudioOutputRoute.Speaker);
+
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "Selecting Speaker after an external switch to Headset must restore Speaker.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(2),
+                "Selecting Speaker after an external switch to Headset must not be treated as a no-op.");
+            Assert.That(_routeChanges, Has.Count.EqualTo(1));
+            Assert.That(_routeChanges[0].previous, Is.EqualTo(AudioOutputRoute.Headset));
+            Assert.That(_routeChanges[0].current, Is.EqualTo(AudioOutputRoute.Speaker));
+        }
+
+        [Test]
+        public void When_external_headset_route_change_arrives_without_headset_attached_expect_ignored()
+        {
+            _backend.HeadsetAttached = false;
+            _backend.EnqueueExternalRouteChange(AudioOutputRoute.Headset);
+
+            _manager.Update();
+
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "A stale external Headset route change after disconnect must be ignored.");
+            Assert.That(_routeChanges, Is.Empty);
+        }
+
+        [Test]
+        public void When_external_route_change_arrives_after_dispose_expect_ignored()
+        {
+            _backend.HeadsetAttached = true;
+            var disposedManager = _manager;
+            disposedManager.Dispose();
+            _manager = null;
+
+            _backend.EnqueueExternalRouteChange(AudioOutputRoute.Headset);
+            disposedManager.Update();
+
+            Assert.That(disposedManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker));
+            Assert.That(_routeChanges, Is.Empty);
+            Assert.That(_backend.ResetCount, Is.EqualTo(0),
+                "Dispose before explicit selection must still leave native state untouched.");
+        }
+
+        [Test]
         public void When_editor_backend_expect_speaker_only_and_other_routes_ignored()
         {
             _editorManager = CreateManager(SpeakerOnlyAudioOutputRouteBackend.Instance);
@@ -888,10 +973,29 @@ namespace StreamVideo.Tests.Editor
             public bool IsRouteReady(AudioOutputRoute route)
                 => IsRouteReadyHandler == null || IsRouteReadyHandler(route);
 
+            public void EnqueueExternalRouteChange(AudioOutputRoute route)
+            {
+                _externalRouteChanges.Enqueue(route);
+            }
+
+            public bool TryConsumeExternalRouteChange(out AudioOutputRoute activeRoute)
+            {
+                if (_externalRouteChanges.Count > 0)
+                {
+                    activeRoute = _externalRouteChanges.Dequeue();
+                    return true;
+                }
+
+                activeRoute = AudioOutputRoute.Speaker;
+                return false;
+            }
+
             public void Reset()
             {
                 ResetCount++;
             }
+
+            private readonly Queue<AudioOutputRoute> _externalRouteChanges = new Queue<AudioOutputRoute>();
         }
 
         private sealed class SilentMicrophoneAdapter : IMicrophoneAdapter

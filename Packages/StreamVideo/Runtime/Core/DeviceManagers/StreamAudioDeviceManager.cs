@@ -59,6 +59,12 @@ namespace StreamVideo.Core.DeviceManagers
                     return SpeakerOnlyRoutes;
                 }
 
+                SyncExternalOutputRouteChange();
+                if (_outputRouteDisposed)
+                {
+                    return SpeakerOnlyRoutes;
+                }
+
                 EnsureHeadsetDisconnectFallback();
                 if (_outputRouteDisposed)
                 {
@@ -74,6 +80,12 @@ namespace StreamVideo.Core.DeviceManagers
         {
             get
             {
+                if (_outputRouteDisposed)
+                {
+                    return _selectedOutputRoute;
+                }
+
+                SyncExternalOutputRouteChange();
                 if (_outputRouteDisposed)
                 {
                     return _selectedOutputRoute;
@@ -252,6 +264,12 @@ namespace StreamVideo.Core.DeviceManagers
                 return;
             }
 
+            SyncExternalOutputRouteChange();
+            if (_outputRouteDisposed)
+            {
+                return;
+            }
+
             EnsureHeadsetDisconnectFallback();
             if (_outputRouteDisposed)
             {
@@ -292,6 +310,12 @@ namespace StreamVideo.Core.DeviceManagers
         /// </summary>
         internal void ReapplySelectedOutputRoute()
         {
+            if (_outputRouteDisposed)
+            {
+                return;
+            }
+
+            SyncExternalOutputRouteChange();
             if (_outputRouteDisposed)
             {
                 return;
@@ -376,6 +400,7 @@ namespace StreamVideo.Core.DeviceManagers
         {
             base.OnUpdate();
 
+            SyncExternalOutputRouteChange();
             PollAndroidHeadsetConnectionChanges();
             PollPendingMicrophoneStart();
             TrySyncMicrophoneAudioSourceReadPosWithMicrophoneWritePos();
@@ -507,6 +532,52 @@ namespace StreamVideo.Core.DeviceManagers
                                 " RESTARTING OBOE");
             RtcSession.TryRestartAudioRecording();
             RtcSession.TryRestartAudioPlayback();
+        }
+
+        private void SyncExternalOutputRouteChange()
+        {
+            if (_outputRouteDisposed || _outputRouteBackend.IsSpeakerOnly)
+            {
+                return;
+            }
+
+            AudioOutputRoute externalRoute;
+            try
+            {
+                if (!_outputRouteBackend.TryConsumeExternalRouteChange(out externalRoute))
+                {
+                    return;
+                }
+            }
+            catch (Exception e)
+            {
+                Logs.Exception(e);
+                return;
+            }
+
+            if (!Enum.IsDefined(typeof(AudioOutputRoute), externalRoute))
+            {
+                return;
+            }
+
+            if (externalRoute == AudioOutputRoute.Headset && !_outputRouteBackend.IsHeadsetAttached)
+            {
+                return;
+            }
+
+            if (externalRoute == AudioOutputRoute.Earpiece && !_outputRouteBackend.SupportsEarpiece)
+            {
+                return;
+            }
+
+            if (externalRoute == _selectedOutputRoute)
+            {
+                return;
+            }
+
+            var previous = _selectedOutputRoute;
+            _selectedOutputRoute = externalRoute;
+            SelectedOutputRouteChanged.SafeInvoke(previous, externalRoute, Logs);
         }
 
         private void PollAndroidHeadsetConnectionChanges()

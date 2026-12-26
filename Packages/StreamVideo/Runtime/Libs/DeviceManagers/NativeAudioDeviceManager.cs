@@ -133,6 +133,16 @@ namespace StreamVideo.Libs.DeviceManagers
 #endif
         }
 
+        public static bool TryConsumeExternalOutputRouteChange(out int route)
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            return StreamVideo.Libs.iOSAudioManagers.IOSAudioManager.TryConsumeActiveOutputRouteChange(out route);
+#else
+            route = 0;
+            return false;
+#endif
+        }
+
         public static void GetAudioInputDevices(ref AudioDeviceInfo[] result)
         {
 #if UNITY_ANDROID

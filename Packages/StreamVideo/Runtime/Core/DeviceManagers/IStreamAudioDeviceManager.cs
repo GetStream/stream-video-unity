@@ -93,11 +93,10 @@ namespace StreamVideo.Core.DeviceManagers
         IReadOnlyList<AudioOutputRoute> AvailableOutputRoutes { get; }
 
         /// <summary>
-        /// The output route requested by the app.
-        /// Defaults to <see cref="AudioOutputRoute.Speaker"/> until <see cref="SelectOutputRoute"/> is called.
-        /// This is the requested route, not a live hardware observer.
+        /// The active or requested output route.
+        /// Defaults to <see cref="AudioOutputRoute.Speaker"/> until <see cref="SelectOutputRoute"/> is called
+        /// or the OS switches the active route (for example, connecting a Bluetooth headset on iOS).
         /// Until the app selects a route, default Speaker prefers the loudspeaker and still allows a connected headset.
-        /// If a headset is attached, the OS may keep the accessory even after Earpiece is requested.
         /// If Headset was selected and the accessory disconnects, this falls back to Speaker.
         /// Disposing the manager resets this to Speaker without raising <see cref="SelectedOutputRouteChanged"/>.
         /// Call from the main thread.
@@ -105,7 +104,8 @@ namespace StreamVideo.Core.DeviceManagers
         AudioOutputRoute SelectedOutputRoute { get; }
 
         /// <summary>
-        /// Raised when <see cref="SelectedOutputRoute"/> changes, including the Headset disconnect fallback to Speaker.
+        /// Raised when <see cref="SelectedOutputRoute"/> changes, including OS route transitions (such as connecting
+        /// a headset on iOS) and the Headset disconnect fallback to Speaker.
         /// Selecting the already selected route does not raise this event.
         /// Disposing the manager resets <see cref="SelectedOutputRoute"/> to Speaker silently without raising this event.
         /// </summary>
@@ -115,8 +115,7 @@ namespace StreamVideo.Core.DeviceManagers
         /// Selects the call output route.
         /// <see cref="AudioOutputRoute.Speaker"/> is always valid. After this call, Speaker forces the loudspeaker even if a headset is attached.
         /// Until the app calls this method, default Speaker still allows a connected headset.
-        /// <see cref="AudioOutputRoute.Earpiece"/> uses the receiver when no accessory is attached.
-        /// If a headset is attached, the OS usually keeps the headset.
+        /// <see cref="AudioOutputRoute.Earpiece"/> routes audio to the built-in receiver (including when Bluetooth headsets such as AirPods are connected; wired headphones on iOS may remain controlled by the OS).
         /// Selecting Earpiece on a device that does not expose a receiver throws <see cref="InvalidOperationException"/> and leaves the previous route selected.
         /// <see cref="AudioOutputRoute.Headset"/> prefers the attached accessory.
         /// Selecting Headset when no accessory is attached throws <see cref="InvalidOperationException"/> and leaves the previous route selected.

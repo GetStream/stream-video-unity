@@ -36,6 +36,13 @@
                             <ui:VisualElement picking-mode="Ignore" class="icon icon--videocam lobby__device-icon" />
                         </ui:VisualElement>
                     </ui:VisualElement>
+                    <ui:VisualElement name="livestream-options" class="lobby__livestream-options hidden">
+                        <ui:Toggle name="high-scale-publisher-toggle" text="High-scale publisher hint" class="lobby__toggle" />
+                        <ui:VisualElement class="lobby__audio-mode">
+                            <ui:Label text="Android Audio Mode" class="lobby__audio-mode-label" />
+                            <ui:DropdownField name="android-audio-mode-dropdown" class="lobby__audio-mode-dropdown" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
                     <ui:Label name="error-label" text="" class="lobby__error hidden" />
                     <ui:Button name="join-button" text="Start Call" class="btn btn-primary lobby__join" />
                 </ui:VisualElement>

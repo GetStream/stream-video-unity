@@ -1,4 +1,5 @@
 using System;
+using StreamVideo.Core.Exceptions;
 using StreamVideo.ExampleProject.UIToolkit.Views;
 using StreamVideo.Libs.KeyboardAvoidance;
 using UnityEngine;
@@ -16,6 +17,9 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         {
             _header = new AccountHeaderView(root.Q("header"), showCloseButton: false);
 
+            _subtitleLabel = root.Q<Label>("start-call-subtitle");
+            _defaultModeButton = root.Q<Button>("call-type-default-button");
+            _livestreamModeButton = root.Q<Button>("call-type-livestream-button");
             _callIdField = root.Q("call-id-field");
             _callIdInput = root.Q<TextField>("call-id-input");
             _placeholder = root.Q<Label>("call-id-placeholder");
@@ -33,9 +37,13 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             // PointerDown focuses the button before clicked runs. Button derives from TextElement and
             // matches this field's keyboard settings, so UI Toolkit keeps the soft keyboard open and
             // drops the handle. Close it while this field still owns the keyboard.
+            _defaultModeButton.RegisterCallback<PointerDownEvent>(_ => DismissKeyboard(), TrickleDown.TrickleDown);
+            _livestreamModeButton.RegisterCallback<PointerDownEvent>(_ => DismissKeyboard(), TrickleDown.TrickleDown);
             _joinButton.RegisterCallback<PointerDownEvent>(_ => DismissKeyboard(), TrickleDown.TrickleDown);
             _startNewCallButton.RegisterCallback<PointerDownEvent>(_ => DismissKeyboard(), TrickleDown.TrickleDown);
 
+            _defaultModeButton.clicked += () => SelectCallType(CallTypeMode.Default);
+            _livestreamModeButton.clicked += () => SelectCallType(CallTypeMode.Livestream);
             _joinButton.clicked += OnJoinClicked;
             _startNewCallButton.clicked += OnStartNewCallClicked;
 
@@ -49,10 +57,12 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _keyboardAvoidance = new KeyboardAvoidanceController(Root, Root);
 
             OnCallIdChanged();
+            UpdateCallTypeUi();
         }
 
         public void Show()
         {
+            UpdateCallTypeUi();
             SetVisible();
             SetError(null);
             _keyboardAvoidance.Enable();
@@ -81,8 +91,12 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private const string ErrorClass = "is-error";
         private const string DisabledClass = "is-disabled";
         private const string BusyClass = "is-busy";
+        private const string SelectedClass = "is-selected";
 
         private readonly AccountHeaderView _header;
+        private readonly Label _subtitleLabel;
+        private readonly Button _defaultModeButton;
+        private readonly Button _livestreamModeButton;
         private readonly VisualElement _callIdField;
         private readonly TextField _callIdInput;
         private readonly Label _placeholder;
@@ -134,6 +148,31 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             }
         }
 
+        private void SelectCallType(CallTypeMode mode)
+        {
+            if (_isBusy || App.SelectedCallType == mode)
+            {
+                return;
+            }
+
+            App.SelectedCallType = mode;
+            SetError(null);
+            UpdateCallTypeUi();
+        }
+
+        private void UpdateCallTypeUi()
+        {
+            var isLivestream = App.SelectedCallType == CallTypeMode.Livestream;
+            _defaultModeButton.EnableInClassList(SelectedClass, !isLivestream);
+            _livestreamModeButton.EnableInClassList(SelectedClass, isLivestream);
+
+            _subtitleLabel.text = isLivestream
+                ? "Start a livestream as host or watch an existing livestream by entering the call ID."
+                : "Start a new call or join a meeting by entering the call ID.";
+            _joinButton.text = isLivestream ? "Watch / Join" : "Join Call";
+            _startNewCallButton.text = isLivestream ? "Start Livestream (Host)" : "Start New Call";
+        }
+
         private async void OnJoinClicked()
         {
             DismissKeyboard();
@@ -146,7 +185,14 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             SetBusy(_joinButton, true);
             try
             {
-                if (await App.CallExistsAsync(callId))
+                if (App.IsLivestream)
+                {
+                    if (!await App.WatchLivestreamAsync(callId))
+                    {
+                        SetError("Incorrect Call ID. Try again.");
+                    }
+                }
+                else if (await App.CallExistsAsync(callId))
                 {
                     App.ShowLobby(callId, isNewCall: false);
                 }
@@ -154,6 +200,14 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
                 {
                     SetError("Incorrect Call ID. Try again.");
                 }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (StreamApiException e) when (e.StatusCode == StreamApiException.NotFoundHttpStatusCode &&
+                                               e.Code == StreamApiException.NotFoundStreamCode)
+            {
+                SetError("Incorrect Call ID. Try again.");
             }
             catch (Exception e)
             {
@@ -177,6 +231,11 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             SetBusy(_startNewCallButton, true);
             try
             {
+                if (App.IsLivestream)
+                {
+                    App.SelectedLivestreamRole = LivestreamRole.Host;
+                }
+
                 var callId = await App.CreateCallIdAsync();
                 App.ShowLobby(callId, isNewCall: true);
             }

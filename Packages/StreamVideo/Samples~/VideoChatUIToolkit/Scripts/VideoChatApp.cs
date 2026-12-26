@@ -6,6 +6,7 @@ using StreamVideo.Core;
 using StreamVideo.Core.Configs;
 using StreamVideo.Core.DeviceManagers;
 using StreamVideo.Core.Exceptions;
+using StreamVideo.Core.Models;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.ExampleProject.UIToolkit.Screens;
 using StreamVideo.Libs;
@@ -22,6 +23,18 @@ using UnityEngine.SceneManagement;
 
 namespace StreamVideo.ExampleProject.UIToolkit
 {
+    public enum CallTypeMode
+    {
+        Default,
+        Livestream
+    }
+
+    public enum LivestreamRole
+    {
+        Host,
+        Viewer
+    }
+
     /// <summary>
     /// Entry point of the UI Toolkit sample. Owns the <see cref="IStreamVideoClient"/> and navigates between the Start Call, Lobby, and Call screens.
     /// </summary>
@@ -32,6 +45,31 @@ namespace StreamVideo.ExampleProject.UIToolkit
         public bool IsConnected => Client != null && Client.IsConnected;
 
         public string LocalUserName => Client?.LocalUser?.Id;
+
+        public CallTypeMode SelectedCallType { get; set; } = CallTypeMode.Default;
+
+        public LivestreamRole SelectedLivestreamRole { get; set; } = LivestreamRole.Host;
+
+        public bool IsLivestream => SelectedCallType == CallTypeMode.Livestream;
+
+        public bool IsLivestreamHost => SelectedCallType == CallTypeMode.Livestream &&
+                                        SelectedLivestreamRole == LivestreamRole.Host;
+
+        public bool IsLivestreamViewer => SelectedCallType == CallTypeMode.Livestream &&
+                                          SelectedLivestreamRole == LivestreamRole.Viewer;
+
+        public bool HintHighScalePublisher { get; set; }
+
+        public bool AutoWatchOnStopLive { get; set; } = true;
+
+        public AndroidAudioUsageMode SelectedAndroidAudioUsageMode { get; private set; } =
+            AndroidAudioUsageMode.VoiceCommunication;
+
+        public void SetAndroidAudioUsageMode(AndroidAudioUsageMode usageMode)
+        {
+            SelectedAndroidAudioUsageMode = usageMode;
+            ApplyAndroidAudioUsageMode(usageMode);
+        }
 
         /// <summary>
         /// True after startup <see cref="ConnectAsync"/> has thrown. Cleared when that connect succeeds.
@@ -65,16 +103,60 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
         public void ShowLobby(string callId, bool isNewCall, string error = null)
         {
-            if (!_devicesDefaultStateApplied)
+            if (IsLivestream)
+            {
+                SelectedLivestreamRole = LivestreamRole.Host;
+            }
+
+            if (!_devicesDefaultStateApplied || _devicesForcedOffForViewer)
             {
                 _devicesDefaultStateApplied = true;
+                _devicesForcedOffForViewer = false;
                 Client.VideoDeviceManager.SetEnabled(_enableCameraByDefault);
                 Client.AudioDeviceManager.SetEnabled(_enableMicrophoneByDefault);
+            }
+
+            if (string.IsNullOrEmpty(error))
+            {
+                SetAndroidAudioUsageMode(AndroidAudioUsageMode.VoiceCommunication);
             }
 
             _startCallScreen.Hide();
             _callScreen.Hide();
             _lobbyScreen.Show(callId, isNewCall, error);
+        }
+
+        /// <summary>
+        /// Watch a livestream via <see cref="IStreamVideoClient.GetCallAsync(StreamCallType, string, CancellationToken)"/>
+        /// without joining WebRTC yet. Viewers bypass the lobby with camera/mic disabled and Android Media audio routing.
+        /// </summary>
+        public async Task<bool> WatchLivestreamAsync(string callId)
+        {
+            _joinCancellation?.Cancel();
+            _watchCancellation?.Cancel();
+            _watchCancellation = new CancellationTokenSource();
+            var cancellationToken = _watchCancellation.Token;
+
+            SelectedCallType = CallTypeMode.Livestream;
+            SelectedLivestreamRole = LivestreamRole.Viewer;
+            _watchedCallId = callId;
+            _isLeavingManually = false;
+
+            Client.VideoDeviceManager.SetEnabled(false);
+            Client.AudioDeviceManager.SetEnabled(false);
+            _devicesForcedOffForViewer = true;
+            SetAndroidAudioUsageMode(AndroidAudioUsageMode.Media);
+
+            var watchedCall = await Client.GetCallAsync(StreamCallType.Livestream, callId, cancellationToken);
+            if (cancellationToken.IsCancellationRequested || watchedCall == null)
+            {
+                return false;
+            }
+
+            _startCallScreen.Hide();
+            _lobbyScreen.Hide();
+            _callScreen.ShowWatching(watchedCall, autoJoinIfAlreadyLive: true);
+            return true;
         }
 
         /// <summary>
@@ -126,18 +208,27 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
         public async Task JoinCallAsync(string callId, bool create)
         {
+            _watchCancellation?.Cancel();
             _joinCancellation?.Cancel();
             _joinCancellation = new CancellationTokenSource();
             var cancellationToken = _joinCancellation.Token;
+            _isLeavingManually = false;
+            _watchedCallId = null;
 
             _startCallScreen.Hide();
             _lobbyScreen.Hide();
             _callScreen.ShowJoining(callId);
 
+            ApplyAndroidAudioUsageMode(SelectedAndroidAudioUsageMode);
+            var options = IsLivestreamHost && HintHighScalePublisher
+                ? new JoinCallOptions { HintHighScaleLivestreamPublisher = true }
+                : null;
+
             try
             {
                 // The call screen is bound in OnCallStarted which is invoked before this call returns
-                await Client.JoinCallAsync(CallType, callId, create, ring: false, notify: false, cancellationToken);
+                await Client.JoinCallAsync(CallType, callId, create, ring: false, notify: false, options,
+                    cancellationToken);
             }
             catch (OperationCanceledException)
             {
@@ -153,11 +244,42 @@ namespace StreamVideo.ExampleProject.UIToolkit
             }
         }
 
+        /// <summary>
+        /// Join a livestream that is currently being watched by a viewer on <see cref="CallScreen"/>.
+        /// Exceptions (such as HTTP 403 early join during backstage) propagate to the caller so the waiting overlay
+        /// can display the error without tearing down the watched call.
+        /// </summary>
+        public async Task JoinWatchedLivestreamAsync(IStreamCall watchedCall)
+        {
+            if (watchedCall == null)
+            {
+                return;
+            }
+
+            _joinCancellation?.Cancel();
+            _joinCancellation = new CancellationTokenSource();
+            var cancellationToken = _joinCancellation.Token;
+            _isLeavingManually = false;
+            _watchedCallId = watchedCall.Id;
+
+            Client.VideoDeviceManager.SetEnabled(false);
+            Client.AudioDeviceManager.SetEnabled(false);
+            _devicesForcedOffForViewer = true;
+            ApplyAndroidAudioUsageMode(SelectedAndroidAudioUsageMode);
+
+            await Client.JoinCallAsync(StreamCallType.Livestream, watchedCall.Id, create: false, ring: false,
+                notify: false, options: null, cancellationToken);
+        }
+
         public async void LeaveCall()
         {
+            _isLeavingManually = true;
+            _watchedCallId = null;
+            _watchCancellation?.Cancel();
+
             if (Client.ActiveCall == null)
             {
-                // Still joining. Cancelling the join brings the user back to the Start Call screen
+                // Still joining or watching. Cancelling brings the user back to the Start Call screen
                 _joinCancellation?.Cancel();
                 ShowStartCall();
                 return;
@@ -269,7 +391,9 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
         protected async void OnDestroy()
         {
+            _isLeavingManually = true;
             _joinCancellation?.Cancel();
+            _watchCancellation?.Cancel();
 
             _startCallScreen?.Hide();
             _startCallScreen?.Dispose();
@@ -357,11 +481,40 @@ namespace StreamVideo.ExampleProject.UIToolkit
         private LobbyScreen _lobbyScreen;
         private CallScreen _callScreen;
         private CancellationTokenSource _joinCancellation;
+        private CancellationTokenSource _watchCancellation;
         private bool _devicesDefaultStateApplied;
+        private bool _devicesForcedOffForViewer;
+        private bool _isLeavingManually;
+        private string _watchedCallId;
 
-        private StreamCallType CallType => _environment == StreamEnvironment.Pronto
-            ? StreamCallType.Custom("default-no-recording")
-            : StreamCallType.Default;
+        private StreamCallType CallType
+        {
+            get
+            {
+                if (SelectedCallType == CallTypeMode.Livestream)
+                {
+                    return StreamCallType.Livestream;
+                }
+
+                return _environment == StreamEnvironment.Pronto
+                    ? StreamCallType.Custom("default-no-recording")
+                    : StreamCallType.Default;
+            }
+        }
+
+        private void ApplyAndroidAudioUsageMode(AndroidAudioUsageMode usageMode)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            try
+            {
+                Client?.SetAndroidAudioUsageMode(usageMode);
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("Could not set Android audio usage mode: " + e.Message);
+            }
+#endif
+        }
 
         private async Task ConnectAsync()
         {
@@ -401,9 +554,57 @@ namespace StreamVideo.ExampleProject.UIToolkit
         private void OnCallEnded(IStreamCall call)
         {
             Screen.sleepTimeout = SleepTimeout.SystemSetting;
+
+            if (!_isLeavingManually && IsLivestreamViewer && AutoWatchOnStopLive &&
+                _callScreen.IsVisible && !string.IsNullOrEmpty(_watchedCallId))
+            {
+                RewatchAfterStopLiveAsync(_watchedCallId).LogIfFailed();
+                return;
+            }
+
             if (_callScreen.IsVisible)
             {
                 ShowStartCall();
+            }
+        }
+
+        private async Task RewatchAfterStopLiveAsync(string callId)
+        {
+            _watchCancellation?.Cancel();
+            _watchCancellation = new CancellationTokenSource();
+            var cancellationToken = _watchCancellation.Token;
+
+            _callScreen.ShowRewatching(callId);
+
+            try
+            {
+                var watchedCall = await Client.GetCallAsync(StreamCallType.Livestream, callId, cancellationToken);
+                if (cancellationToken.IsCancellationRequested || !_callScreen.IsVisible)
+                {
+                    return;
+                }
+
+                if (watchedCall == null)
+                {
+                    ShowStartCall();
+                    return;
+                }
+
+                _callScreen.ShowWatching(
+                    watchedCall,
+                    autoJoinIfAlreadyLive: false,
+                    notice: "Host stopped the livestream. Waiting for host to go live...");
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                if (!cancellationToken.IsCancellationRequested && _callScreen.IsVisible)
+                {
+                    ShowStartCall();
+                }
             }
         }
 

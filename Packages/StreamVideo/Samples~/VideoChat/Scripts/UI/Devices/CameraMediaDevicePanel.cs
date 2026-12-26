@@ -13,6 +13,8 @@ namespace StreamVideo.ExampleProject.UI.Devices
             set => Client.VideoDeviceManager.SetEnabled(value);
         }
 
+        protected override bool HasCapturePermission => Client.VideoDeviceManager.HasCapturePermission;
+
         protected override IEnumerable<CameraDeviceInfo> GetDevices() => Client.VideoDeviceManager.EnumerateDevices();
 
         protected override string GetDeviceName(CameraDeviceInfo device) => device.Name;
@@ -47,13 +49,14 @@ namespace StreamVideo.ExampleProject.UI.Devices
         protected override void OnDestroying()
         {
             Client.VideoDeviceManager.SelectedDeviceChanged -= OnSelectedDeviceChanged;
-            
+            Client.VideoDeviceManager.IsEnabledChanged -= OnIsEnabledChanged;
+
             base.OnDestroying();
         }
 
         private void OnSelectedDeviceChanged(CameraDeviceInfo previousDevice, CameraDeviceInfo currentDevice)
             => SelectDeviceWithoutNotify(currentDevice);
-        
-        private void OnIsEnabledChanged(bool isEnabled) => UpdateDeviceState(isEnabled);
+
+        private void OnIsEnabledChanged(bool isEnabled) => RefreshButtonState();
     }
 }

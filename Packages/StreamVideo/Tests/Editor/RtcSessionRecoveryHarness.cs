@@ -337,6 +337,16 @@ namespace StreamVideo.Tests.Editor
         public void StallNextUpdateMuteStates(int count = 1) => _stalledUpdateMuteStatesLeft += count;
 
         /// <summary>
+        /// Holds the next UpdateMuteStates call until the returned completion source is resolved or cancelled.
+        /// </summary>
+        public TaskCompletionSource<bool> GateNextUpdateMuteStates()
+        {
+            var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _muteStateGates.Enqueue(gate);
+            return gate;
+        }
+
+        /// <summary>
         /// The next <paramref name="count"/> SetPublisher calls hang until cancelled.
         /// </summary>
         public void StallNextSetPublisher(int count = 1) => _stalledSetPublisherLeft += count;
@@ -513,6 +523,8 @@ namespace StreamVideo.Tests.Editor
         private Action _sendStalledResponse;
         private readonly Queue<(HttpStatusCode status, string code)> _muteHttpFailures
             = new Queue<(HttpStatusCode, string)>();
+        private readonly Queue<TaskCompletionSource<bool>> _muteStateGates
+            = new Queue<TaskCompletionSource<bool>>();
         private int _stalledUpdateMuteStatesLeft;
         private int _stalledSetPublisherLeft;
         private bool _respondNextWithReconnectedFalse;
@@ -740,6 +752,13 @@ namespace StreamVideo.Tests.Editor
                     {
                         _owner._stalledUpdateMuteStatesLeft--;
                         await WaitUntilCancelledAsync(cancellationToken);
+                    }
+
+                    if (_owner._muteStateGates.Count > 0)
+                    {
+                        var gate = _owner._muteStateGates.Dequeue();
+                        using var registration = cancellationToken.Register(() => gate.TrySetCanceled(cancellationToken));
+                        await gate.Task;
                     }
 
                     if (_owner._muteHttpFailures.Count > 0)

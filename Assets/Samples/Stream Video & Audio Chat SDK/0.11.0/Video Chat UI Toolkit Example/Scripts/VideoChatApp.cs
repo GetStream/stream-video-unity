@@ -555,7 +555,8 @@ namespace StreamVideo.ExampleProject.UIToolkit
         {
             Screen.sleepTimeout = SleepTimeout.SystemSetting;
 
-            if (!_isLeavingManually && IsLivestreamViewer && AutoWatchOnStopLive &&
+            var callAlreadyEnded = call != null && call.EndedAt != default;
+            if (!callAlreadyEnded && !_isLeavingManually && IsLivestreamViewer && AutoWatchOnStopLive &&
                 _callScreen.IsVisible && !string.IsNullOrEmpty(_watchedCallId))
             {
                 RewatchAfterStopLiveAsync(_watchedCallId).LogIfFailed();
@@ -584,7 +585,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
                     return;
                 }
 
-                if (watchedCall == null)
+                if (watchedCall == null || watchedCall.EndedAt != default)
                 {
                     ShowStartCall();
                     return;

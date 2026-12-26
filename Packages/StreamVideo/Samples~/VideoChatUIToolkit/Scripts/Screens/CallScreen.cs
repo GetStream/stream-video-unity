@@ -171,7 +171,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         /// </summary>
         public void ShowRewatching(string callId)
         {
-            Unbind();
+            Unbind(preserveViewerAudioMute: App.IsLivestreamViewer);
 
             _callIdLabel.text = callId;
             _joiningLabel.text = "Returning to backstage...";
@@ -191,7 +191,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         /// </summary>
         public void ShowWatching(IStreamCall watchedCall, bool autoJoinIfAlreadyLive = true, string notice = null)
         {
-            Unbind();
+            Unbind(preserveViewerAudioMute: IsVisible && App.IsLivestreamViewer);
 
             _watchedCall = watchedCall;
             _allowAutoJoinOnUpdated = watchedCall != null && watchedCall.Backstage;
@@ -223,12 +223,18 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         public void Bind(IStreamCall call)
         {
-            Unbind();
+            var preserveViewerAudioMute = App.IsLivestreamViewer && _watchedCall != null;
+            Unbind(preserveViewerAudioMute);
 
             _call = call;
             _callIdLabel.text = call.Id;
             _joiningLabel.AddToClassList(HiddenClass);
             _waitingOverlay.AddToClassList(HiddenClass);
+
+            if (_viewerAudioMuted)
+            {
+                App.Client?.PauseMobileAudioPlayback();
+            }
 
             foreach (var participant in call.Participants)
             {
@@ -237,6 +243,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
             _call.ParticipantJoined += OnParticipantJoined;
             _call.ParticipantLeft += OnParticipantLeft;
+            _call.ParticipantTrackAdded += OnParticipantTrackAdded;
             _call.SortedParticipantsUpdated += OnSortedParticipantsUpdated;
             SubscribeLivestreamEvents(_call);
             SubscribeAudioOutputRoute();
@@ -428,12 +435,13 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         private IStreamCall CurrentLivestreamCall => _call ?? _watchedCall;
 
-        private void Unbind()
+        private void Unbind(bool preserveViewerAudioMute = false)
         {
             if (_call != null)
             {
                 _call.ParticipantJoined -= OnParticipantJoined;
                 _call.ParticipantLeft -= OnParticipantLeft;
+                _call.ParticipantTrackAdded -= OnParticipantTrackAdded;
                 _call.SortedParticipantsUpdated -= OnSortedParticipantsUpdated;
                 _call = null;
             }
@@ -445,7 +453,10 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _livestreamActionInFlight = false;
 
             UnsubscribeAudioOutputRoute();
-            SetViewerAudioMuted(false);
+            if (!preserveViewerAudioMute)
+            {
+                SetViewerAudioMuted(false);
+            }
 
             foreach (var tile in _tiles.Values)
             {
@@ -472,6 +483,16 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         private void OnParticipantJoined(IStreamVideoCallParticipant participant) => AddParticipant(participant);
 
+        private void OnParticipantTrackAdded(IStreamVideoCallParticipant participant, IStreamTrack track)
+        {
+            if (_call == null || participant == null)
+            {
+                return;
+            }
+
+            AddParticipant(participant);
+        }
+
         private void OnParticipantLeft(string sessionId, string userId)
         {
             if (_tiles.TryGetValue(sessionId, out var tile))
@@ -486,13 +507,12 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         private void AddParticipant(IStreamVideoCallParticipant participant)
         {
-            if (_tiles.ContainsKey(participant.SessionId))
+            if (participant == null || _tiles.ContainsKey(participant.SessionId))
             {
                 return;
             }
 
-            if (App.IsLivestreamViewer && participant.IsLocalParticipant &&
-                participant.VideoTrack == null && !participant.IsVideoEnabled)
+            if (ShouldSkipParticipantTile(participant))
             {
                 return;
             }
@@ -506,6 +526,30 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _tiles.Add(participant.SessionId, tile);
             _isLayoutDirty = true;
         }
+
+        private bool ShouldSkipParticipantTile(IStreamVideoCallParticipant participant)
+        {
+            if (!App.IsLivestream)
+            {
+                return false;
+            }
+
+            if (participant.IsLocalParticipant)
+            {
+                return App.IsLivestreamViewer && !HasPublishedOrReceivedMedia(participant);
+            }
+
+            return !HasPublishedOrReceivedMedia(participant);
+        }
+
+        private static bool HasPublishedOrReceivedMedia(IStreamVideoCallParticipant participant)
+            => participant.VideoTrack != null
+               || participant.AudioTrack != null
+               || participant.ScreenShareTrack != null
+               || participant.ScreenShareAudioTrack != null
+               || participant.IsVideoEnabled
+               || participant.IsAudioEnabled
+               || participant.IsScreenSharing;
 
         /// <summary>
         /// Arrange tiles in a grid whose cells are as close to square as possible.

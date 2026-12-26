@@ -178,7 +178,18 @@ namespace StreamVideo.Libs.DeviceManagers
             {
                 using (var audioManager = GetAudioManager())
                 {
-                    return audioManager != null && QueryHeadsetKind(audioManager) != HeadsetKind.None;
+                    if (audioManager == null)
+                    {
+                        return false;
+                    }
+
+                    if (GetSdkInt() >= ApiLevelCommunicationDevice
+                        && TryHasCommunicationHeadsetDevice(audioManager, out var hasCommunicationHeadset))
+                    {
+                        return hasCommunicationHeadset;
+                    }
+
+                    return QueryHeadsetKind(audioManager) != HeadsetKind.None;
                 }
             }
             catch (Exception e)
@@ -522,6 +533,45 @@ namespace StreamVideo.Libs.DeviceManagers
                             isReady = true;
                             return true;
                     }
+                }
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static bool TryHasCommunicationHeadsetDevice(AndroidJavaObject audioManager, out bool hasHeadset)
+        {
+            hasHeadset = false;
+            try
+            {
+                using (var deviceList = audioManager.Call<AndroidJavaObject>("getAvailableCommunicationDevices"))
+                {
+                    if (deviceList == null || deviceList.GetRawObject() == IntPtr.Zero)
+                    {
+                        return false;
+                    }
+
+                    var count = deviceList.Call<int>("size");
+                    for (var i = 0; i < count; i++)
+                    {
+                        using (var candidate = deviceList.Call<AndroidJavaObject>("get", i))
+                        {
+                            if (candidate == null || candidate.GetRawObject() == IntPtr.Zero)
+                            {
+                                continue;
+                            }
+
+                            if (GetCommunicationDevicePriority(OutputRouteHeadset, candidate.Call<int>("getType")) < int.MaxValue)
+                            {
+                                hasHeadset = true;
+                                return true;
+                            }
+                        }
+                    }
+
+                    return true;
                 }
             }
             catch (Exception)

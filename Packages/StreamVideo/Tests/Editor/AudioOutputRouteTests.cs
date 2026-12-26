@@ -661,6 +661,114 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_android_call_starts_with_headset_attached_expect_auto_switch_to_headset_and_reset_on_dispose()
+        {
+            var now = 0f;
+            _androidManager = CreateAndroidTimedManager(_backend, () => now, _ => Task.CompletedTask);
+            var changes = new List<(AudioOutputRoute previous, AudioOutputRoute current)>();
+            _androidManager.SelectedOutputRouteChanged += (previous, current) => changes.Add((previous, current));
+
+            _backend.HeadsetAttached = true;
+            _androidManager.Update();
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "Outside an active call, attaching a headset must not touch Android AudioManager.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(0));
+
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+            _androidManager.Update();
+
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Headset),
+                "Starting an Android call with a headset attached must auto-switch to Headset.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Headset));
+            Assert.That(_backend.ApplyCount, Is.EqualTo(1));
+            Assert.That(changes, Has.Count.EqualTo(1));
+            Assert.That(changes[0].previous, Is.EqualTo(AudioOutputRoute.Speaker));
+            Assert.That(changes[0].current, Is.EqualTo(AudioOutputRoute.Headset));
+
+            _androidManager.Dispose();
+            _androidManager = null;
+            Assert.That(_backend.ResetCount, Is.EqualTo(1),
+                "Disposing after an automatic Android Headset switch must reset AudioManager state.");
+        }
+
+        [Test]
+        public void When_android_headset_connects_and_disconnects_mid_call_expect_auto_switch_and_speaker_fallback()
+        {
+            var now = 0f;
+            _androidManager = CreateAndroidTimedManager(_backend, () => now, _ => Task.CompletedTask);
+            var changes = new List<(AudioOutputRoute previous, AudioOutputRoute current)>();
+            _androidManager.SelectedOutputRouteChanged += (previous, current) => changes.Add((previous, current));
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+
+            _androidManager.Update();
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker));
+            Assert.That(_backend.ApplyCount, Is.EqualTo(0));
+
+            // Headset connects mid-call; throttled until poll interval elapses.
+            _backend.HeadsetAttached = true;
+            now = StreamAudioDeviceManager.AndroidHeadsetPollIntervalSeconds * 0.5f;
+            _androidManager.Update();
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker));
+
+            now = StreamAudioDeviceManager.AndroidHeadsetPollIntervalSeconds;
+            _androidManager.Update();
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Headset),
+                "Connecting a headset mid-call on Android must auto-switch to Headset.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Headset));
+            Assert.That(changes, Has.Count.EqualTo(1));
+
+            // User manually switches back to Speaker while headset remains connected; polling must not override it.
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Speaker);
+            changes.Clear();
+            var applyCountOnSpeaker = _backend.ApplyCount;
+
+            now += StreamAudioDeviceManager.AndroidHeadsetPollIntervalSeconds;
+            _androidManager.Update();
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "Manual Speaker selection while headset remains attached must not be reverted by polling.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(applyCountOnSpeaker));
+
+            // User switches to Headset, then headset disconnects mid-call -> automatic fallback to Speaker.
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Headset);
+            changes.Clear();
+            _backend.HeadsetAttached = false;
+            now += StreamAudioDeviceManager.AndroidHeadsetPollIntervalSeconds;
+            _androidManager.Update();
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "Disconnecting the headset mid-call must automatically fall back to Speaker.");
+            Assert.That(changes, Has.Count.EqualTo(1));
+            Assert.That(changes[0].previous, Is.EqualTo(AudioOutputRoute.Headset));
+            Assert.That(changes[0].current, Is.EqualTo(AudioOutputRoute.Speaker));
+
+            // Reconnecting the headset later in the same call auto-switches to Headset again.
+            changes.Clear();
+            _backend.HeadsetAttached = true;
+            now += StreamAudioDeviceManager.AndroidHeadsetPollIntervalSeconds;
+            _androidManager.Update();
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Headset),
+                "Reconnecting a headset mid-call must auto-switch back to Headset.");
+            Assert.That(changes, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public void When_android_explicit_speaker_selected_before_call_with_headset_expect_call_start_keeps_speaker()
+        {
+            var now = 0f;
+            _androidManager = CreateAndroidTimedManager(_backend, () => now, _ => Task.CompletedTask);
+            _backend.HeadsetAttached = true;
+
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Speaker);
+            var applyCountAfterExplicit = _backend.ApplyCount;
+
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+            _androidManager.Update();
+
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "An explicit pre-call Speaker selection must not be overwritten when call audio starts with an already-attached headset.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(applyCountAfterExplicit));
+        }
+
+        [Test]
         public void When_editor_backend_expect_speaker_only_and_other_routes_ignored()
         {
             _editorManager = CreateManager(SpeakerOnlyAudioOutputRouteBackend.Instance);
@@ -693,12 +801,18 @@ namespace StreamVideo.Tests.Editor
         private StreamAudioDeviceManager CreateAndroidManager(
             IAudioOutputRouteBackend backend,
             Func<CancellationToken, Task> restartDelay)
+            => CreateAndroidTimedManager(backend, () => 0f, restartDelay);
+
+        private StreamAudioDeviceManager CreateAndroidTimedManager(
+            IAudioOutputRouteBackend backend,
+            Func<float> getTime,
+            Func<CancellationToken, Task> restartDelay)
             => new StreamAudioDeviceManager(
                 _rtcSession,
                 _client,
                 _logs,
                 new SilentMicrophoneAdapter(),
-                () => 0f,
+                getTime,
                 () => false,
                 backend,
                 () => true,

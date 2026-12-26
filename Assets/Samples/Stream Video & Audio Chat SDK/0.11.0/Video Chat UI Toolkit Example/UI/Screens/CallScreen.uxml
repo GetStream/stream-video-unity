@@ -6,6 +6,9 @@
                 <ui:Button name="flip-camera-button" text="" class="btn btn-circle">
                     <ui:VisualElement class="icon icon--flip-camera" />
                 </ui:Button>
+                <ui:VisualElement name="livestream-status-pill" class="livestream-pill hidden" picking-mode="Ignore">
+                    <ui:Label name="livestream-status-label" text="BACKSTAGE" class="livestream-pill__label font-semibold" />
+                </ui:VisualElement>
             </ui:VisualElement>
             <ui:VisualElement class="call__timer" picking-mode="Ignore">
                 <ui:VisualElement class="icon icon--shield call__timer-icon" />
@@ -28,9 +31,31 @@
                 <ui:Label text="You are sharing your screen" class="sharing-banner__label font-semibold" />
                 <ui:Button name="sharing-stop-button" text="Stop" class="btn sharing-banner__stop" />
             </ui:VisualElement>
+            <ui:VisualElement name="waiting-overlay" class="waiting-overlay hidden">
+                <ui:VisualElement class="waiting-card">
+                    <ui:Label name="waiting-badge-label" text="BACKSTAGE" class="waiting-card__badge font-semibold" />
+                    <ui:Label name="waiting-title-label" text="Waiting for host to go live..." class="waiting-card__title font-semibold" />
+                    <ui:Label name="waiting-notice-label" text="" class="waiting-card__notice hidden" />
+                    <ui:VisualElement class="waiting-card__id-row">
+                        <ui:Label name="waiting-call-id-label" text="" class="waiting-card__id font-semibold" />
+                        <ui:Button name="waiting-copy-id-button" text="" tooltip="Copy Call ID" class="btn btn-circle">
+                            <ui:VisualElement class="icon icon--copy" />
+                        </ui:Button>
+                    </ui:VisualElement>
+                    <ui:VisualElement class="waiting-card__meta">
+                        <ui:Label name="waiting-participants-label" text="Participants: 0" class="waiting-card__meta-item" />
+                        <ui:Label name="waiting-join-ahead-label" text="Join ahead: 0s" class="waiting-card__meta-item" />
+                        <ui:Label name="waiting-hls-label" text="HLS: Off" class="waiting-card__meta-item" />
+                    </ui:VisualElement>
+                    <ui:Label name="waiting-error-label" text="" class="waiting-card__error hidden" />
+                    <ui:Toggle name="waiting-auto-join-toggle" text="Auto-join on LiveStarted" value="true" class="waiting-card__toggle" />
+                    <ui:Toggle name="waiting-auto-watch-toggle" text="Return to watch on Stop Live" value="true" class="waiting-card__toggle" />
+                    <ui:Button name="waiting-join-button" text="Try Early Join" class="btn btn-primary waiting-card__join" />
+                </ui:VisualElement>
+            </ui:VisualElement>
             <ui:VisualElement name="meeting-live" class="meeting-live hidden">
                 <ui:Button name="meeting-live-toggle" text="" class="btn meeting-live__header">
-                    <ui:Label text="Your Meeting is Live!" class="meeting-live__title font-semibold" />
+                    <ui:Label name="meeting-live-title" text="Your Meeting is Live!" class="meeting-live__title font-semibold" />
                     <ui:VisualElement name="meeting-live-chevron" class="icon icon--expand-more" />
                 </ui:Button>
                 <ui:VisualElement name="meeting-live-details" class="meeting-live__details hidden">
@@ -52,15 +77,20 @@
                 <ui:Button name="mic-button" text="" class="btn btn-circle">
                     <ui:VisualElement name="mic-icon" class="icon icon--mic" />
                 </ui:Button>
+                <ui:Button name="viewer-audio-mute-button" tooltip="Mute or unmute stream audio" text="" class="btn btn-circle hidden">
+                    <ui:VisualElement name="viewer-audio-mute-icon" class="icon icon--speaker" />
+                </ui:Button>
                 <ui:Button name="audio-route-button" tooltip="Audio output" text="" class="btn btn-circle">
                     <ui:VisualElement name="audio-route-icon" class="icon icon--speaker" />
                 </ui:Button>
+                <ui:Button name="viewer-audio-mode-button" tooltip="Android audio usage mode" text="Media" class="btn call__pill-btn hidden" />
                 <ui:Button name="camera-button" text="" class="btn btn-circle">
                     <ui:VisualElement name="camera-icon" class="icon icon--videocam" />
                 </ui:Button>
                 <ui:Button name="share-button" tooltip="Share screen" text="" class="btn btn-circle hidden">
                     <ui:VisualElement name="share-icon" class="icon icon--screen-share" />
                 </ui:Button>
+                <ui:Button name="livestream-drawer-button" tooltip="Livestream controls and status" text="Stream" class="btn call__pill-btn hidden" />
             </ui:VisualElement>
         </ui:VisualElement>
         <ui:VisualElement name="effects-menu" class="call__effects hidden">
@@ -81,6 +111,49 @@
             <ui:Button name="route-headset" tooltip="Headset" text="" class="btn btn-circle">
                 <ui:VisualElement class="icon icon--headset" />
             </ui:Button>
+        </ui:VisualElement>
+        <ui:VisualElement name="livestream-drawer" class="livestream-drawer hidden">
+            <ui:VisualElement class="livestream-drawer__header">
+                <ui:Label text="Livestream" class="livestream-drawer__title font-semibold" />
+                <ui:VisualElement class="livestream-drawer__header-actions">
+                    <ui:Label name="drawer-call-id-label" text="" class="livestream-drawer__call-id font-medium" />
+                    <ui:Button name="drawer-copy-id-button" tooltip="Copy Call ID" text="" class="btn btn-circle livestream-drawer__icon-btn">
+                        <ui:VisualElement class="icon icon--copy" />
+                    </ui:Button>
+                    <ui:Button name="drawer-close-button" tooltip="Close" text="" class="btn btn-circle livestream-drawer__icon-btn">
+                        <ui:VisualElement class="icon icon--close" />
+                    </ui:Button>
+                </ui:VisualElement>
+            </ui:VisualElement>
+            <ui:ScrollView class="livestream-drawer__scroll">
+                <ui:VisualElement class="livestream-drawer__section">
+                    <ui:Label name="drawer-state-label" text="State: Backstage" class="livestream-drawer__stat font-semibold" />
+                    <ui:Label name="drawer-participants-label" text="Participants: 0" class="livestream-drawer__stat" />
+                    <ui:Label name="drawer-live-started-label" text="Live started: -" class="livestream-drawer__stat" />
+                    <ui:Label name="drawer-egress-label" text="HLS: Off" class="livestream-drawer__stat" />
+                    <ui:Label name="drawer-flags-label" text="Recording: Off | Captions: Off | Transcribing: Off" class="livestream-drawer__stat" />
+                    <ui:Button name="drawer-copy-hls-button" text="Copy HLS Playlist URL" class="btn livestream-drawer__secondary-btn" />
+                    <ui:Label name="drawer-feedback-label" text="" class="livestream-drawer__feedback hidden" />
+                </ui:VisualElement>
+                <ui:VisualElement name="drawer-host-controls" class="livestream-drawer__section livestream-drawer__host hidden">
+                    <ui:Label text="Host Broadcast Controls" class="livestream-drawer__section-title font-semibold" />
+                    <ui:VisualElement name="go-live-options-row" class="livestream-drawer__toggles">
+                        <ui:Toggle name="opt-start-hls-toggle" text="Start HLS" class="livestream-drawer__toggle" />
+                        <ui:Toggle name="opt-start-recording-toggle" text="Start Recording" class="livestream-drawer__toggle" />
+                    </ui:VisualElement>
+                    <ui:VisualElement name="stop-live-options-row" class="livestream-drawer__toggles hidden">
+                        <ui:Toggle name="opt-continue-hls-toggle" text="Continue HLS" class="livestream-drawer__toggle" />
+                        <ui:Toggle name="opt-continue-recording-toggle" text="Continue Recording" class="livestream-drawer__toggle" />
+                    </ui:VisualElement>
+                    <ui:Button name="go-live-button" text="Go Live" class="btn btn-primary livestream-drawer__primary-btn" />
+                    <ui:VisualElement class="livestream-drawer__action-row">
+                        <ui:Button name="hls-toggle-button" text="Start HLS" class="btn livestream-drawer__secondary-btn livestream-drawer__row-btn" />
+                        <ui:Button name="recording-toggle-button" text="Start Recording" class="btn livestream-drawer__secondary-btn livestream-drawer__row-btn livestream-drawer__row-btn--last" />
+                    </ui:VisualElement>
+                    <ui:Button name="list-recordings-button" text="List Recordings" class="btn livestream-drawer__secondary-btn" />
+                    <ui:Label name="recordings-list-label" text="" class="livestream-drawer__recordings hidden" />
+                </ui:VisualElement>
+            </ui:ScrollView>
         </ui:VisualElement>
     </ui:VisualElement>
 </ui:UXML>

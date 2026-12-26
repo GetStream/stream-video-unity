@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using StreamVideo.Core;
 using StreamVideo.Core.DeviceManagers;
 using StreamVideo.ExampleProject.UIToolkit.Views;
 using UnityEngine;
@@ -48,6 +49,20 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _microphoneDropdown.RegisterValueChangedCallback(_ => OnMicrophonePicked());
             _cameraDropdown.RegisterValueChangedCallback(_ => OnCameraPicked());
 
+            _livestreamOptions = root.Q("livestream-options");
+            _highScalePublisherToggle = root.Q<Toggle>("high-scale-publisher-toggle");
+            _androidAudioModeDropdown = root.Q<DropdownField>("android-audio-mode-dropdown");
+            _androidAudioModeDropdown.choices = new List<string> { AudioModeVoiceLabel, AudioModeMediaLabel };
+
+            _highScalePublisherToggle.RegisterValueChangedCallback(evt => App.HintHighScalePublisher = evt.newValue);
+            _androidAudioModeDropdown.RegisterValueChangedCallback(evt =>
+            {
+                var mode = evt.newValue == AudioModeMediaLabel
+                    ? AndroidAudioUsageMode.Media
+                    : AndroidAudioUsageMode.VoiceCommunication;
+                App.SetAndroidAudioUsageMode(mode);
+            });
+
             // UnityEngine.Application stays false in the Editor, including the Device Simulator.
             // Device.Application would hide the lists while simulating a phone.
             root.Q(className: "lobby__devices").EnableInClassList(HiddenClass, Application.isMobilePlatform);
@@ -58,10 +73,22 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _callId = callId;
             _isNewCall = isNewCall;
 
-            var title = isNewCall ? "Set up your call" : "Set up your call\nbefore joining";
+            var isLivestreamHost = App.IsLivestreamHost;
+            var title = isLivestreamHost
+                ? "Set up your livestream"
+                : isNewCall ? "Set up your call" : "Set up your call\nbefore joining";
             _titlePortrait.text = title;
             _titleLandscape.text = title;
-            _joinButton.text = isNewCall ? "Start Call" : "Join Call";
+            _joinButton.text = isLivestreamHost
+                ? "Start Livestream"
+                : isNewCall ? "Start Call" : "Join Call";
+
+            _livestreamOptions.EnableInClassList(HiddenClass, !isLivestreamHost);
+            _highScalePublisherToggle.SetValueWithoutNotify(App.HintHighScalePublisher);
+            _androidAudioModeDropdown.SetValueWithoutNotify(
+                App.SelectedAndroidAudioUsageMode == AndroidAudioUsageMode.Media
+                    ? AudioModeMediaLabel
+                    : AudioModeVoiceLabel);
 
             _errorLabel.text = error ?? string.Empty;
             _errorLabel.EnableInClassList(HiddenClass, string.IsNullOrEmpty(error));
@@ -108,6 +135,8 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         // Height to width ratio of the lobby preview tile (370×264)
         private const float PreviewAspect = 264f / 370f;
         private const float MinPreviewHeight = 140;
+        private const string AudioModeVoiceLabel = "VoiceCommunication";
+        private const string AudioModeMediaLabel = "Media";
 
         private readonly AccountHeaderView _header;
         private readonly VisualElement _body;
@@ -127,6 +156,9 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private readonly ParticipantTileView _previewView;
         private readonly DropdownField _microphoneDropdown;
         private readonly DropdownField _cameraDropdown;
+        private readonly VisualElement _livestreamOptions;
+        private readonly Toggle _highScalePublisherToggle;
+        private readonly DropdownField _androidAudioModeDropdown;
         private readonly List<MicrophoneDeviceInfo> _microphones = new List<MicrophoneDeviceInfo>();
         private readonly List<CameraDeviceInfo> _cameras = new List<CameraDeviceInfo>();
 

@@ -117,6 +117,71 @@
     -unity-background-image-tint-color: var(--color-text-secondary);
 }
 
+.lobby__livestream-options {
+    margin-bottom: 16px;
+    padding: 12px;
+    border-radius: 12px;
+    background-color: var(--color-surface);
+}
+
+.app-root .lobby__toggle {
+    margin: 0 0 10px 0;
+}
+
+.app-root .lobby__toggle .unity-toggle__text {
+    color: var(--color-text-primary);
+    font-size: 13px;
+    margin-left: 8px;
+}
+
+.lobby__audio-mode {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.lobby__audio-mode-label {
+    font-size: 13px;
+    color: var(--color-text-secondary);
+    margin-right: 8px;
+}
+
+.app-root .lobby__audio-mode-dropdown {
+    flex-grow: 1;
+    margin: 0;
+}
+
+.app-root .lobby__audio-mode-dropdown > .unity-base-popup-field__input,
+.app-root .lobby__audio-mode-dropdown:hover > .unity-base-popup-field__input,
+.app-root .lobby__audio-mode-dropdown:focus > .unity-base-popup-field__input,
+.app-root .lobby__audio-mode-dropdown:hover:enabled > .unity-base-popup-field__input,
+.app-root .lobby__audio-mode-dropdown:focus:enabled > .unity-base-popup-field__input {
+    height: 36px;
+    margin: 0;
+    padding: 0 10px;
+    border-width: 1px;
+    border-radius: 10px;
+    border-color: var(--color-border);
+    background-color: var(--color-bg);
+}
+
+.app-root .lobby__audio-mode-dropdown .unity-base-popup-field__text {
+    flex-shrink: 1;
+    color: var(--color-text-primary);
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.app-root .lobby__audio-mode-dropdown .unity-base-popup-field__arrow {
+    width: 18px;
+    height: 18px;
+    margin-left: 4px;
+    background-image: url("../Icons/icon_expand_more.png");
+    -unity-background-image-tint-color: var(--color-text-secondary);
+}
+
 .lobby__error {
     color: var(--color-danger);
     font-size: 13px;

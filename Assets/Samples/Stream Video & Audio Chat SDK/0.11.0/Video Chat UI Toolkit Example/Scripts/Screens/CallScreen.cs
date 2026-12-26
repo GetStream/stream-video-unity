@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Text;
 using StreamVideo.Core;
 using StreamVideo.Core.DeviceManagers;
+using StreamVideo.Core.Exceptions;
 using StreamVideo.Core.Models;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.StatefulModels.Tracks;
@@ -30,17 +32,58 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _stage = root.Q("stage");
             _tilesContainer = root.Q("tiles");
             _flipCameraButton = root.Q<Button>("flip-camera-button");
+            _livestreamStatusPill = root.Q("livestream-status-pill");
+            _livestreamStatusLabel = root.Q<Label>("livestream-status-label");
 
             _micButton = root.Q<Button>("mic-button");
             _micIcon = root.Q("mic-icon");
+            _viewerAudioMuteButton = root.Q<Button>("viewer-audio-mute-button");
+            _viewerAudioModeButton = root.Q<Button>("viewer-audio-mode-button");
             _cameraButton = root.Q<Button>("camera-button");
             _cameraIcon = root.Q("camera-icon");
             _shareButton = root.Q<Button>("share-button");
+            _livestreamDrawerButton = root.Q<Button>("livestream-drawer-button");
 
             _meetingLive = root.Q("meeting-live");
+            _meetingLiveTitle = root.Q<Label>("meeting-live-title");
             _meetingLiveDetails = root.Q("meeting-live-details");
             _meetingLiveChevron = root.Q("meeting-live-chevron");
             _callIdLabel = root.Q<Label>("call-id-label");
+
+            _waitingOverlay = root.Q("waiting-overlay");
+            _waitingBadgeLabel = root.Q<Label>("waiting-badge-label");
+            _waitingTitleLabel = root.Q<Label>("waiting-title-label");
+            _waitingNoticeLabel = root.Q<Label>("waiting-notice-label");
+            _waitingCallIdLabel = root.Q<Label>("waiting-call-id-label");
+            _waitingParticipantsLabel = root.Q<Label>("waiting-participants-label");
+            _waitingJoinAheadLabel = root.Q<Label>("waiting-join-ahead-label");
+            _waitingHlsLabel = root.Q<Label>("waiting-hls-label");
+            _waitingErrorLabel = root.Q<Label>("waiting-error-label");
+            _waitingAutoJoinToggle = root.Q<Toggle>("waiting-auto-join-toggle");
+            _waitingAutoWatchToggle = root.Q<Toggle>("waiting-auto-watch-toggle");
+            _waitingJoinButton = root.Q<Button>("waiting-join-button");
+
+            _livestreamDrawer = root.Q("livestream-drawer");
+            _drawerCallIdLabel = root.Q<Label>("drawer-call-id-label");
+            _drawerStateLabel = root.Q<Label>("drawer-state-label");
+            _drawerParticipantsLabel = root.Q<Label>("drawer-participants-label");
+            _drawerLiveStartedLabel = root.Q<Label>("drawer-live-started-label");
+            _drawerEgressLabel = root.Q<Label>("drawer-egress-label");
+            _drawerFlagsLabel = root.Q<Label>("drawer-flags-label");
+            _drawerCopyHlsButton = root.Q<Button>("drawer-copy-hls-button");
+            _drawerFeedbackLabel = root.Q<Label>("drawer-feedback-label");
+            _drawerHostControls = root.Q("drawer-host-controls");
+            _goLiveOptionsRow = root.Q("go-live-options-row");
+            _stopLiveOptionsRow = root.Q("stop-live-options-row");
+            _optStartHlsToggle = root.Q<Toggle>("opt-start-hls-toggle");
+            _optStartRecordingToggle = root.Q<Toggle>("opt-start-recording-toggle");
+            _optContinueHlsToggle = root.Q<Toggle>("opt-continue-hls-toggle");
+            _optContinueRecordingToggle = root.Q<Toggle>("opt-continue-recording-toggle");
+            _goLiveButton = root.Q<Button>("go-live-button");
+            _hlsToggleButton = root.Q<Button>("hls-toggle-button");
+            _recordingToggleButton = root.Q<Button>("recording-toggle-button");
+            _listRecordingsButton = root.Q<Button>("list-recordings-button");
+            _recordingsListLabel = root.Q<Label>("recordings-list-label");
 
             _effectsButton = root.Q<Button>("effects-button");
             _effectsMenu = root.Q("effects-menu");
@@ -66,6 +109,28 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             root.Q<Button>("leave-button").clicked += App.LeaveCall;
             root.Q<Button>("meeting-live-toggle").clicked += ToggleMeetingLiveDetails;
             root.Q<Button>("copy-call-id-button").clicked += () => GUIUtility.systemCopyBuffer = _callIdLabel.text;
+            root.Q<Button>("waiting-copy-id-button").clicked += () => GUIUtility.systemCopyBuffer = _waitingCallIdLabel.text;
+            root.Q<Button>("drawer-copy-id-button").clicked += () => GUIUtility.systemCopyBuffer = _drawerCallIdLabel.text;
+            root.Q<Button>("drawer-close-button").clicked += () => SetLivestreamDrawerOpen(false);
+            _livestreamDrawerButton.clicked += ToggleLivestreamDrawer;
+            _drawerCopyHlsButton.clicked += OnCopyHlsUrlClicked;
+            _goLiveButton.clicked += OnGoLiveClicked;
+            _hlsToggleButton.clicked += OnHlsToggleClicked;
+            _recordingToggleButton.clicked += OnRecordingToggleClicked;
+            _listRecordingsButton.clicked += OnListRecordingsClicked;
+            _waitingJoinButton.clicked += OnWaitingJoinClicked;
+            _waitingAutoJoinToggle.RegisterValueChangedCallback(evt =>
+            {
+                _autoJoinOnLiveStarted = evt.newValue;
+                if (_autoJoinOnLiveStarted && _watchedCall != null && _call == null &&
+                    !_watchedCall.Backstage && _allowAutoJoinOnUpdated)
+                {
+                    TryJoinWatchedCallAsync();
+                }
+            });
+            _waitingAutoWatchToggle.RegisterValueChangedCallback(evt => App.AutoWatchOnStopLive = evt.newValue);
+            _viewerAudioMuteButton.clicked += ToggleViewerAudioMute;
+            _viewerAudioModeButton.clicked += ToggleViewerAudioMode;
             _flipCameraButton.clicked += App.SwitchCamera;
             _micButton.clicked += () => App.Client.AudioDeviceManager.SetEnabled(!App.Client.AudioDeviceManager.IsEnabled);
             _cameraButton.clicked += () => App.Client.VideoDeviceManager.SetEnabled(!App.Client.VideoDeviceManager.IsEnabled);
@@ -88,24 +153,88 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             Unbind();
 
             _callIdLabel.text = callId;
+            _joiningLabel.text = "Joining...";
             _joiningLabel.RemoveFromClassList(HiddenClass);
             _meetingLive.AddToClassList(HiddenClass);
             SetMeetingLiveExpanded(false);
-            _flipCameraButton.EnableInClassList(HiddenClass, !App.CanSwitchCamera());
 
             _callDuration.Restart();
             SubscribeAudioOutputRoute();
+            UpdateRoleControls();
             UpdateAudioRouteControls();
+            UpdateLivestreamUi();
             SetVisible();
+        }
+
+        /// <summary>
+        /// Show a transitional state while a livestream viewer re-fetches call state after the host stopped live.
+        /// </summary>
+        public void ShowRewatching(string callId)
+        {
+            Unbind(preserveViewerAudioMute: App.IsLivestreamViewer);
+
+            _callIdLabel.text = callId;
+            _joiningLabel.text = "Returning to backstage...";
+            _joiningLabel.RemoveFromClassList(HiddenClass);
+            _meetingLive.AddToClassList(HiddenClass);
+            SetMeetingLiveExpanded(false);
+
+            SubscribeAudioOutputRoute();
+            UpdateRoleControls();
+            UpdateAudioRouteControls();
+            UpdateLivestreamUi();
+            SetVisible();
+        }
+
+        /// <summary>
+        /// Show the Waiting / Backstage overlay for a livestream viewer watching via <see cref="IStreamVideoClient.GetCallAsync(StreamCallType, string)"/>.
+        /// </summary>
+        public void ShowWatching(IStreamCall watchedCall, bool autoJoinIfAlreadyLive = true, string notice = null)
+        {
+            Unbind(preserveViewerAudioMute: IsVisible && App.IsLivestreamViewer);
+
+            _watchedCall = watchedCall;
+            _allowAutoJoinOnUpdated = watchedCall != null && watchedCall.Backstage;
+            _callIdLabel.text = watchedCall != null ? watchedCall.Id : string.Empty;
+            _joiningLabel.AddToClassList(HiddenClass);
+            _meetingLive.AddToClassList(HiddenClass);
+            SetMeetingLiveExpanded(false);
+
+            SetWaitingNotice(notice);
+            SetWaitingError(null);
+            _waitingAutoJoinToggle.SetValueWithoutNotify(_autoJoinOnLiveStarted);
+            _waitingAutoWatchToggle.SetValueWithoutNotify(App.AutoWatchOnStopLive);
+            _waitingOverlay.RemoveFromClassList(HiddenClass);
+
+            SubscribeLivestreamEvents(watchedCall);
+            SubscribeAudioOutputRoute();
+            _callDuration.Restart();
+
+            UpdateRoleControls();
+            UpdateAudioRouteControls();
+            UpdateLivestreamUi();
+            SetVisible();
+
+            if (autoJoinIfAlreadyLive && watchedCall != null && !watchedCall.Backstage && _autoJoinOnLiveStarted)
+            {
+                TryJoinWatchedCallAsync();
+            }
         }
 
         public void Bind(IStreamCall call)
         {
-            Unbind();
+            var preserveViewerAudioMute = App.IsLivestreamViewer && _watchedCall != null;
+            Unbind(preserveViewerAudioMute);
 
             _call = call;
             _callIdLabel.text = call.Id;
             _joiningLabel.AddToClassList(HiddenClass);
+            _waitingOverlay.AddToClassList(HiddenClass);
+
+            if (_viewerAudioMuted)
+            {
+                App.Client?.PauseMobileAudioPlayback();
+            }
 
             foreach (var participant in call.Participants)
             {
@@ -114,10 +243,14 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
             _call.ParticipantJoined += OnParticipantJoined;
             _call.ParticipantLeft += OnParticipantLeft;
+            _call.ParticipantTrackAdded += OnParticipantTrackAdded;
             _call.SortedParticipantsUpdated += OnSortedParticipantsUpdated;
+            SubscribeLivestreamEvents(_call);
             SubscribeAudioOutputRoute();
+            UpdateRoleControls();
             UpdateBlurControls();
             UpdateAudioRouteControls();
+            UpdateLivestreamUi();
         }
 
         protected override void OnHide()
@@ -128,13 +261,15 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         protected override void OnUpdate()
         {
-            _timerLabel.text = FormatDuration(_callDuration.Elapsed);
+            UpdateTimerLabel();
 
             var client = App.Client;
             CallControls.UpdateDeviceButton(_cameraButton, _cameraIcon, client.VideoDeviceManager.IsEnabled,
                 "icon--videocam", "icon--videocam-off");
             CallControls.UpdateDeviceButton(_micButton, _micIcon, client.AudioDeviceManager.IsEnabled,
                 "icon--mic", "icon--mic-off");
+
+            UpdateLivestreamUi();
 
             if (_call == null)
             {
@@ -147,8 +282,27 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             UpdateScreenShareControls();
             UpdateRemoteScreenShare();
 
+            if (App.IsLivestreamViewer)
+            {
+                var waitingForHostVideo = _tiles.Count == 0 && !_isPresenting;
+                _joiningLabel.text = "Waiting for host video...";
+                _joiningLabel.EnableInClassList(HiddenClass, !waitingForHostVideo);
+            }
+            else
+            {
+                _joiningLabel.AddToClassList(HiddenClass);
+            }
+
             var isAlone = _tiles.Count <= 1;
-            _meetingLive.EnableInClassList(HiddenClass, !isAlone || _isPresenting);
+            var showMeetingLive = !App.IsLivestreamViewer && isAlone && !_isPresenting && !_livestreamDrawerOpen;
+            _meetingLive.EnableInClassList(HiddenClass, !showMeetingLive);
+            if (showMeetingLive)
+            {
+                _meetingLiveTitle.text = App.IsLivestream
+                    ? (_call.Backstage ? "Your Livestream is Ready!" : "Your Livestream is Live!")
+                    : "Your Meeting is Live!";
+            }
+
             UpdateBlurControls();
             UpdateAudioRouteControlsOnFrame();
 
@@ -172,6 +326,9 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private const float BottomBarHeight = 72f;
         private const float AudioRoutePollIntervalSeconds = 1f;
         private const string SelectedClass = "is-selected";
+        private const string LiveClass = "is-live";
+        private const string DangerClass = "is-danger";
+        private const string OffClass = "is-off";
         private const string PresentingClass = "call--presenting";
         private const string ScreenShareLabelBelowBannerClass = "screen-share-panel__label--below-banner";
 
@@ -181,15 +338,54 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private readonly VisualElement _callRoot;
         private readonly VisualElement _tilesContainer;
         private readonly Button _flipCameraButton;
+        private readonly VisualElement _livestreamStatusPill;
+        private readonly Label _livestreamStatusLabel;
         private readonly Button _micButton;
         private readonly VisualElement _micIcon;
+        private readonly Button _viewerAudioMuteButton;
+        private readonly Button _viewerAudioModeButton;
         private readonly Button _cameraButton;
         private readonly VisualElement _cameraIcon;
         private readonly Button _shareButton;
+        private readonly Button _livestreamDrawerButton;
         private readonly VisualElement _meetingLive;
+        private readonly Label _meetingLiveTitle;
         private readonly VisualElement _meetingLiveDetails;
         private readonly VisualElement _meetingLiveChevron;
         private readonly Label _callIdLabel;
+        private readonly VisualElement _waitingOverlay;
+        private readonly Label _waitingBadgeLabel;
+        private readonly Label _waitingTitleLabel;
+        private readonly Label _waitingNoticeLabel;
+        private readonly Label _waitingCallIdLabel;
+        private readonly Label _waitingParticipantsLabel;
+        private readonly Label _waitingJoinAheadLabel;
+        private readonly Label _waitingHlsLabel;
+        private readonly Label _waitingErrorLabel;
+        private readonly Toggle _waitingAutoJoinToggle;
+        private readonly Toggle _waitingAutoWatchToggle;
+        private readonly Button _waitingJoinButton;
+        private readonly VisualElement _livestreamDrawer;
+        private readonly Label _drawerCallIdLabel;
+        private readonly Label _drawerStateLabel;
+        private readonly Label _drawerParticipantsLabel;
+        private readonly Label _drawerLiveStartedLabel;
+        private readonly Label _drawerEgressLabel;
+        private readonly Label _drawerFlagsLabel;
+        private readonly Button _drawerCopyHlsButton;
+        private readonly Label _drawerFeedbackLabel;
+        private readonly VisualElement _drawerHostControls;
+        private readonly VisualElement _goLiveOptionsRow;
+        private readonly VisualElement _stopLiveOptionsRow;
+        private readonly Toggle _optStartHlsToggle;
+        private readonly Toggle _optStartRecordingToggle;
+        private readonly Toggle _optContinueHlsToggle;
+        private readonly Toggle _optContinueRecordingToggle;
+        private readonly Button _goLiveButton;
+        private readonly Button _hlsToggleButton;
+        private readonly Button _recordingToggleButton;
+        private readonly Button _listRecordingsButton;
+        private readonly Label _recordingsListLabel;
         private readonly Button _effectsButton;
         private readonly VisualElement _effectsMenu;
         private readonly Button _effectNoneButton;
@@ -212,6 +408,8 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private readonly Stopwatch _callDuration = new Stopwatch();
 
         private IStreamCall _call;
+        private IStreamCall _watchedCall;
+        private IStreamCall _livestreamEventsCall;
         private IStreamAudioDeviceManager _audioDeviceManager;
         private AudioOutputRoute _selectedOutputRoute = AudioOutputRoute.Speaker;
         private float _nextAudioRoutePollTime;
@@ -220,6 +418,12 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private bool _isMeetingLiveExpanded;
         private bool _effectsOpen;
         private bool _audioRouteMenuOpen;
+        private bool _livestreamDrawerOpen;
+        private bool _autoJoinOnLiveStarted = true;
+        private bool _allowAutoJoinOnUpdated;
+        private bool _viewerJoinInFlight;
+        private bool _viewerAudioMuted;
+        private bool _livestreamActionInFlight;
         private bool _isPresenting;
         private bool _shareActionInFlight;
         private Vector2 _lastStageSize;
@@ -229,17 +433,30 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private RawImage _screenShareTarget;
         private StreamScreenShareTrack _boundScreenShareTrack;
 
-        private void Unbind()
+        private IStreamCall CurrentLivestreamCall => _call ?? _watchedCall;
+
+        private void Unbind(bool preserveViewerAudioMute = false)
         {
             if (_call != null)
             {
                 _call.ParticipantJoined -= OnParticipantJoined;
                 _call.ParticipantLeft -= OnParticipantLeft;
+                _call.ParticipantTrackAdded -= OnParticipantTrackAdded;
                 _call.SortedParticipantsUpdated -= OnSortedParticipantsUpdated;
                 _call = null;
             }
 
+            UnsubscribeLivestreamEvents();
+            _watchedCall = null;
+            _allowAutoJoinOnUpdated = false;
+            _viewerJoinInFlight = false;
+            _livestreamActionInFlight = false;
+
             UnsubscribeAudioOutputRoute();
+            if (!preserveViewerAudioMute)
+            {
+                SetViewerAudioMuted(false);
+            }
 
             foreach (var tile in _tiles.Values)
             {
@@ -249,13 +466,32 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _tiles.Clear();
             _effectsOpen = false;
             _audioRouteMenuOpen = false;
+            _livestreamDrawerOpen = false;
+            _waitingOverlay.AddToClassList(HiddenClass);
+            _livestreamDrawer.AddToClassList(HiddenClass);
+            _livestreamStatusPill.AddToClassList(HiddenClass);
+            SetWaitingNotice(null);
+            SetWaitingError(null);
+            SetDrawerFeedback(null);
+            SetRecordingsListText(null);
             ClearScreenShareBinding();
             HideScreenShareUi();
+            UpdateRoleControls();
             UpdateBlurControls();
             UpdateAudioRouteControls();
         }
 
         private void OnParticipantJoined(IStreamVideoCallParticipant participant) => AddParticipant(participant);
+
+        private void OnParticipantTrackAdded(IStreamVideoCallParticipant participant, IStreamTrack track)
+        {
+            if (_call == null || participant == null)
+            {
+                return;
+            }
+
+            AddParticipant(participant);
+        }
 
         private void OnParticipantLeft(string sessionId, string userId)
         {
@@ -271,7 +507,12 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         private void AddParticipant(IStreamVideoCallParticipant participant)
         {
-            if (_tiles.ContainsKey(participant.SessionId))
+            if (participant == null || _tiles.ContainsKey(participant.SessionId))
+            {
+                return;
+            }
+
+            if (ShouldSkipParticipantTile(participant))
             {
                 return;
             }
@@ -280,9 +521,35 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             root.AddToClassList("call__tile");
             _tilesContainer.Add(root);
 
-            _tiles.Add(participant.SessionId, new CallParticipantTile(participant, root, App));
+            var tile = new CallParticipantTile(participant, root, App);
+            tile.SetAudioMuted(_viewerAudioMuted);
+            _tiles.Add(participant.SessionId, tile);
             _isLayoutDirty = true;
         }
+
+        private bool ShouldSkipParticipantTile(IStreamVideoCallParticipant participant)
+        {
+            if (!App.IsLivestream)
+            {
+                return false;
+            }
+
+            if (participant.IsLocalParticipant)
+            {
+                return App.IsLivestreamViewer && !HasPublishedOrReceivedMedia(participant);
+            }
+
+            return !HasPublishedOrReceivedMedia(participant);
+        }
+
+        private static bool HasPublishedOrReceivedMedia(IStreamVideoCallParticipant participant)
+            => participant.VideoTrack != null
+               || participant.AudioTrack != null
+               || participant.ScreenShareTrack != null
+               || participant.ScreenShareAudioTrack != null
+               || participant.IsVideoEnabled
+               || participant.IsAudioEnabled
+               || participant.IsScreenSharing;
 
         /// <summary>
         /// Arrange tiles in a grid whose cells are as close to square as possible.
@@ -376,6 +643,14 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         private void UpdateScreenShareControls()
         {
+            if (App.IsLivestreamViewer)
+            {
+                _shareButton.AddToClassList(HiddenClass);
+                _sharingBanner.AddToClassList(HiddenClass);
+                _screenShareLabel.EnableInClassList(ScreenShareLabelBelowBannerClass, false);
+                return;
+            }
+
             var supported = _call.IsScreenShareSupported;
             _shareButton.EnableInClassList(HiddenClass, !supported);
 
@@ -563,7 +838,9 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             if (_effectsOpen)
             {
                 _audioRouteMenuOpen = false;
+                _livestreamDrawerOpen = false;
                 UpdateAudioRouteControls();
+                UpdateLivestreamDrawerVisibility();
             }
 
             UpdateBlurControls();
@@ -586,7 +863,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         /// </summary>
         private void UpdateBlurControls()
         {
-            var available = _call != null && _call.IsBackgroundFilterSupported;
+            var available = !App.IsLivestreamViewer && _call != null && _call.IsBackgroundFilterSupported;
             if (!available)
             {
                 _effectsOpen = false;
@@ -651,7 +928,9 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             if (_audioRouteMenuOpen)
             {
                 _effectsOpen = false;
+                _livestreamDrawerOpen = false;
                 UpdateBlurControls();
+                UpdateLivestreamDrawerVisibility();
             }
 
             UpdateAudioRouteControls();
@@ -811,5 +1090,745 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             => duration.TotalHours >= 1
                 ? $"{(int)duration.TotalHours}:{duration.Minutes:00}:{duration.Seconds:00}"
                 : $"{duration.Minutes:00}:{duration.Seconds:00}";
+
+        private void UpdateTimerLabel()
+        {
+            var liveCall = CurrentLivestreamCall;
+            if (App.IsLivestream && liveCall != null && !liveCall.Backstage &&
+                liveCall.Session != null && liveCall.Session.LiveStartedAt.Year > 1970)
+            {
+                var elapsed = DateTimeOffset.UtcNow - liveCall.Session.LiveStartedAt;
+                if (elapsed < TimeSpan.Zero)
+                {
+                    elapsed = TimeSpan.Zero;
+                }
+
+                _timerLabel.text = FormatDuration(elapsed);
+                return;
+            }
+
+            _timerLabel.text = FormatDuration(_callDuration.Elapsed);
+        }
+
+        private void UpdateRoleControls()
+        {
+            var isViewer = App.IsLivestreamViewer;
+            _flipCameraButton.EnableInClassList(HiddenClass, isViewer || !App.CanSwitchCamera());
+            _micButton.EnableInClassList(HiddenClass, isViewer);
+            _cameraButton.EnableInClassList(HiddenClass, isViewer);
+            _viewerAudioMuteButton.EnableInClassList(HiddenClass, !isViewer);
+            _viewerAudioModeButton.EnableInClassList(HiddenClass, !isViewer);
+
+            if (isViewer)
+            {
+                _viewerAudioMuteButton.EnableInClassList(OffClass, _viewerAudioMuted);
+                _viewerAudioModeButton.text = App.SelectedAndroidAudioUsageMode == AndroidAudioUsageMode.Media
+                    ? "Media"
+                    : "Voice";
+            }
+        }
+
+        private void SubscribeLivestreamEvents(IStreamCall call)
+        {
+            UnsubscribeLivestreamEvents();
+            if (call == null)
+            {
+                return;
+            }
+
+            _livestreamEventsCall = call;
+            call.LiveStarted += OnCallLiveStarted;
+            call.Updated += OnCallUpdated;
+            call.HLSBroadcastingStarted += OnHlsBroadcastingStarted;
+            call.HLSBroadcastingStopped += OnHlsBroadcastingStopped;
+            call.HLSBroadcastingFailed += OnHlsBroadcastingFailed;
+            call.RecordingStarted += OnRecordingStarted;
+            call.RecordingStopped += OnRecordingStopped;
+            call.RecordingReady += OnRecordingReady;
+            call.RecordingFailed += OnRecordingFailed;
+        }
+
+        private void UnsubscribeLivestreamEvents()
+        {
+            var call = _livestreamEventsCall;
+            if (call == null)
+            {
+                return;
+            }
+
+            _livestreamEventsCall = null;
+            call.LiveStarted -= OnCallLiveStarted;
+            call.Updated -= OnCallUpdated;
+            call.HLSBroadcastingStarted -= OnHlsBroadcastingStarted;
+            call.HLSBroadcastingStopped -= OnHlsBroadcastingStopped;
+            call.HLSBroadcastingFailed -= OnHlsBroadcastingFailed;
+            call.RecordingStarted -= OnRecordingStarted;
+            call.RecordingStopped -= OnRecordingStopped;
+            call.RecordingReady -= OnRecordingReady;
+            call.RecordingFailed -= OnRecordingFailed;
+        }
+
+        private void OnCallLiveStarted()
+        {
+            SetDrawerFeedback("Livestream went live.");
+            UpdateLivestreamUi();
+
+            if (_watchedCall != null && _call == null && _autoJoinOnLiveStarted)
+            {
+                TryJoinWatchedCallAsync();
+            }
+        }
+
+        private void OnCallUpdated()
+        {
+            if (_watchedCall != null && _call == null)
+            {
+                if (_watchedCall.Backstage)
+                {
+                    _allowAutoJoinOnUpdated = true;
+                }
+                else if (_autoJoinOnLiveStarted && _allowAutoJoinOnUpdated)
+                {
+                    TryJoinWatchedCallAsync();
+                }
+            }
+
+            UpdateLivestreamUi();
+        }
+
+        private void OnHlsBroadcastingStarted()
+        {
+            SetDrawerFeedback("HLS broadcasting started.");
+            UpdateLivestreamUi();
+        }
+
+        private void OnHlsBroadcastingStopped()
+        {
+            SetDrawerFeedback("HLS broadcasting stopped.");
+            UpdateLivestreamUi();
+        }
+
+        private void OnHlsBroadcastingFailed()
+        {
+            SetDrawerFeedback("HLS broadcasting failed.");
+            UpdateLivestreamUi();
+        }
+
+        private void OnRecordingStarted()
+        {
+            SetDrawerFeedback("Recording started.");
+            UpdateLivestreamUi();
+        }
+
+        private void OnRecordingStopped()
+        {
+            SetDrawerFeedback("Recording stopped.");
+            UpdateLivestreamUi();
+        }
+
+        private void OnRecordingReady(CallRecording recording)
+        {
+            var name = recording != null && !string.IsNullOrEmpty(recording.Filename)
+                ? recording.Filename
+                : "ready";
+            SetDrawerFeedback("Recording ready: " + name);
+            UpdateLivestreamUi();
+        }
+
+        private void OnRecordingFailed()
+        {
+            SetDrawerFeedback("Recording failed.");
+            UpdateLivestreamUi();
+        }
+
+        private void OnWaitingJoinClicked()
+        {
+            TryJoinWatchedCallAsync();
+        }
+
+        private async void TryJoinWatchedCallAsync()
+        {
+            var watchedCall = _watchedCall;
+            if (watchedCall == null || _call != null || _viewerJoinInFlight)
+            {
+                return;
+            }
+
+            _viewerJoinInFlight = true;
+            SetWaitingError(null);
+            UpdateWaitingOverlay(watchedCall);
+
+            try
+            {
+                await App.JoinWatchedLivestreamAsync(watchedCall);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (StreamApiException e)
+            {
+                if (_watchedCall == watchedCall && _call == null)
+                {
+                    SetWaitingError(FormatApiException(e));
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                if (_watchedCall == watchedCall && _call == null)
+                {
+                    SetWaitingError("Could not join livestream: " + e.Message);
+                }
+            }
+            finally
+            {
+                _viewerJoinInFlight = false;
+                if (_watchedCall == watchedCall && _call == null)
+                {
+                    UpdateWaitingOverlay(watchedCall);
+                }
+            }
+        }
+
+        private void ToggleViewerAudioMute()
+        {
+            SetViewerAudioMuted(!_viewerAudioMuted);
+        }
+
+        private void SetViewerAudioMuted(bool muted)
+        {
+            if (_viewerAudioMuted == muted)
+            {
+                _viewerAudioMuteButton.EnableInClassList(OffClass, muted);
+                return;
+            }
+
+            _viewerAudioMuted = muted;
+            _viewerAudioMuteButton.EnableInClassList(OffClass, muted);
+
+            if (muted)
+            {
+                App.Client?.PauseMobileAudioPlayback();
+            }
+            else
+            {
+                App.Client?.ResumeMobileAudioPlayback();
+            }
+
+            foreach (var tile in _tiles.Values)
+            {
+                tile.SetAudioMuted(muted);
+            }
+        }
+
+        private void ToggleViewerAudioMode()
+        {
+            var next = App.SelectedAndroidAudioUsageMode == AndroidAudioUsageMode.Media
+                ? AndroidAudioUsageMode.VoiceCommunication
+                : AndroidAudioUsageMode.Media;
+            App.SetAndroidAudioUsageMode(next);
+            UpdateRoleControls();
+            SetDrawerFeedback("Android audio mode set to " + next + ".");
+        }
+
+        private void ToggleLivestreamDrawer()
+        {
+            if (!App.IsLivestream || CurrentLivestreamCall == null)
+            {
+                return;
+            }
+
+            SetLivestreamDrawerOpen(!_livestreamDrawerOpen);
+        }
+
+        private void SetLivestreamDrawerOpen(bool isOpen)
+        {
+            _livestreamDrawerOpen = isOpen;
+            if (isOpen)
+            {
+                _effectsOpen = false;
+                _audioRouteMenuOpen = false;
+                _meetingLive.AddToClassList(HiddenClass);
+                UpdateBlurControls();
+                UpdateAudioRouteControls();
+            }
+
+            UpdateLivestreamDrawerVisibility();
+            if (isOpen)
+            {
+                UpdateLivestreamUi();
+            }
+        }
+
+        private void UpdateLivestreamDrawerVisibility()
+        {
+            var hasLivestream = App.IsLivestream && CurrentLivestreamCall != null;
+            if (!hasLivestream)
+            {
+                _livestreamDrawerOpen = false;
+            }
+
+            _livestreamDrawerButton.EnableInClassList(HiddenClass, !hasLivestream);
+            _livestreamDrawerButton.EnableInClassList(SelectedClass, hasLivestream && _livestreamDrawerOpen);
+            _livestreamDrawer.EnableInClassList(HiddenClass, !hasLivestream || !_livestreamDrawerOpen);
+
+            if (hasLivestream && _livestreamDrawerOpen)
+            {
+                PlaceFloatingMenu(_livestreamDrawer);
+            }
+        }
+
+        private void UpdateLivestreamUi()
+        {
+            var call = CurrentLivestreamCall;
+            var isLivestream = App.IsLivestream && call != null;
+
+            _livestreamStatusPill.EnableInClassList(HiddenClass, !isLivestream);
+            UpdateLivestreamDrawerVisibility();
+
+            if (!isLivestream)
+            {
+                return;
+            }
+
+            var isLive = !call.Backstage;
+            var count = call.ParticipantCount != null ? call.ParticipantCount.Total : 0u;
+            _livestreamStatusPill.EnableInClassList(LiveClass, isLive);
+            _livestreamStatusLabel.text = (isLive ? "LIVE" : "BACKSTAGE") + " · " + count;
+
+            if (_watchedCall != null && _call == null)
+            {
+                UpdateWaitingOverlay(_watchedCall);
+            }
+
+            if (_livestreamDrawerOpen)
+            {
+                UpdateLivestreamDrawer(call);
+            }
+        }
+
+        private void UpdateWaitingOverlay(IStreamCall watchedCall)
+        {
+            var isLive = !watchedCall.Backstage;
+            _waitingBadgeLabel.text = isLive ? "LIVE" : "BACKSTAGE";
+            _waitingBadgeLabel.EnableInClassList(LiveClass, isLive);
+            _waitingCallIdLabel.text = watchedCall.Id;
+
+            if (isLive)
+            {
+                _waitingTitleLabel.text = "Livestream is live!";
+            }
+            else if (watchedCall.StartsAt.Year > 1970 && watchedCall.StartsAt > DateTimeOffset.UtcNow)
+            {
+                var remaining = watchedCall.StartsAt - DateTimeOffset.UtcNow;
+                _waitingTitleLabel.text = "Starts in " + FormatDuration(remaining);
+            }
+            else
+            {
+                _waitingTitleLabel.text = "Waiting for host to go live...";
+            }
+
+            var count = watchedCall.ParticipantCount != null ? watchedCall.ParticipantCount.Total : 0u;
+            _waitingParticipantsLabel.text = "Participants: " + count;
+            _waitingJoinAheadLabel.text = "Join ahead: " + watchedCall.JoinAheadTimeSeconds + "s";
+            _waitingHlsLabel.text = FormatHlsSummary(watchedCall);
+
+            _waitingJoinButton.SetEnabled(!_viewerJoinInFlight);
+            if (_viewerJoinInFlight)
+            {
+                _waitingJoinButton.text = "Joining...";
+            }
+            else
+            {
+                _waitingJoinButton.text = isLive || watchedCall.JoinAheadTimeSeconds > 0
+                    ? "Join Stream"
+                    : "Try Early Join";
+            }
+        }
+
+        private void UpdateLivestreamDrawer(IStreamCall call)
+        {
+            PlaceFloatingMenu(_livestreamDrawer);
+
+            _drawerCallIdLabel.text = call.Id;
+            _drawerStateLabel.text = call.Backstage ? "State: Backstage" : "State: Live";
+
+            var total = call.ParticipantCount != null ? call.ParticipantCount.Total : 0u;
+            var anonymous = call.ParticipantCount != null ? call.ParticipantCount.Anonymous : 0u;
+            _drawerParticipantsLabel.text = anonymous > 0
+                ? $"Participants: {total} ({anonymous} anon)"
+                : $"Participants: {total}";
+
+            if (call.Session != null && call.Session.LiveStartedAt.Year > 1970)
+            {
+                _drawerLiveStartedLabel.text = "Live started: " + call.Session.LiveStartedAt.ToLocalTime().ToString("HH:mm:ss");
+            }
+            else
+            {
+                _drawerLiveStartedLabel.text = "Live started: -";
+            }
+
+            _drawerEgressLabel.text = FormatHlsSummary(call);
+            _drawerFlagsLabel.text =
+                $"Recording: {(call.Recording ? "On" : "Off")} | Captions: {(call.Captioning ? "On" : "Off")} | Transcribing: {(call.Transcribing ? "On" : "Off")}";
+
+            var hasPlaylistUrl = !string.IsNullOrEmpty(call.Egress?.Hls?.PlaylistUrl);
+            _drawerCopyHlsButton.SetEnabled(hasPlaylistUrl);
+            _drawerCopyHlsButton.text = hasPlaylistUrl ? "Copy HLS Playlist URL" : "HLS Playlist URL unavailable";
+
+            var canManageHost = _call != null && CanManageBroadcast(_call);
+            _drawerHostControls.EnableInClassList(HiddenClass, !canManageHost);
+            if (!canManageHost)
+            {
+                return;
+            }
+
+            var isBackstage = _call.Backstage;
+            _goLiveOptionsRow.EnableInClassList(HiddenClass, !isBackstage);
+            _stopLiveOptionsRow.EnableInClassList(HiddenClass, isBackstage);
+
+            _goLiveButton.text = isBackstage ? "Go Live" : "Stop Live";
+            _goLiveButton.EnableInClassList(DangerClass, !isBackstage);
+            _goLiveButton.SetEnabled(!_livestreamActionInFlight);
+
+            var hlsActive = IsHlsActive(_call);
+            _hlsToggleButton.text = hlsActive ? "Stop HLS" : "Start HLS";
+            _hlsToggleButton.SetEnabled(!_livestreamActionInFlight);
+
+            _recordingToggleButton.text = _call.Recording ? "Stop Recording" : "Start Recording";
+            _recordingToggleButton.SetEnabled(!_livestreamActionInFlight);
+            _listRecordingsButton.SetEnabled(!_livestreamActionInFlight);
+        }
+
+        private async void OnGoLiveClicked()
+        {
+            var call = _call;
+            if (_livestreamActionInFlight || call == null)
+            {
+                return;
+            }
+
+            _livestreamActionInFlight = true;
+            UpdateLivestreamUi();
+
+            try
+            {
+                if (call.Backstage)
+                {
+                    var options = _optStartHlsToggle.value || _optStartRecordingToggle.value
+                        ? new GoLiveOptions
+                        {
+                            StartHls = _optStartHlsToggle.value,
+                            StartRecording = _optStartRecordingToggle.value
+                        }
+                        : null;
+                    await call.GoLiveAsync(options);
+                    if (_call == call)
+                    {
+                        SetDrawerFeedback("Went live.");
+                    }
+                }
+                else
+                {
+                    var options = _optContinueHlsToggle.value || _optContinueRecordingToggle.value
+                        ? new StopLiveOptions
+                        {
+                            ContinueHls = _optContinueHlsToggle.value,
+                            ContinueRecording = _optContinueRecordingToggle.value
+                        }
+                        : null;
+                    await call.StopLiveAsync(options);
+                    if (_call == call)
+                    {
+                        SetDrawerFeedback("Returned to backstage.");
+                    }
+                }
+            }
+            catch (StreamApiException e)
+            {
+                if (_call == call)
+                {
+                    SetDrawerFeedback(FormatApiException(e));
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                if (_call == call)
+                {
+                    SetDrawerFeedback("Go/Stop Live failed: " + e.Message);
+                }
+            }
+            finally
+            {
+                _livestreamActionInFlight = false;
+                if (_call == call)
+                {
+                    UpdateLivestreamUi();
+                }
+            }
+        }
+
+        private async void OnHlsToggleClicked()
+        {
+            var call = _call;
+            if (_livestreamActionInFlight || call == null)
+            {
+                return;
+            }
+
+            _livestreamActionInFlight = true;
+            UpdateLivestreamUi();
+
+            try
+            {
+                if (IsHlsActive(call))
+                {
+                    await call.StopHLSAsync();
+                    if (_call == call)
+                    {
+                        SetDrawerFeedback("Requested Stop HLS.");
+                    }
+                }
+                else
+                {
+                    await call.StartHLSAsync();
+                    if (_call == call)
+                    {
+                        SetDrawerFeedback("Requested Start HLS.");
+                    }
+                }
+            }
+            catch (StreamApiException e)
+            {
+                if (_call == call)
+                {
+                    SetDrawerFeedback(FormatApiException(e));
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                if (_call == call)
+                {
+                    SetDrawerFeedback("HLS action failed: " + e.Message);
+                }
+            }
+            finally
+            {
+                _livestreamActionInFlight = false;
+                if (_call == call)
+                {
+                    UpdateLivestreamUi();
+                }
+            }
+        }
+
+        private async void OnRecordingToggleClicked()
+        {
+            var call = _call;
+            if (_livestreamActionInFlight || call == null)
+            {
+                return;
+            }
+
+            _livestreamActionInFlight = true;
+            UpdateLivestreamUi();
+
+            try
+            {
+                if (call.Recording)
+                {
+                    await call.StopRecordingAsync();
+                    if (_call == call)
+                    {
+                        SetDrawerFeedback("Requested Stop Recording.");
+                    }
+                }
+                else
+                {
+                    await call.StartRecordingAsync();
+                    if (_call == call)
+                    {
+                        SetDrawerFeedback("Requested Start Recording.");
+                    }
+                }
+            }
+            catch (StreamApiException e)
+            {
+                if (_call == call)
+                {
+                    SetDrawerFeedback(FormatApiException(e));
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                if (_call == call)
+                {
+                    SetDrawerFeedback("Recording action failed: " + e.Message);
+                }
+            }
+            finally
+            {
+                _livestreamActionInFlight = false;
+                if (_call == call)
+                {
+                    UpdateLivestreamUi();
+                }
+            }
+        }
+
+        private async void OnListRecordingsClicked()
+        {
+            var call = _call;
+            if (_livestreamActionInFlight || call == null)
+            {
+                return;
+            }
+
+            _livestreamActionInFlight = true;
+            UpdateLivestreamUi();
+
+            try
+            {
+                var recordings = await call.ListRecordingsAsync();
+                if (_call != call)
+                {
+                    return;
+                }
+
+                if (recordings == null || recordings.Count == 0)
+                {
+                    SetRecordingsListText("No recordings found.");
+                }
+                else
+                {
+                    var sb = new StringBuilder();
+                    sb.Append("Recordings (").Append(recordings.Count).Append("):");
+                    for (var i = 0; i < recordings.Count; i++)
+                    {
+                        var filename = string.IsNullOrEmpty(recordings[i].Filename)
+                            ? "(unnamed)"
+                            : recordings[i].Filename;
+                        sb.Append('\n').Append("- ").Append(filename);
+                    }
+
+                    SetRecordingsListText(sb.ToString());
+                }
+            }
+            catch (StreamApiException e)
+            {
+                if (_call == call)
+                {
+                    var statusText = e.StatusCode.HasValue ? e.StatusCode.Value.ToString() : "error";
+                    SetRecordingsListText("ListRecordings " + statusText + ": " +
+                                          (string.IsNullOrEmpty(e.ErrorMessage) ? e.Message : e.ErrorMessage));
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                if (_call == call)
+                {
+                    SetRecordingsListText("ListRecordings failed: " + e.Message);
+                }
+            }
+            finally
+            {
+                _livestreamActionInFlight = false;
+                if (_call == call)
+                {
+                    UpdateLivestreamUi();
+                }
+            }
+        }
+
+        private void OnCopyHlsUrlClicked()
+        {
+            var playlistUrl = CurrentLivestreamCall?.Egress?.Hls?.PlaylistUrl;
+            if (string.IsNullOrEmpty(playlistUrl))
+            {
+                return;
+            }
+
+            GUIUtility.systemCopyBuffer = playlistUrl;
+            SetDrawerFeedback("Copied HLS playlist URL.");
+        }
+
+        private void SetWaitingNotice(string message)
+        {
+            var hasMessage = !string.IsNullOrEmpty(message);
+            _waitingNoticeLabel.EnableInClassList(HiddenClass, !hasMessage);
+            if (hasMessage)
+            {
+                _waitingNoticeLabel.text = message;
+            }
+        }
+
+        private void SetWaitingError(string message)
+        {
+            var hasMessage = !string.IsNullOrEmpty(message);
+            _waitingErrorLabel.EnableInClassList(HiddenClass, !hasMessage);
+            if (hasMessage)
+            {
+                _waitingErrorLabel.text = message;
+            }
+        }
+
+        private void SetDrawerFeedback(string message)
+        {
+            var hasMessage = !string.IsNullOrEmpty(message);
+            _drawerFeedbackLabel.EnableInClassList(HiddenClass, !hasMessage);
+            if (hasMessage)
+            {
+                _drawerFeedbackLabel.text = message;
+            }
+        }
+
+        private void SetRecordingsListText(string text)
+        {
+            var hasText = !string.IsNullOrEmpty(text);
+            _recordingsListLabel.EnableInClassList(HiddenClass, !hasText);
+            if (hasText)
+            {
+                _recordingsListLabel.text = text;
+            }
+        }
+
+        private static bool CanManageBroadcast(IStreamCall call)
+            => call.HasPermissions(OwnCapability.JoinBackstage) ||
+               call.HasPermissions(OwnCapability.StartBroadcastCall);
+
+        private static bool IsHlsActive(IStreamCall call)
+            => call.Egress != null &&
+               (call.Egress.Broadcasting || !string.IsNullOrEmpty(call.Egress.Hls?.Status));
+
+        private static string FormatHlsSummary(IStreamCall call)
+        {
+            var egress = call.Egress;
+            if (egress == null)
+            {
+                return "HLS: Off";
+            }
+
+            var status = egress.Hls?.Status;
+            var hasStatus = !string.IsNullOrEmpty(status);
+            if (!egress.Broadcasting && !hasStatus)
+            {
+                return "HLS: Off";
+            }
+
+            var state = egress.Broadcasting ? "Broadcasting" : "Active";
+            return hasStatus ? $"HLS: {state} ({status})" : $"HLS: {state}";
+        }
+
+        private static string FormatApiException(StreamApiException e)
+        {
+            var status = e.StatusCode.HasValue ? "HTTP " + e.StatusCode.Value : "API Error";
+            var unrecoverable = e.Unrecoverable ? " (Unrecoverable)" : string.Empty;
+            var detail = string.IsNullOrEmpty(e.ErrorMessage) ? e.Message : e.ErrorMessage;
+            return status + unrecoverable + ": " + detail;
+        }
     }
 }

@@ -58,6 +58,15 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
             _view.SetHighlighted(highlightSpeaker && Participant.IsDominantSpeaker);
         }
 
+        public void SetAudioMuted(bool muted)
+        {
+            _isAudioMuted = muted;
+            if (_audioSource != null)
+            {
+                _audioSource.mute = muted;
+            }
+        }
+
         public void Dispose()
         {
             Participant.TrackAdded -= OnTrackAdded;
@@ -65,6 +74,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
             if (_audioSourceHost != null)
             {
                 Object.Destroy(_audioSourceHost);
+                _audioSource = null;
             }
 
             if (_videoTargetHost != null)
@@ -80,6 +90,8 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
         private readonly HashSet<IStreamTrack> _processedTracks = new HashSet<IStreamTrack>();
 
         private GameObject _audioSourceHost;
+        private AudioSource _audioSource;
+        private bool _isAudioMuted;
         private GameObject _videoTargetHost;
         private RawImage _videoTarget;
         private Vector2Int _lastRequestedResolution;
@@ -112,7 +124,9 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
 
                     _audioSourceHost = new GameObject("Audio: " + Participant.UserId);
                     _audioSourceHost.transform.SetParent(_app.transform, worldPositionStays: false);
-                    audioTrack.SetAudioSourceTarget(_audioSourceHost.AddComponent<AudioSource>());
+                    _audioSource = _audioSourceHost.AddComponent<AudioSource>();
+                    _audioSource.mute = _isAudioMuted;
+                    audioTrack.SetAudioSourceTarget(_audioSource);
                     break;
 
                 case StreamVideoTrack videoTrack:

@@ -20,6 +20,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _header = new AccountHeaderView(root.Q("header"), showCloseButton: true);
             _header.CloseClicked += App.ShowStartCall;
 
+            _lobbyRoot = root.Q("lobby-screen") ?? root;
             _body = root.Q("body");
             _main = root.Q("main");
             _previewArea = root.Q("preview-area");
@@ -50,10 +51,17 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _cameraDropdown.RegisterValueChangedCallback(_ => OnCameraPicked());
 
             _livestreamOptions = root.Q("livestream-options");
+            _androidAudioMode = root.Q("android-audio-mode");
+            _advancedSettings = root.Q("advanced-settings");
+            _advancedSettingsToggle = root.Q<Button>("advanced-settings-toggle");
+            _advancedSettingsChevron = root.Q("advanced-settings-chevron");
+            _advancedSettingsContent = root.Q("advanced-settings-content");
             _highScalePublisherToggle = root.Q<Toggle>("high-scale-publisher-toggle");
+            _highScalePublisherToggle.tooltip = HighScalePublisherTooltip;
             _androidAudioModeDropdown = root.Q<DropdownField>("android-audio-mode-dropdown");
             _androidAudioModeDropdown.choices = new List<string> { AudioModeVoiceLabel, AudioModeMediaLabel };
 
+            _advancedSettingsToggle.clicked += ToggleAdvancedSettings;
             _highScalePublisherToggle.RegisterValueChangedCallback(evt => App.HintHighScalePublisher = evt.newValue);
             _androidAudioModeDropdown.RegisterValueChangedCallback(evt =>
             {
@@ -62,6 +70,8 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
                     : AndroidAudioUsageMode.VoiceCommunication;
                 App.SetAndroidAudioUsageMode(mode);
             });
+
+            SetAdvancedSettingsExpanded(false);
 
             // UnityEngine.Application stays false in the Editor, including the Device Simulator.
             // Device.Application would hide the lists while simulating a phone.
@@ -83,7 +93,16 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
                 ? "Start Livestream"
                 : isNewCall ? "Start Call" : "Join Call";
 
+            var showAndroidAudioMode = isLivestreamHost && App.IsAndroidAudioModeSupported;
+            _lobbyRoot.EnableInClassList(LivestreamClass, isLivestreamHost);
             _livestreamOptions.EnableInClassList(HiddenClass, !isLivestreamHost);
+            _androidAudioMode.EnableInClassList(HiddenClass, !showAndroidAudioMode);
+            _advancedSettings.EnableInClassList(AdvancedWithDividerClass, showAndroidAudioMode);
+            if (string.IsNullOrEmpty(error))
+            {
+                SetAdvancedSettingsExpanded(false);
+            }
+
             _highScalePublisherToggle.SetValueWithoutNotify(App.HintHighScalePublisher);
             _androidAudioModeDropdown.SetValueWithoutNotify(
                 App.SelectedAndroidAudioUsageMode == AndroidAudioUsageMode.Media
@@ -137,8 +156,13 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private const float MinPreviewHeight = 140;
         private const string AudioModeVoiceLabel = "VoiceCommunication";
         private const string AudioModeMediaLabel = "Media";
+        private const string LivestreamClass = "lobby--livestream";
+        private const string AdvancedWithDividerClass = "lobby__advanced--with-divider";
+        private const string HighScalePublisherTooltip =
+            "Informs the backend about the expected large audience.";
 
         private readonly AccountHeaderView _header;
+        private readonly VisualElement _lobbyRoot;
         private readonly VisualElement _body;
         private readonly VisualElement _main;
         private readonly VisualElement _previewArea;
@@ -157,6 +181,11 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private readonly DropdownField _microphoneDropdown;
         private readonly DropdownField _cameraDropdown;
         private readonly VisualElement _livestreamOptions;
+        private readonly VisualElement _androidAudioMode;
+        private readonly VisualElement _advancedSettings;
+        private readonly Button _advancedSettingsToggle;
+        private readonly VisualElement _advancedSettingsChevron;
+        private readonly VisualElement _advancedSettingsContent;
         private readonly Toggle _highScalePublisherToggle;
         private readonly DropdownField _androidAudioModeDropdown;
         private readonly List<MicrophoneDeviceInfo> _microphones = new List<MicrophoneDeviceInfo>();
@@ -164,7 +193,18 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         private string _callId;
         private bool _isNewCall;
+        private bool _isAdvancedSettingsExpanded;
         private Vector2 _lastPreviewSize;
+
+        private void ToggleAdvancedSettings() => SetAdvancedSettingsExpanded(!_isAdvancedSettingsExpanded);
+
+        private void SetAdvancedSettingsExpanded(bool isExpanded)
+        {
+            _isAdvancedSettingsExpanded = isExpanded;
+            _advancedSettingsContent.EnableInClassList(HiddenClass, !isExpanded);
+            _advancedSettingsChevron.EnableInClassList("icon--expand-more", !isExpanded);
+            _advancedSettingsChevron.EnableInClassList("icon--expand-less", isExpanded);
+        }
 
         private void OnJoinClicked()
         {

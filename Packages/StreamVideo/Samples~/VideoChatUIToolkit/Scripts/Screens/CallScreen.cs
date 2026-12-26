@@ -27,10 +27,12 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         public CallScreen(VideoChatApp app, VisualElement root)
             : base(app, root)
         {
+            _timerContainer = root.Q("call-timer");
             _timerLabel = root.Q<Label>("timer-label");
             _joiningLabel = root.Q<Label>("joining-label");
             _stage = root.Q("stage");
             _tilesContainer = root.Q("tiles");
+            _bottomBar = root.Q("bottom-bar");
             _flipCameraButton = root.Q<Button>("flip-camera-button");
             _livestreamStatusPill = root.Q("livestream-status-pill");
             _livestreamStatusLabel = root.Q<Label>("livestream-status-label");
@@ -62,6 +64,10 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _waitingAutoJoinToggle = root.Q<Toggle>("waiting-auto-join-toggle");
             _waitingAutoWatchToggle = root.Q<Toggle>("waiting-auto-watch-toggle");
             _waitingJoinButton = root.Q<Button>("waiting-join-button");
+
+            _endedOverlay = root.Q("ended-overlay");
+            _endedCallIdLabel = root.Q<Label>("ended-call-id-label");
+            _endedBackButton = root.Q<Button>("ended-back-button");
 
             _livestreamDrawer = root.Q("livestream-drawer");
             _drawerCallIdLabel = root.Q<Label>("drawer-call-id-label");
@@ -119,13 +125,22 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _recordingToggleButton.clicked += OnRecordingToggleClicked;
             _listRecordingsButton.clicked += OnListRecordingsClicked;
             _waitingJoinButton.clicked += OnWaitingJoinClicked;
+            _endedBackButton.clicked += App.LeaveCall;
             _waitingAutoJoinToggle.RegisterValueChangedCallback(evt =>
             {
                 _autoJoinOnLiveStarted = evt.newValue;
-                if (_autoJoinOnLiveStarted && _watchedCall != null && _call == null &&
-                    !_watchedCall.Backstage && _allowAutoJoinOnUpdated)
+                if (_watchedCall != null && _call == null)
                 {
-                    TryJoinWatchedCallAsync();
+                    if (VideoChatApp.IsCallEnded(_watchedCall))
+                    {
+                        ShowEnded(_watchedCall.Id);
+                        return;
+                    }
+
+                    if (_autoJoinOnLiveStarted && !_watchedCall.Backstage && _allowAutoJoinOnUpdated)
+                    {
+                        TryJoinWatchedCallAsync();
+                    }
                 }
             });
             _waitingAutoWatchToggle.RegisterValueChangedCallback(evt => App.AutoWatchOnStopLive = evt.newValue);
@@ -169,12 +184,12 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         /// <summary>
         /// Show a transitional state while a livestream viewer re-fetches call state after the host stopped live.
         /// </summary>
-        public void ShowRewatching(string callId)
+        public void ShowRewatching(string callId, string message = "Returning to backstage...")
         {
             Unbind(preserveViewerAudioMute: App.IsLivestreamViewer);
 
             _callIdLabel.text = callId;
-            _joiningLabel.text = "Returning to backstage...";
+            _joiningLabel.text = message;
             _joiningLabel.RemoveFromClassList(HiddenClass);
             _meetingLive.AddToClassList(HiddenClass);
             SetMeetingLiveExpanded(false);
@@ -187,10 +202,42 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         }
 
         /// <summary>
+        /// Show the dedicated ended state for a livestream viewer when the livestream has ended.
+        /// </summary>
+        public void ShowEnded(string callId)
+        {
+            Unbind();
+
+            _isEnded = true;
+            _callDuration.Stop();
+            _callIdLabel.text = callId ?? string.Empty;
+            _joiningLabel.AddToClassList(HiddenClass);
+            _meetingLive.AddToClassList(HiddenClass);
+            SetMeetingLiveExpanded(false);
+
+            var hasCallId = !string.IsNullOrEmpty(callId);
+            _endedCallIdLabel.text = hasCallId ? "Call ID: " + callId : string.Empty;
+            _endedCallIdLabel.EnableInClassList(HiddenClass, !hasCallId);
+            _endedOverlay.RemoveFromClassList(HiddenClass);
+
+            UpdateEndedUi();
+            UpdateRoleControls();
+            UpdateAudioRouteControls();
+            UpdateLivestreamUi();
+            SetVisible();
+        }
+
+        /// <summary>
         /// Show the Waiting / Backstage overlay for a livestream viewer watching via <see cref="IStreamVideoClient.GetCallAsync(StreamCallType, string)"/>.
         /// </summary>
         public void ShowWatching(IStreamCall watchedCall, bool autoJoinIfAlreadyLive = true, string notice = null)
         {
+            if (VideoChatApp.IsCallEnded(watchedCall))
+            {
+                ShowEnded(watchedCall.Id);
+                return;
+            }
+
             Unbind(preserveViewerAudioMute: IsVisible && App.IsLivestreamViewer);
 
             _watchedCall = watchedCall;
@@ -261,6 +308,11 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         protected override void OnUpdate()
         {
+            if (_isEnded)
+            {
+                return;
+            }
+
             UpdateTimerLabel();
 
             var client = App.Client;
@@ -332,11 +384,13 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private const string PresentingClass = "call--presenting";
         private const string ScreenShareLabelBelowBannerClass = "screen-share-panel__label--below-banner";
 
+        private readonly VisualElement _timerContainer;
         private readonly Label _timerLabel;
         private readonly Label _joiningLabel;
         private readonly VisualElement _stage;
         private readonly VisualElement _callRoot;
         private readonly VisualElement _tilesContainer;
+        private readonly VisualElement _bottomBar;
         private readonly Button _flipCameraButton;
         private readonly VisualElement _livestreamStatusPill;
         private readonly Label _livestreamStatusLabel;
@@ -365,6 +419,9 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private readonly Toggle _waitingAutoJoinToggle;
         private readonly Toggle _waitingAutoWatchToggle;
         private readonly Button _waitingJoinButton;
+        private readonly VisualElement _endedOverlay;
+        private readonly Label _endedCallIdLabel;
+        private readonly Button _endedBackButton;
         private readonly VisualElement _livestreamDrawer;
         private readonly Label _drawerCallIdLabel;
         private readonly Label _drawerStateLabel;
@@ -419,6 +476,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private bool _effectsOpen;
         private bool _audioRouteMenuOpen;
         private bool _livestreamDrawerOpen;
+        private bool _isEnded;
         private bool _autoJoinOnLiveStarted = true;
         private bool _allowAutoJoinOnUpdated;
         private bool _viewerJoinInFlight;
@@ -467,7 +525,9 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _effectsOpen = false;
             _audioRouteMenuOpen = false;
             _livestreamDrawerOpen = false;
+            _isEnded = false;
             _waitingOverlay.AddToClassList(HiddenClass);
+            _endedOverlay.AddToClassList(HiddenClass);
             _livestreamDrawer.AddToClassList(HiddenClass);
             _livestreamStatusPill.AddToClassList(HiddenClass);
             SetWaitingNotice(null);
@@ -476,6 +536,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             SetRecordingsListText(null);
             ClearScreenShareBinding();
             HideScreenShareUi();
+            UpdateEndedUi();
             UpdateRoleControls();
             UpdateBlurControls();
             UpdateAudioRouteControls();
@@ -1110,21 +1171,31 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _timerLabel.text = FormatDuration(_callDuration.Elapsed);
         }
 
+        private void UpdateEndedUi()
+        {
+            _timerContainer.EnableInClassList(HiddenClass, _isEnded);
+            _bottomBar.EnableInClassList(HiddenClass, _isEnded);
+        }
+
         private void UpdateRoleControls()
         {
             var isViewer = App.IsLivestreamViewer;
-            _flipCameraButton.EnableInClassList(HiddenClass, isViewer || !App.CanSwitchCamera());
-            _micButton.EnableInClassList(HiddenClass, isViewer);
-            _cameraButton.EnableInClassList(HiddenClass, isViewer);
-            _viewerAudioMuteButton.EnableInClassList(HiddenClass, !isViewer);
-            _viewerAudioModeButton.EnableInClassList(HiddenClass, !isViewer);
+            var showAndroidAudioMode = isViewer && App.IsAndroidAudioModeSupported && !_isEnded;
+            _flipCameraButton.EnableInClassList(HiddenClass, isViewer || _isEnded || !App.CanSwitchCamera());
+            _micButton.EnableInClassList(HiddenClass, isViewer || _isEnded);
+            _cameraButton.EnableInClassList(HiddenClass, isViewer || _isEnded);
+            _viewerAudioMuteButton.EnableInClassList(HiddenClass, !isViewer || _isEnded);
+            _viewerAudioModeButton.EnableInClassList(HiddenClass, !showAndroidAudioMode);
 
-            if (isViewer)
+            if (isViewer && !_isEnded)
             {
                 _viewerAudioMuteButton.EnableInClassList(OffClass, _viewerAudioMuted);
-                _viewerAudioModeButton.text = App.SelectedAndroidAudioUsageMode == AndroidAudioUsageMode.Media
-                    ? "Media"
-                    : "Voice";
+                if (showAndroidAudioMode)
+                {
+                    _viewerAudioModeButton.text = App.SelectedAndroidAudioUsageMode == AndroidAudioUsageMode.Media
+                        ? "Media"
+                        : "Voice";
+                }
             }
         }
 
@@ -1170,6 +1241,12 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         private void OnCallLiveStarted()
         {
+            if (_watchedCall != null && _call == null && VideoChatApp.IsCallEnded(_watchedCall))
+            {
+                ShowEnded(_watchedCall.Id);
+                return;
+            }
+
             SetDrawerFeedback("Livestream went live.");
             UpdateLivestreamUi();
 
@@ -1183,6 +1260,12 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         {
             if (_watchedCall != null && _call == null)
             {
+                if (VideoChatApp.IsCallEnded(_watchedCall))
+                {
+                    ShowEnded(_watchedCall.Id);
+                    return;
+                }
+
                 if (_watchedCall.Backstage)
                 {
                     _allowAutoJoinOnUpdated = true;
@@ -1254,6 +1337,12 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
                 return;
             }
 
+            if (VideoChatApp.IsCallEnded(watchedCall))
+            {
+                ShowEnded(watchedCall.Id);
+                return;
+            }
+
             _viewerJoinInFlight = true;
             SetWaitingError(null);
             UpdateWaitingOverlay(watchedCall);
@@ -1269,6 +1358,12 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             {
                 if (_watchedCall == watchedCall && _call == null)
                 {
+                    if (VideoChatApp.IsCallEnded(watchedCall))
+                    {
+                        ShowEnded(watchedCall.Id);
+                        return;
+                    }
+
                     SetWaitingError(FormatApiException(e));
                 }
             }
@@ -1277,6 +1372,12 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
                 Debug.LogException(e);
                 if (_watchedCall == watchedCall && _call == null)
                 {
+                    if (VideoChatApp.IsCallEnded(watchedCall))
+                    {
+                        ShowEnded(watchedCall.Id);
+                        return;
+                    }
+
                     SetWaitingError("Could not join livestream: " + e.Message);
                 }
             }
@@ -1285,7 +1386,14 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
                 _viewerJoinInFlight = false;
                 if (_watchedCall == watchedCall && _call == null)
                 {
-                    UpdateWaitingOverlay(watchedCall);
+                    if (VideoChatApp.IsCallEnded(watchedCall))
+                    {
+                        ShowEnded(watchedCall.Id);
+                    }
+                    else
+                    {
+                        UpdateWaitingOverlay(watchedCall);
+                    }
                 }
             }
         }
@@ -1380,6 +1488,12 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         private void UpdateLivestreamUi()
         {
+            if (_watchedCall != null && _call == null && VideoChatApp.IsCallEnded(_watchedCall))
+            {
+                ShowEnded(_watchedCall.Id);
+                return;
+            }
+
             var call = CurrentLivestreamCall;
             var isLivestream = App.IsLivestream && call != null;
 

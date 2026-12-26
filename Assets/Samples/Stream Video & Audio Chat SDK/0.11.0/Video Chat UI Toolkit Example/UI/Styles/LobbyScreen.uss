@@ -119,25 +119,63 @@
 
 .lobby__livestream-options {
     margin-bottom: 16px;
-    padding: 12px;
+    padding: 10px 12px;
     border-radius: 12px;
     background-color: var(--color-surface);
-}
-
-.app-root .lobby__toggle {
-    margin: 0 0 10px 0;
-}
-
-.app-root .lobby__toggle .unity-toggle__text {
-    color: var(--color-text-primary);
-    font-size: 13px;
-    margin-left: 8px;
 }
 
 .lobby__audio-mode {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
+    margin-bottom: 10px;
+}
+
+.lobby__advanced--with-divider {
+    border-top-width: 1px;
+    border-top-color: var(--color-divider);
+    padding-top: 8px;
+}
+
+.app-root .lobby__advanced-header,
+.app-root .lobby__advanced-header:hover,
+.app-root .lobby__advanced-header:active {
+    height: 30px;
+    justify-content: space-between;
+}
+
+.lobby__advanced-title {
+    font-size: 13px;
+    color: var(--color-text-primary);
+}
+
+.app-root .lobby__advanced-chevron {
+    width: 18px;
+    height: 18px;
+    -unity-background-image-tint-color: var(--color-text-secondary);
+}
+
+.lobby__advanced-content {
+    padding-top: 6px;
+}
+
+.app-root .lobby__toggle {
+    margin: 0;
+}
+
+.app-root .lobby__toggle .unity-toggle__text {
+    color: var(--color-text-primary);
+    font-size: 13px;
+    margin-left: 8px;
+    white-space: normal;
+}
+
+.lobby__toggle-hint {
+    font-size: 11px;
+    color: var(--color-text-secondary);
+    white-space: normal;
+    margin-top: 4px;
+    margin-left: 24px;
 }
 
 .lobby__audio-mode-label {
@@ -224,4 +262,36 @@
     width: 300px;
     margin-left: 24px;
     justify-content: center;
+}
+
+.landscape .lobby--livestream .lobby__intro {
+    margin-bottom: 12px;
+}
+
+.app-root.landscape .lobby--livestream .lobby__globe {
+    width: 24px;
+    height: 24px;
+    margin-bottom: 6px;
+}
+
+.landscape .lobby--livestream .lobby__title {
+    font-size: 18px;
+}
+
+.landscape .lobby--livestream .lobby__controls {
+    margin: 8px 0;
+}
+
+.landscape .lobby--livestream .lobby__livestream-options {
+    margin-bottom: 10px;
+    padding: 8px 10px;
+}
+
+.landscape .lobby--livestream .lobby__audio-mode {
+    margin-bottom: 8px;
+}
+
+.app-root.landscape .lobby--livestream .lobby__join {
+    height: 42px;
+    border-radius: 21px;
 }

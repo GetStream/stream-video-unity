@@ -65,6 +65,10 @@ namespace StreamVideo.ExampleProject.UIToolkit
         public AndroidAudioUsageMode SelectedAndroidAudioUsageMode { get; private set; } =
             AndroidAudioUsageMode.VoiceCommunication;
 
+        internal bool IsAndroidAudioModeSupported => Application.platform == RuntimePlatform.Android;
+
+        internal static bool IsCallEnded(IStreamCall call) => call != null && call.EndedAt != default;
+
         public void SetAndroidAudioUsageMode(AndroidAudioUsageMode usageMode)
         {
             SelectedAndroidAudioUsageMode = usageMode;
@@ -155,6 +159,12 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
             _startCallScreen.Hide();
             _lobbyScreen.Hide();
+            if (IsCallEnded(watchedCall))
+            {
+                _callScreen.ShowEnded(watchedCall.Id);
+                return true;
+            }
+
             _callScreen.ShowWatching(watchedCall, autoJoinIfAlreadyLive: true);
             return true;
         }
@@ -253,6 +263,12 @@ namespace StreamVideo.ExampleProject.UIToolkit
         {
             if (watchedCall == null)
             {
+                return;
+            }
+
+            if (IsCallEnded(watchedCall))
+            {
+                _callScreen.ShowEnded(watchedCall.Id);
                 return;
             }
 
@@ -555,12 +571,29 @@ namespace StreamVideo.ExampleProject.UIToolkit
         {
             Screen.sleepTimeout = SleepTimeout.SystemSetting;
 
-            var callAlreadyEnded = call != null && call.EndedAt != default;
-            if (!callAlreadyEnded && !_isLeavingManually && IsLivestreamViewer && AutoWatchOnStopLive &&
-                _callScreen.IsVisible && !string.IsNullOrEmpty(_watchedCallId))
+            if (!_isLeavingManually && IsLivestreamViewer && _callScreen.IsVisible)
             {
-                RewatchAfterStopLiveAsync(_watchedCallId).LogIfFailed();
-                return;
+                var callId = !string.IsNullOrEmpty(_watchedCallId) ? _watchedCallId : call?.Id;
+                if (IsCallEnded(call))
+                {
+                    _callScreen.ShowEnded(callId);
+                    return;
+                }
+
+                if (!string.IsNullOrEmpty(callId))
+                {
+                    if (AutoWatchOnStopLive)
+                    {
+                        RewatchAfterStopLiveAsync(callId).LogIfFailed();
+                        return;
+                    }
+
+                    if (call == null || !call.Backstage)
+                    {
+                        CheckEndedAfterViewerLeaveAsync(callId).LogIfFailed();
+                        return;
+                    }
+                }
             }
 
             if (_callScreen.IsVisible)
@@ -585,9 +618,15 @@ namespace StreamVideo.ExampleProject.UIToolkit
                     return;
                 }
 
-                if (watchedCall == null || watchedCall.EndedAt != default)
+                if (watchedCall == null)
                 {
                     ShowStartCall();
+                    return;
+                }
+
+                if (IsCallEnded(watchedCall))
+                {
+                    _callScreen.ShowEnded(watchedCall.Id);
                     return;
                 }
 
@@ -595,6 +634,43 @@ namespace StreamVideo.ExampleProject.UIToolkit
                     watchedCall,
                     autoJoinIfAlreadyLive: false,
                     notice: "Host stopped the livestream. Waiting for host to go live...");
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                if (!cancellationToken.IsCancellationRequested && _callScreen.IsVisible)
+                {
+                    ShowStartCall();
+                }
+            }
+        }
+
+        private async Task CheckEndedAfterViewerLeaveAsync(string callId)
+        {
+            _watchCancellation?.Cancel();
+            _watchCancellation = new CancellationTokenSource();
+            var cancellationToken = _watchCancellation.Token;
+
+            _callScreen.ShowRewatching(callId, "Checking livestream status...");
+
+            try
+            {
+                var watchedCall = await Client.GetCallAsync(StreamCallType.Livestream, callId, cancellationToken);
+                if (cancellationToken.IsCancellationRequested || !_callScreen.IsVisible)
+                {
+                    return;
+                }
+
+                if (IsCallEnded(watchedCall))
+                {
+                    _callScreen.ShowEnded(watchedCall.Id);
+                    return;
+                }
+
+                ShowStartCall();
             }
             catch (OperationCanceledException)
             {

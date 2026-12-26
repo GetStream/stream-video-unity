@@ -10,7 +10,7 @@
                     <ui:Label name="livestream-status-label" text="BACKSTAGE" class="livestream-pill__label font-semibold" />
                 </ui:VisualElement>
             </ui:VisualElement>
-            <ui:VisualElement class="call__timer" picking-mode="Ignore">
+            <ui:VisualElement name="call-timer" class="call__timer" picking-mode="Ignore">
                 <ui:VisualElement class="icon icon--shield call__timer-icon" />
                 <ui:Label name="timer-label" text="00:00" class="call__timer-label font-semibold" />
             </ui:VisualElement>
@@ -53,6 +53,15 @@
                     <ui:Button name="waiting-join-button" text="Try Early Join" class="btn btn-primary waiting-card__join" />
                 </ui:VisualElement>
             </ui:VisualElement>
+            <ui:VisualElement name="ended-overlay" class="ended-overlay hidden">
+                <ui:VisualElement class="ended-card">
+                    <ui:Label text="ENDED" class="ended-card__badge font-semibold" />
+                    <ui:Label name="ended-title-label" text="Livestream has ended" class="ended-card__title font-semibold" />
+                    <ui:Label name="ended-subtitle-label" text="This livestream is no longer live." class="ended-card__subtitle" />
+                    <ui:Label name="ended-call-id-label" text="" class="ended-card__id font-medium hidden" />
+                    <ui:Button name="ended-back-button" text="Back to Start" class="btn btn-primary ended-card__back" />
+                </ui:VisualElement>
+            </ui:VisualElement>
             <ui:VisualElement name="meeting-live" class="meeting-live hidden">
                 <ui:Button name="meeting-live-toggle" text="" class="btn meeting-live__header">
                     <ui:Label name="meeting-live-title" text="Your Meeting is Live!" class="meeting-live__title font-semibold" />
@@ -69,7 +78,7 @@
                 </ui:VisualElement>
             </ui:VisualElement>
         </ui:VisualElement>
-        <ui:VisualElement class="call__bar call__bar--bottom">
+        <ui:VisualElement name="bottom-bar" class="call__bar call__bar--bottom">
             <ui:VisualElement class="call__bar-group">
                 <ui:Button name="effects-button" tooltip="Effects" text="" class="btn btn-circle hidden">
                     <ui:VisualElement class="icon icon--more" />

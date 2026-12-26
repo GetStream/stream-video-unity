@@ -414,6 +414,73 @@
     font-size: 15px;
 }
 
+/* Viewer livestream-ended overlay */
+.ended-overlay {
+    position: absolute;
+    left: 0;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    padding: 16px;
+    align-items: center;
+    justify-content: center;
+    background-color: var(--color-surface);
+}
+
+.ended-card {
+    width: 100%;
+    max-width: 380px;
+    padding: 24px 20px;
+    border-radius: 16px;
+    background-color: #FFFFFF;
+    border-width: 1px;
+    border-color: var(--color-border);
+    align-items: center;
+}
+
+.ended-card__badge {
+    padding: 4px 10px;
+    border-radius: 10px;
+    background-color: var(--color-control);
+    color: var(--color-text-secondary);
+    font-size: 12px;
+    margin-bottom: 12px;
+}
+
+.ended-card__title {
+    font-size: 20px;
+    color: var(--color-text-primary);
+    white-space: normal;
+    -unity-text-align: middle-center;
+    margin-bottom: 6px;
+}
+
+.ended-card__subtitle {
+    font-size: 14px;
+    color: var(--color-text-secondary);
+    white-space: normal;
+    -unity-text-align: middle-center;
+    margin-bottom: 12px;
+}
+
+.ended-card__id {
+    font-size: 13px;
+    color: var(--color-text-secondary);
+    margin-bottom: 16px;
+}
+
+.app-root .ended-card__back,
+.app-root .ended-card__back:hover {
+    align-self: stretch;
+    height: 44px;
+    border-radius: 22px;
+    font-size: 15px;
+}
+
+.landscape .ended-card {
+    padding: 16px 20px;
+}
+
 /* Collapsible livestream status & host controls drawer */
 .livestream-drawer {
     position: absolute;

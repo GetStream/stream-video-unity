@@ -1,0 +1,1209 @@
+#if STREAM_TESTS_ENABLED
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net.WebSockets;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using NSubstitute;
+using NUnit.Framework;
+using StreamVideo.Core;
+using StreamVideo.Core.Auth;
+using StreamVideo.Core.BackgroundFilters;
+using StreamVideo.Core.Configs;
+using StreamVideo.Core.DeviceManagers;
+using StreamVideo.Core.Exceptions;
+using StreamVideo.Core.InternalDTO.Events;
+using StreamVideo.Core.InternalDTO.Models;
+using StreamVideo.Core.InternalDTO.Requests;
+using StreamVideo.Core.InternalDTO.Responses;
+using StreamVideo.Core.LowLevelClient;
+using StreamVideo.Core.LowLevelClient.WebSockets;
+using StreamVideo.Core.Models;
+using StreamVideo.Core.Models.Sfu;
+using StreamVideo.Core.QueryBuilders.Filters;
+using StreamVideo.Core.QueryBuilders.Filters.CallMembers;
+using StreamVideo.Core.QueryBuilders.Filters.Calls;
+using StreamVideo.Core.State;
+using StreamVideo.Core.State.Caches;
+using StreamVideo.Core.StatefulModels;
+using StreamVideo.Core.Web;
+using StreamVideo.Libs.AppInfo;
+using StreamVideo.Libs.Auth;
+using StreamVideo.Libs.Http;
+using StreamVideo.Libs.Logs;
+using StreamVideo.Libs.NetworkMonitors;
+using StreamVideo.Libs.Serialization;
+using StreamVideo.Libs.Time;
+using StreamVideo.Libs.Websockets;
+using StreamVideo.Tests.Shared;
+using StreamVideo.v1.Sfu.Models;
+using Unity.WebRTC;
+using UnityEngine;
+using UnityEngine.TestTools;
+using SfuParticipant = StreamVideo.v1.Sfu.Models.Participant;
+
+namespace StreamVideo.Tests.Editor
+{
+    /// <summary>
+    /// Comprehensive EditMode tests for the 1.0 public API contract across <see cref="StreamVideoClient"/>,
+    /// <see cref="StreamCall"/>, <see cref="StreamCustomData"/>, <see cref="CallSession"/>, queries, events,
+    /// handle scoping, and public API surface hygiene (UNI-411).
+    /// </summary>
+    internal sealed class PublicApiContractTests
+    {
+        [SetUp]
+        public void SetUp()
+        {
+            _savedIgnoreFailingMessages = LogAssert.ignoreFailingMessages;
+            LogAssert.ignoreFailingMessages = true;
+            _serializer = new NewtonsoftJsonSerializer();
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            LogAssert.ignoreFailingMessages = _savedIgnoreFailingMessages;
+        }
+
+        #region T03 — Custom Data
+
+        [Test]
+        public void When_try_get_custom_data_has_incompatible_type_expect_false_and_default()
+        {
+            var data = new StreamCustomData(_serializer, () => Task.CompletedTask);
+            data.ReplaceAllWith(new Dictionary<string, object>
+            {
+                ["text"] = "not-a-number",
+                ["count"] = 42L,
+                ["flag"] = true,
+                ["obj"] = JObject.Parse("{\"Name\":\"Alice\",\"Score\":7}"),
+                ["nullVal"] = null,
+            });
+
+            Assert.That(data.TryGet<int>("text", out var badInt), Is.False,
+                "Converting a non-numeric string to int must return false.");
+            Assert.That(badInt, Is.EqualTo(0), "Failed int conversion must output default(int).");
+
+            Assert.That(data.TryGet<string>("count", out var badStr), Is.False,
+                "Converting an integer to string must return false.");
+            Assert.That(badStr, Is.Null, "Failed string conversion must output null.");
+
+            Assert.That(data.TryGet<bool>("count", out var badBool), Is.False,
+                "Converting an integer to bool must return false.");
+            Assert.That(badBool, Is.False);
+
+            Assert.That(data.TryGet<int>("flag", out var boolAsInt), Is.False,
+                "Converting a bool to int must return false.");
+            Assert.That(boolAsInt, Is.EqualTo(0));
+
+            Assert.That(data.TryGet<int>("obj", out var objAsInt), Is.False,
+                "Converting a JSON object to int must return false.");
+            Assert.That(objAsInt, Is.EqualTo(0));
+
+            Assert.That(data.TryGet<int>("nullVal", out var nullAsInt), Is.False,
+                "Converting null to non-nullable int must return false.");
+            Assert.That(data.TryGet<int?>("nullVal", out var nullAsNullableInt), Is.True,
+                "Converting null to nullable int? must succeed with null.");
+            Assert.That(nullAsNullableInt, Is.Null);
+
+            Assert.That(data.TryGet<int>("count", out var okInt), Is.True,
+                "Converting JSON long 42L to int must succeed.");
+            Assert.That(okInt, Is.EqualTo(42));
+
+            Assert.That(data.TryGet<SamplePayload>("obj", out var okPayload), Is.True,
+                "Converting JObject to custom struct must succeed.");
+            Assert.That(okPayload.Name, Is.EqualTo("Alice"));
+            Assert.That(okPayload.Score, Is.EqualTo(7));
+        }
+
+        [UnityTest]
+        public IEnumerator When_set_async_or_set_many_async_fails_expect_only_failed_keys_rolled_back()
+            => When_set_async_or_set_many_async_fails_expect_only_failed_keys_rolled_back_Async().RunAsIEnumerator();
+
+        private async Task When_set_async_or_set_many_async_fails_expect_only_failed_keys_rolled_back_Async()
+        {
+            var syncTcs = new TaskCompletionSource<bool>();
+            var data = new StreamCustomData(_serializer, () => syncTcs.Task);
+            data.ReplaceAllWith(new Dictionary<string, object>
+            {
+                ["existing"] = "original",
+                ["untouched"] = "keep-me",
+            });
+
+            var failedSetTask = data.SetManyAsync(new (string key, object value)[]
+            {
+                ("existing", "attempted"),
+                ("brand_new", 99),
+            });
+
+            // Simulate an unrelated key changing while the failing write is in flight.
+            data.InternalDictionary["unrelated_concurrent"] = "preserved";
+
+            syncTcs.SetException(new InvalidOperationException("Server rejected custom data"));
+
+            try
+            {
+                await failedSetTask;
+                Assert.Fail("SetManyAsync must rethrow the server sync exception.");
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            Assert.That(data.Get<string>("existing"), Is.EqualTo("original"),
+                "Pre-existing key modified by failed SetManyAsync must roll back to its previous value.");
+            Assert.That(data.ContainsKey("brand_new"), Is.False,
+                "New key added by failed SetManyAsync must be removed on rollback.");
+            Assert.That(data.Get<string>("untouched"), Is.EqualTo("keep-me"),
+                "Unrelated existing keys must remain untouched.");
+            Assert.That(data.Get<string>("unrelated_concurrent"), Is.EqualTo("preserved"),
+                "Keys added concurrently while SetManyAsync failed must not be clobbered by rollback.");
+        }
+
+        [Test]
+        public void When_call_member_has_null_custom_dto_expect_non_null_empty_read_only_dictionary()
+        {
+            var member = new CallMember();
+            ((IStateLoadableFrom<MemberResponseInternalDTO, CallMember>)member).LoadFromDto(
+                new MemberResponseInternalDTO
+                {
+                    UserId = "user-1",
+                    Role = "user",
+                    Custom = null,
+                    DeletedAt = null,
+                    User = new UserResponseInternalDTO { Id = "user-1", Custom = new Dictionary<string, object>() }
+                },
+                Substitute.For<ICache>());
+
+            Assert.That(member.Custom, Is.Not.Null, "CallMember.Custom must never be null.");
+            Assert.That(member.Custom.Count, Is.EqualTo(0), "CallMember.Custom must be empty when DTO Custom is null.");
+            Assert.That(member.DeletedAt, Is.Null, "CallMember.DeletedAt must be null when omitted.");
+        }
+
+        #endregion
+
+        #region T07 — Nullable Timestamps, Collections, Session, Anonymous Count, 404 vs 500
+
+        [Test]
+        public void When_optional_timestamps_omitted_in_json_expect_null_instead_of_min_value()
+        {
+            var callDto = _serializer.Deserialize<CallResponseInternalDTO>(
+                "{\"cid\":\"default:c1\",\"id\":\"c1\",\"type\":\"default\",\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\"}");
+            Assert.That(callDto.StartsAt, Is.Null, "Omitted starts_at must deserialize to null.");
+            Assert.That(callDto.EndedAt, Is.Null, "Omitted ended_at must deserialize to null.");
+
+            var sessionDto = _serializer.Deserialize<CallSessionResponseInternalDTO>("{\"id\":\"s1\"}");
+            Assert.That(sessionDto.StartedAt, Is.Null, "Omitted session started_at must deserialize to null.");
+            Assert.That(sessionDto.EndedAt, Is.Null, "Omitted session ended_at must deserialize to null.");
+            Assert.That(sessionDto.LiveStartedAt, Is.Null, "Omitted live_started_at must deserialize to null.");
+            Assert.That(sessionDto.LiveEndedAt, Is.Null, "Omitted live_ended_at must deserialize to null.");
+
+            var memberDto = _serializer.Deserialize<MemberResponseInternalDTO>("{\"user_id\":\"u1\"}");
+            Assert.That(memberDto.DeletedAt, Is.Null, "Omitted member deleted_at must deserialize to null.");
+
+            var recDto = _serializer.Deserialize<CallRecordingInternalDTO>(
+                "{\"filename\":\"a.mp4\",\"url\":\"https://example.invalid/a.mp4\",\"start_time\":\"2026-01-01T00:00:00Z\"}");
+            var recording = CallRecording.FromDto(recDto);
+            Assert.That(recording.EndTime, Is.Null, "Omitted recording end_time must deserialize to null.");
+        }
+
+        [Test]
+        public void When_call_has_null_session_expect_empty_participants_null_local_participant_and_owner_check_safe()
+        {
+            using var env = new ContractClientHarness("user-owner");
+            var call = env.CreateCachedCall("default", "unjoined-call", createdById: "user-owner", withSession: false);
+
+            Assert.That(call.Session, Is.Null, "Precondition: unjoined call has null session.");
+            Assert.That(call.Participants, Is.Not.Null, "Participants must never be null when Session is null.");
+            Assert.That(call.Participants.Count, Is.EqualTo(0), "Participants must be empty when Session is null.");
+            Assert.That(call.GetLocalParticipant(), Is.Null,
+                "GetLocalParticipant must return null when not joined.");
+            Assert.That(call.IsLocalUserOwner, Is.True,
+                "IsLocalUserOwner must match CreatedBy.Id against local user even on unjoined fetched calls.");
+
+            var otherCall = env.CreateCachedCall("default", "other-call", createdById: "someone-else", withSession: false);
+            Assert.That(otherCall.IsLocalUserOwner, Is.False,
+                "IsLocalUserOwner must be false when CreatedBy.Id differs from local user.");
+
+            var noCreatorCall = env.CreateCachedCall("default", "no-creator", createdById: null, withSession: false);
+            Assert.That(noCreatorCall.IsLocalUserOwner, Is.False,
+                "IsLocalUserOwner must not throw NRE when CreatedBy is null.");
+        }
+
+        [Test]
+        public void When_update_from_dto_has_null_session_expect_live_active_session_kept_and_non_active_cleared()
+        {
+            using var env = new ContractClientHarness("user-1");
+            var activeCall = env.CreateCachedCall("default", "active-call", createdById: "user-1", withSession: true);
+            var watchedCall = env.CreateCachedCall("default", "watched-call", createdById: "user-1", withSession: true);
+
+            env.RtcSession.ActiveCall = activeCall;
+            env.RtcSession.CallState = CallingState.Joined;
+
+            var liveSession = activeCall.Session;
+            Assert.That(liveSession, Is.Not.Null);
+            Assert.That(watchedCall.Session, Is.Not.Null);
+
+            // Null session on active call without EndedAt must NOT wipe the live SFU session.
+            env.Cache.TryCreateOrUpdate(new CallResponseInternalDTO
+            {
+                Cid = activeCall.Cid,
+                Id = activeCall.Id,
+                Type = "default",
+                Session = null,
+                EndedAt = null,
+                Custom = new Dictionary<string, object>(),
+            });
+            Assert.That(activeCall.Session, Is.SameAs(liveSession),
+                "UpdateFromDto with dto.Session == null must not wipe a live joined SFU session.");
+
+            // Null session on non-active watched call MUST clear Session.
+            env.Cache.TryCreateOrUpdate(new CallResponseInternalDTO
+            {
+                Cid = watchedCall.Cid,
+                Id = watchedCall.Id,
+                Type = "default",
+                Session = null,
+                EndedAt = null,
+                Custom = new Dictionary<string, object>(),
+            });
+            Assert.That(watchedCall.Session, Is.Null,
+                "UpdateFromDto with dto.Session == null must clear Session on non-active calls.");
+
+            // Null session WITH EndedAt set MUST clear Session even on the active call.
+            env.Cache.TryCreateOrUpdate(new CallResponseInternalDTO
+            {
+                Cid = activeCall.Cid,
+                Id = activeCall.Id,
+                Type = "default",
+                Session = null,
+                EndedAt = DateTimeOffset.UtcNow,
+                Custom = new Dictionary<string, object>(),
+            });
+            Assert.That(activeCall.Session, Is.Null,
+                "UpdateFromDto with dto.Session == null and EndedAt set must clear Session.");
+        }
+
+        [Test]
+        public void When_session_has_anonymous_participants_expect_total_includes_them_without_double_counting()
+        {
+            var session = new CallSession();
+            ((IStateLoadableFrom<CallSessionResponseInternalDTO, CallSession>)session).LoadFromDto(
+                new CallSessionResponseInternalDTO
+                {
+                    Id = "s-1",
+                    AnonymousParticipantCount = 10,
+                    ParticipantsCountByRole = new Dictionary<string, int>
+                    {
+                        ["host"] = 1,
+                        ["user"] = 4,
+                    },
+                },
+                Substitute.For<ICache>());
+
+            Assert.That(session.ParticipantCount.Anonymous, Is.EqualTo(10u));
+            Assert.That(session.ParticipantCount.Total, Is.EqualTo(15u),
+                "ParticipantCount.Total must include anonymous viewers alongside non-anonymous role counts.");
+
+            // If backend also sends an "anonymous" role key, must NOT double-count.
+            ((IStateLoadableFrom<CallSessionResponseInternalDTO, CallSession>)session).LoadFromDto(
+                new CallSessionResponseInternalDTO
+                {
+                    Id = "s-1",
+                    AnonymousParticipantCount = 10,
+                    ParticipantsCountByRole = new Dictionary<string, int>
+                    {
+                        ["host"] = 1,
+                        ["anonymous"] = 10,
+                    },
+                },
+                Substitute.For<ICache>());
+
+            Assert.That(session.ParticipantCount.Anonymous, Is.EqualTo(10u));
+            Assert.That(session.ParticipantCount.Total, Is.EqualTo(11u),
+                "ParticipantCount.Total must not double-count anonymous viewers if participants_count_by_role includes an anonymous key.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_get_call_returns_404_or_code_16_expect_null_and_500_throws()
+            => When_get_call_returns_404_or_code_16_expect_null_and_500_throws_Async().RunAsIEnumerator();
+
+        private async Task When_get_call_returns_404_or_code_16_expect_null_and_500_throws_Async()
+        {
+            using var env = new ContractClientHarness("user-1");
+            await env.ConnectAsync();
+
+            env.SetNextHttpResponse(new HttpResponse(false, 404,
+                "{\"code\":16,\"status_code\":404,\"message\":\"Can't find call\"}"));
+            var notFound = await env.Client.GetCallAsync(StreamCallType.Default, "missing-call");
+            Assert.That(notFound, Is.Null, "GetCallAsync must return null on HTTP 404 / Stream code 16.");
+
+            env.SetNextHttpResponse(new HttpResponse(false, 500,
+                "{\"code\":1000,\"status_code\":500,\"message\":\"Internal server error\"}"));
+            StreamApiException caught = null;
+            try
+            {
+                await env.Client.GetCallAsync(StreamCallType.Default, "error-call");
+            }
+            catch (StreamApiException ex)
+            {
+                caught = ex;
+            }
+
+            Assert.That(caught, Is.Not.Null, "GetCallAsync must throw StreamApiException on HTTP 500.");
+            Assert.That(caught.StatusCode, Is.EqualTo(500));
+        }
+
+        #endregion
+
+        #region T11 Leftover — recording_failed clears Recording
+
+        [Test]
+        public void When_recording_failed_event_arrives_expect_recording_cleared_before_event_fires()
+        {
+            using var env = new ContractClientHarness("user-1");
+            var call = env.CreateCachedCall("default", "rec-call", createdById: "user-1", withSession: true);
+            call.InternalHandleCallRecordingStartedEvent(new CallRecordingStartedEventInternalDTO
+            {
+                CallCid = call.Cid,
+            });
+            Assert.That(call.Recording, Is.True, "Precondition: Recording must be true after recording_started.");
+
+            var eventsOrder = new List<string>();
+            var recordingWhenFailedFired = true;
+            call.Updated += () => eventsOrder.Add("updated");
+            call.RecordingFailed += () =>
+            {
+                recordingWhenFailedFired = call.Recording;
+                eventsOrder.Add("failed");
+            };
+
+            env.EnqueueCoordinatorEvent(new CallRecordingFailedEventInternalDTO
+            {
+                Type = CoordinatorEventType.CallRecordingFailed,
+                CallCid = call.Cid,
+            });
+            env.Client.Update();
+
+            Assert.That(call.Recording, Is.False, "recording_failed must set Recording to false.");
+            Assert.That(recordingWhenFailedFired, Is.False,
+                "Recording must already be false before RecordingFailed is invoked.");
+            Assert.That(eventsOrder, Is.EqualTo(new[] { "updated", "failed" }),
+                "Updated must fire before RecordingFailed, matching HLS failed.");
+        }
+
+        #endregion
+
+        #region T01 — JoinCallOptions & BuildJoinCallRequest
+
+        [Test]
+        public void When_building_join_call_request_expect_default_create_false_and_no_fabricated_starts_at()
+        {
+            var defaultOptions = new JoinCallOptions();
+            Assert.That(defaultOptions.Create, Is.False, "JoinCallOptions.Create must default to false.");
+
+            var joinExisting = RtcSession.BuildJoinCallRequest(
+                new JoinCallData(StreamCallType.Default, "c1", create: false, ring: false, notify: false),
+                "ams");
+            Assert.That(joinExisting.Create, Is.False);
+            Assert.That(joinExisting.Data, Is.Null, "Data must be null when Create is false.");
+            var existingJson = _serializer.Serialize(joinExisting);
+            Assert.That(existingJson, Does.Not.Contain("starts_at"),
+                "Join request JSON must never fabricate starts_at when Create is false.");
+
+            var joinCreate = RtcSession.BuildJoinCallRequest(
+                new JoinCallData(StreamCallType.Default, "c1", create: true, ring: false, notify: false),
+                "ams");
+            Assert.That(joinCreate.Create, Is.True);
+            Assert.That(joinCreate.Data, Is.Not.Null);
+            Assert.That(joinCreate.Data.StartsAt, Is.Null,
+                "BuildJoinCallRequest must never fabricate StartsAt when Create is true.");
+            var createJson = _serializer.Serialize(joinCreate);
+            Assert.That(createJson, Does.Not.Contain("starts_at"),
+                "Serialized create join request must omit starts_at.");
+        }
+
+        #endregion
+
+        #region T04 — Lifecycle Events, CallLeft Order/Reasons, Re-entrant Join, Disconnected Isolation
+
+        [UnityTest]
+        public IEnumerator When_call_left_fires_expect_active_call_null_and_reentrant_join_succeeds()
+            => When_call_left_fires_expect_active_call_null_and_reentrant_join_succeeds_Async().RunAsIEnumerator();
+
+        private async Task When_call_left_fires_expect_active_call_null_and_reentrant_join_succeeds_Async()
+        {
+            using var harness = new RtcSessionRecoveryHarness();
+            var firstCall = await harness.ConnectAndJoinAsync("call-first");
+
+            IStreamCall activeCallDuringLeaving = null;
+            IStreamCall activeCallDuringLeft = firstCall;
+            CallLeaveReason? observedReason = null;
+            Task<IStreamCall> reentrantJoinTask = null;
+
+            harness.Client.CallLeaving += _ => activeCallDuringLeaving = harness.Client.ActiveCall;
+            harness.Client.CallLeft += (call, reason) =>
+            {
+                if (call.Id == "call-first")
+                {
+                    activeCallDuringLeft = harness.Client.ActiveCall;
+                    observedReason = reason;
+                    reentrantJoinTask = harness.Client.JoinCallAsync(
+                        StreamCallType.Default, "call-second", new JoinCallOptions { Create = true });
+                }
+            };
+
+            await firstCall.LeaveAsync();
+
+            Assert.That(activeCallDuringLeaving, Is.SameAs(firstCall),
+                "CallLeaving must fire while ActiveCall is still accessible.");
+            Assert.That(activeCallDuringLeft, Is.Null,
+                "ActiveCall must already be null before CallLeft fires.");
+            Assert.That(observedReason, Is.EqualTo(CallLeaveReason.UserLeft),
+                "Leaving via LeaveAsync must report CallLeaveReason.UserLeft.");
+            Assert.That(reentrantJoinTask, Is.Not.Null, "CallLeft handler must have started re-entrant join.");
+
+            var secondCall = await reentrantJoinTask;
+            Assert.That(secondCall, Is.Not.Null, "Re-entrant JoinCallAsync from CallLeft must succeed.");
+            Assert.That(secondCall.Id, Is.EqualTo("call-second"));
+            Assert.That(harness.Client.ActiveCall, Is.SameAs(secondCall),
+                "ActiveCall must point to the newly joined call after re-entrant JoinCallAsync.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_leaving_for_each_reason_expect_matching_call_leave_reason()
+            => When_leaving_for_each_reason_expect_matching_call_leave_reason_Async().RunAsIEnumerator();
+
+        private async Task When_leaving_for_each_reason_expect_matching_call_leave_reason_Async()
+        {
+            // 1. Kicked via SFU CallEndedReason.Kicked
+            using (var harness = new RtcSessionRecoveryHarness())
+            {
+                await harness.ConnectAndJoinAsync("call-kicked");
+                CallLeaveReason? reason = null;
+                harness.Client.CallLeft += (_, r) => reason = r;
+
+                harness.Sfu.SendCallEnded(CallEndedReason.Kicked);
+                await harness.SettleAsync();
+
+                Assert.That(reason, Is.EqualTo(CallLeaveReason.Kicked),
+                    "SFU CallEnded with Kicked must propagate CallLeaveReason.Kicked.");
+            }
+
+            // 2. CallEndedByServer via SFU CallEndedReason.Ended
+            using (var harness = new RtcSessionRecoveryHarness())
+            {
+                await harness.ConnectAndJoinAsync("call-sfu-ended");
+                CallLeaveReason? reason = null;
+                harness.Client.CallLeft += (_, r) => reason = r;
+
+                harness.Sfu.SendCallEnded(CallEndedReason.Ended);
+                await harness.SettleAsync();
+
+                Assert.That(reason, Is.EqualTo(CallLeaveReason.CallEndedByServer),
+                    "SFU CallEnded with Ended must propagate CallLeaveReason.CallEndedByServer.");
+            }
+
+            // 3. ConnectionFailed via SFU Error with Disconnect strategy
+            using (var harness = new RtcSessionRecoveryHarness())
+            {
+                await harness.ConnectAndJoinAsync("call-conn-failed");
+                CallLeaveReason? reason = null;
+                harness.Client.CallLeft += (_, r) => reason = r;
+
+                harness.Sfu.SendError(ErrorCode.ParticipantNotFound, WebsocketReconnectStrategy.Disconnect, false);
+                await harness.SettleAsync();
+
+                Assert.That(reason, Is.EqualTo(CallLeaveReason.ConnectionFailed),
+                    "SFU disconnect error must propagate CallLeaveReason.ConnectionFailed.");
+            }
+
+            // 4. ClientDisconnected via DisconnectAsync
+            using (var harness = new RtcSessionRecoveryHarness())
+            {
+                await harness.ConnectAndJoinAsync("call-client-dc");
+                CallLeaveReason? reason = null;
+                harness.Client.CallLeft += (_, r) => reason = r;
+
+                await harness.Client.DisconnectAsync();
+
+                Assert.That(reason, Is.EqualTo(CallLeaveReason.ClientDisconnected),
+                    "DisconnectAsync while in a call must propagate CallLeaveReason.ClientDisconnected.");
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator When_sfu_or_peer_connection_drops_expect_client_disconnected_not_raised()
+            => When_sfu_or_peer_connection_drops_expect_client_disconnected_not_raised_Async().RunAsIEnumerator();
+
+        private async Task When_sfu_or_peer_connection_drops_expect_client_disconnected_not_raised_Async()
+        {
+            using var harness = new RtcSessionRecoveryHarness();
+            await harness.ConnectAndJoinAsync("call-dc-scope");
+
+            var disconnectReasons = new List<DisconnectReason>();
+            harness.Client.Disconnected += r => disconnectReasons.Add(r);
+
+            // Drop SFU WebSocket -> must NOT fire Client.Disconnected.
+            harness.Sfu.SimulateUnexpectedDisconnect();
+            await harness.SettleAsync();
+            Assert.That(disconnectReasons, Is.Empty,
+                "SFU WebSocket drop must not raise IStreamVideoClient.Disconnected.");
+
+            // Fail publisher PeerConnection -> must NOT fire Client.Disconnected.
+            harness.PeerConnections.CurrentPublisher.SimulateConnectionState(RTCPeerConnectionState.Disconnected);
+            await harness.SettleAsync();
+            Assert.That(disconnectReasons, Is.Empty,
+                "Media PeerConnection drop must not raise IStreamVideoClient.Disconnected.");
+
+            // Drop Coordinator WebSocket -> MUST fire Client.Disconnected with CoordinatorWsDisconnected.
+            harness.Coordinator.SimulateUnexpectedDrop();
+            harness.Tick();
+            Assert.That(disconnectReasons, Is.EqualTo(new[] { DisconnectReason.CoordinatorWsDisconnected }),
+                "Coordinator WebSocket disconnect must raise IStreamVideoClient.Disconnected with CoordinatorWsDisconnected.");
+        }
+
+        #endregion
+
+        #region T06 — Scoping (callA/callB isolation), Stale Handles, Cache Clear, Leave/Rejoin Reset
+
+        [UnityTest]
+        public IEnumerator When_operating_screen_share_or_background_filter_on_non_active_call_expect_active_call_isolated()
+            => When_operating_screen_share_or_background_filter_on_non_active_call_expect_active_call_isolated_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_operating_screen_share_or_background_filter_on_non_active_call_expect_active_call_isolated_Async()
+        {
+            using var env = new ContractClientHarness("user-1");
+            var callA = env.CreateCachedCall("default", "call-a", createdById: "user-1", withSession: true);
+            var callB = env.CreateCachedCall("default", "call-b", createdById: "user-1", withSession: true);
+            env.RtcSession.ActiveCall = callA;
+            env.RtcSession.CallState = CallingState.Joined;
+
+            Assert.That(callB.IsLocalScreenSharing, Is.False,
+                "Non-active callB must report IsLocalScreenSharing == false.");
+            Assert.That(callB.ActiveBackgroundFilter, Is.Null,
+                "Non-active callB must report ActiveBackgroundFilter == null.");
+
+            // StopScreenShareAsync on non-active callB must be a no-op.
+            await callB.StopScreenShareAsync();
+
+            // StartScreenShareAsync on non-active callB must throw InvalidOperationException.
+            Assert.ThrowsAsync<InvalidOperationException>(
+                () => callB.StartScreenShareAsync(),
+                "StartScreenShareAsync on a non-active call must throw InvalidOperationException.");
+
+            // SetBackgroundFilter on non-active callB must no-op without mutating active callA's filter controller.
+            callB.SetBackgroundFilter(BackgroundFilter.Blur(BlurIntensity.Medium));
+            Assert.That(callA.ActiveBackgroundFilter, Is.Null,
+                "SetBackgroundFilter on non-active callB must not mutate active callA's BackgroundFilterController.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_client_disconnects_switches_user_or_disposes_expect_cache_cleared_and_handles_invalidated()
+            => When_client_disconnects_switches_user_or_disposes_expect_cache_cleared_and_handles_invalidated_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_client_disconnects_switches_user_or_disposes_expect_cache_cleared_and_handles_invalidated_Async()
+        {
+            using var env = new ContractClientHarness("user-1");
+            await env.ConnectAsync();
+
+            var call = env.CreateCachedCall("default", "session-call", createdById: "user-1", withSession: true);
+            Assert.That(env.Cache.Calls.AllItems.Count, Is.EqualTo(1));
+
+            // Explicit DisconnectAsync clears cache and invalidates handle -> InvalidOperationException.
+            await env.Client.DisconnectAsync();
+            Assert.That(env.Cache.Calls.AllItems.Count, Is.EqualTo(0),
+                "DisconnectAsync must clear the call cache.");
+            Assert.Throws<InvalidOperationException>(() => call.LeaveAsync(),
+                "Using a handle from a previous session after DisconnectAsync must throw InvalidOperationException.");
+
+            // Reconnect and verify user switch also clears cache and invalidates handle.
+            await env.ConnectAsync("user-1");
+            var user1Call = env.CreateCachedCall("default", "user1-call", createdById: "user-1", withSession: true);
+            env.SimulateDropIntoWaitToReconnect();
+
+            // Same-user reconnect does NOT clear cache or invalidate handle!
+            await env.ConnectAsync("user-1");
+            Assert.That(env.Cache.Calls.AllItems.Count, Is.EqualTo(1),
+                "Same-user reconnect must NOT clear cached calls.");
+
+            // Switch to user-2 clears cache and invalidates user1Call.
+            env.SimulateDropIntoWaitToReconnect();
+            await env.ConnectAsync("user-2");
+            Assert.That(env.Cache.Calls.AllItems.Count, Is.EqualTo(0),
+                "Switching to a different user must clear the cache.");
+            Assert.Throws<InvalidOperationException>(() => user1Call.EndAsync(),
+                "Handle from user-1 must throw InvalidOperationException after switching to user-2.");
+
+            // Dispose invalidates handles with ObjectDisposedException.
+            var user2Call = env.CreateCachedCall("default", "user2-call", createdById: "user-2", withSession: true);
+            env.Client.Dispose();
+            Assert.That(env.Cache.Calls.AllItems.Count, Is.EqualTo(0),
+                "Dispose must clear the cache.");
+            Assert.Throws<ObjectDisposedException>(() => user2Call.LeaveAsync(),
+                "Using a call handle after client Dispose must throw ObjectDisposedException.");
+            Assert.ThrowsAsync<ObjectDisposedException>(() => env.Client.GetCallAsync(StreamCallType.Default, "x"),
+                "Calling client methods after Dispose must throw ObjectDisposedException.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_call_is_left_expect_session_state_reset_and_new_unified_session_id()
+            => When_call_is_left_expect_session_state_reset_and_new_unified_session_id_Async().RunAsIEnumerator();
+
+        private async Task When_call_is_left_expect_session_state_reset_and_new_unified_session_id_Async()
+        {
+            using var harness = new RtcSessionRecoveryHarness();
+            var call = (StreamCall)await harness.ConnectAndJoinAsync("call-rejoin");
+            var originalUnifiedSessionId = call.UnifiedSessionId;
+
+            var localParticipant = call.GetLocalParticipant();
+            Assert.That(localParticipant, Is.Not.Null);
+
+            call.PinLocally(localParticipant);
+            Assert.That(call.PinnedParticipants.Count, Is.EqualTo(1), "Precondition: participant is pinned.");
+
+            call.UpdateFromSfu(new StreamVideo.v1.Sfu.Events.DominantSpeakerChanged
+            {
+                SessionId = localParticipant.SessionId
+            }, call.Cache);
+            Assert.That(call.DominantSpeaker, Is.SameAs(localParticipant),
+                "Precondition: DominantSpeaker is set.");
+
+            var liveCount = 0;
+            call.LiveStarted += () => liveCount++;
+            call.NotifyLiveStarted();
+            Assert.That(liveCount, Is.EqualTo(1));
+
+            await call.LeaveAsync();
+
+            Assert.That(call.PinnedParticipants, Is.Empty, "Leave must clear PinnedParticipants.");
+            Assert.That(call.DominantSpeaker, Is.Null, "Leave must clear DominantSpeaker.");
+            Assert.That(call.PreviousDominantSpeaker, Is.Null, "Leave must clear PreviousDominantSpeaker.");
+            Assert.That(call.Credentials, Is.Null, "Leave must clear Credentials.");
+            Assert.That(call.UnifiedSessionId, Is.Not.EqualTo(originalUnifiedSessionId),
+                "Leave must generate a new UnifiedSessionId for a subsequent rejoin.");
+
+            // _liveStartedNotified was reset, so LiveStarted can fire again on a future session.
+            call.NotifyLiveStarted();
+            Assert.That(liveCount, Is.EqualTo(2),
+                "Leave must reset _liveStartedNotified so LiveStarted can fire after rejoin.");
+        }
+
+        #endregion
+
+        #region T08 — Custom Events, Reactions, Empty OwnCapabilities
+
+        [Test]
+        public void When_custom_event_and_reaction_arrive_for_watched_call_expect_dispatched_by_cid()
+        {
+            using var env = new ContractClientHarness("user-1");
+            var activeCall = env.CreateCachedCall("default", "active-1", createdById: "user-1", withSession: true);
+            var watchedCall = env.CreateCachedCall("default", "watched-2", createdById: "user-2", withSession: false);
+            env.RtcSession.ActiveCall = activeCall;
+            env.RtcSession.CallState = CallingState.Joined;
+
+            CustomCallEvent receivedEvent = null;
+            watchedCall.CustomEventReceived += e => receivedEvent = e;
+
+            var eventTime = new DateTimeOffset(2026, 6, 15, 12, 0, 0, TimeSpan.Zero);
+            env.EnqueueCoordinatorEvent(new CustomVideoEventInternalDTO
+            {
+                Type = CoordinatorEventType.Custom,
+                CallCid = watchedCall.Cid,
+                CreatedAt = eventTime,
+                Custom = new Dictionary<string, object> { ["action"] = "wave" },
+                User = new UserResponseInternalDTO
+                {
+                    Id = "sender-1",
+                    Name = "Sender One",
+                    Role = "user",
+                    Custom = new Dictionary<string, object>(),
+                },
+            });
+
+            Reaction receivedReaction = null;
+            IStreamVideoCallParticipant receivedParticipant = null;
+            var reactionFired = false;
+            watchedCall.ReactionAdded += (r, p) =>
+            {
+                reactionFired = true;
+                receivedReaction = r;
+                receivedParticipant = p;
+            };
+
+            var reactionTime = new DateTimeOffset(2026, 6, 15, 12, 1, 0, TimeSpan.Zero);
+            env.EnqueueCoordinatorEvent(new CallReactionEventInternalDTO
+            {
+                Type = CoordinatorEventType.CallReactionNew,
+                CallCid = watchedCall.Cid,
+                CreatedAt = reactionTime,
+                Reaction = new ReactionResponseInternalDTO
+                {
+                    Type = "like",
+                    EmojiCode = ":thumbsup:",
+                    Custom = null,
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "reactor-1",
+                        Name = "Reactor",
+                        Image = "https://example.invalid/avatar.png",
+                        Role = "admin",
+                        Custom = new Dictionary<string, object>(),
+                    },
+                },
+            });
+
+            env.Client.Update();
+
+            Assert.That(receivedEvent, Is.Not.Null,
+                "CustomEventReceived must dispatch to cached watched calls by CallCid.");
+            Assert.That(receivedEvent.CallCid, Is.EqualTo(watchedCall.Cid));
+            Assert.That(receivedEvent.Custom["action"], Is.EqualTo("wave"));
+            Assert.That(receivedEvent.User.Name, Is.EqualTo("Sender One"));
+
+            Assert.That(reactionFired, Is.True,
+                "ReactionAdded must dispatch to cached watched calls even when sender is not in Participants.");
+            Assert.That(receivedParticipant, Is.Null,
+                "Participant parameter must be null when sender is absent from Participants.");
+            Assert.That(receivedReaction.User, Is.Not.Null);
+            Assert.That(receivedReaction.User.Id, Is.EqualTo("reactor-1"));
+            Assert.That(receivedReaction.User.Name, Is.EqualTo("Reactor"));
+            Assert.That(receivedReaction.User.Image, Is.EqualTo("https://example.invalid/avatar.png"));
+            Assert.That(receivedReaction.User.Role, Is.EqualTo("admin"));
+            Assert.That(receivedReaction.CreatedAt, Is.EqualTo(reactionTime),
+                "Reaction.CreatedAt must use the server event timestamp rather than DateTimeOffset.UtcNow.");
+            Assert.That(receivedReaction.Custom, Is.Not.Null.And.Empty,
+                "Null dto.Custom on Reaction must result in an empty dictionary without throwing.");
+        }
+
+        [Test]
+        public void When_own_capabilities_updated_to_empty_list_expect_capabilities_cleared()
+        {
+            using var env = new ContractClientHarness("user-1");
+            var call = env.CreateCachedCall("default", "perm-call", createdById: "user-1", withSession: true);
+            call.UpdateOwnCapabilitiesFrom(new UpdatedCallPermissionsEventInternalDTO
+            {
+                CallCid = call.Cid,
+                OwnCapabilities = new List<OwnCapabilityInternalEnumDTO>
+                {
+                    OwnCapabilityInternalEnumDTO.Send_Audio,
+                    OwnCapabilityInternalEnumDTO.Send_Video,
+                }
+            });
+            Assert.That(call.OwnCapabilities.Count, Is.EqualTo(2));
+
+            env.EnqueueCoordinatorEvent(new UpdatedCallPermissionsEventInternalDTO
+            {
+                Type = CoordinatorEventType.CallPermissionsUpdated,
+                CallCid = call.Cid,
+                OwnCapabilities = new List<OwnCapabilityInternalEnumDTO>(),
+            });
+            env.Client.Update();
+
+            Assert.That(call.OwnCapabilities, Is.Empty,
+                "An empty own_capabilities update must clear OwnCapabilities.");
+        }
+
+        #endregion
+
+        #region T09 — Queries (List Population, Un-swapped Cursors, Duplicate Filter Merging)
+
+        [UnityTest]
+        public IEnumerator When_querying_calls_and_members_expect_populated_lists_unswapped_cursors_and_merged_filters()
+            => When_querying_calls_and_members_expect_populated_lists_unswapped_cursors_and_merged_filters_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_querying_calls_and_members_expect_populated_lists_unswapped_cursors_and_merged_filters_Async()
+        {
+            using var env = new ContractClientHarness("user-1");
+            await env.ConnectAsync();
+
+            var t1 = new DateTimeOffset(2026, 1, 1, 10, 0, 0, TimeSpan.Zero);
+            var t2 = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+
+            env.SetNextHttpResponse(new HttpResponse(true, 200, _serializer.Serialize(
+                new QueryCallsResponseInternalDTO
+                {
+                    Next = "next-call-cursor",
+                    Prev = "prev-call-cursor",
+                    Calls = new List<CallStateResponseFieldsInternalDTO>
+                    {
+                        new CallStateResponseFieldsInternalDTO
+                        {
+                            Call = new CallResponseInternalDTO
+                            {
+                                Cid = "default:q-1",
+                                Id = "q-1",
+                                Type = "default",
+                                Custom = new Dictionary<string, object>(),
+                            },
+                        },
+                        new CallStateResponseFieldsInternalDTO
+                        {
+                            Call = new CallResponseInternalDTO
+                            {
+                                Cid = "default:q-2",
+                                Id = "q-2",
+                                Type = "default",
+                                Custom = new Dictionary<string, object>(),
+                            },
+                        },
+                    },
+                })));
+
+            var callFilters = new IFieldFilterRule[]
+            {
+                CallFilter.StartsAt.GreaterThan(t1),
+                CallFilter.StartsAt.LessThan(t2),
+            };
+            var callsResult = await env.Client.QueryCallsAsync(callFilters);
+
+            Assert.That(callsResult.Calls.Count, Is.EqualTo(2),
+                "QueryCallsAsync must populate QueryCallsResult.Calls.");
+            Assert.That(callsResult.Calls[0].Id, Is.EqualTo("q-1"));
+            Assert.That(callsResult.Calls[1].Id, Is.EqualTo("q-2"));
+            Assert.That(callsResult.Next, Is.EqualTo("next-call-cursor"),
+                "QueryCallsResult.Next must match response.Next (not swapped).");
+            Assert.That(callsResult.Prev, Is.EqualTo("prev-call-cursor"),
+                "QueryCallsResult.Prev must match response.Prev (not swapped).");
+
+            // Verify merged duplicate filter keys in serialized request body.
+            Assert.That(env.LastRequestBody, Does.Contain("\"$gt\""),
+                "Duplicate field filters must merge $gt into the same field key.");
+            Assert.That(env.LastRequestBody, Does.Contain("\"$lt\""),
+                "Duplicate field filters must merge $lt into the same field key.");
+
+            // QueryMembersAsync on a call.
+            env.SetNextHttpResponse(new HttpResponse(true, 200, _serializer.Serialize(
+                new QueryCallMembersResponseInternalDTO
+                {
+                    Next = "next-member-cursor",
+                    Prev = "prev-member-cursor",
+                    Members = new List<MemberResponseInternalDTO>
+                    {
+                        new MemberResponseInternalDTO
+                        {
+                            UserId = "m-1",
+                            Role = "host",
+                            Custom = null,
+                            User = new UserResponseInternalDTO
+                            {
+                                Id = "m-1",
+                                Name = "Member One",
+                                Custom = new Dictionary<string, object>(),
+                            },
+                        },
+                    },
+                })));
+
+            var memberFilters = new IFieldFilterRule[]
+            {
+                CallMemberFilter.CreatedAt.GreaterThan(t1),
+                CallMemberFilter.CreatedAt.LessThan(t2),
+            };
+            var membersResult = await callsResult.Calls[0].QueryMembersAsync(memberFilters);
+
+            Assert.That(membersResult.Members.Count, Is.EqualTo(1));
+            Assert.That(membersResult.Members[0].UserId, Is.EqualTo("m-1"));
+            Assert.That(membersResult.Members[0].Custom, Is.Not.Null.And.Empty);
+            Assert.That(membersResult.Next, Is.EqualTo("next-member-cursor"),
+                "QueryMembersResult.Next must match response.Next (not swapped).");
+            Assert.That(membersResult.Prev, Is.EqualTo("prev-member-cursor"),
+                "QueryMembersResult.Prev must match response.Prev (not swapped).");
+        }
+
+        #endregion
+
+        #region T10 — Public API Surface & Leaks
+
+        [Test]
+        public void When_inspecting_public_api_surface_expect_zero_leaks_and_sealed_types()
+        {
+            var coreAssembly = typeof(StreamVideoClient).Assembly;
+
+            var publicLowLevelTypes = coreAssembly.GetExportedTypes()
+                .Where(t => t.Namespace != null && t.Namespace.StartsWith("StreamVideo.Core.LowLevelClient", StringComparison.Ordinal))
+                .ToList();
+            Assert.That(publicLowLevelTypes, Is.Empty,
+                "StreamVideo.Core.LowLevelClient must expose zero public types.");
+
+            Assert.That(typeof(StreamVideoClient).IsSealed, Is.True, "StreamVideoClient must be sealed.");
+            Assert.That(typeof(StreamClientConfig).IsSealed, Is.True, "StreamClientConfig must be sealed.");
+            Assert.That(typeof(StreamAudioConfig).IsSealed, Is.True, "StreamAudioConfig must be sealed.");
+            Assert.That(typeof(StreamVideoConfig).IsSealed, Is.True, "StreamVideoConfig must be sealed.");
+            Assert.That(typeof(QueryCallsResult).IsSealed, Is.True, "QueryCallsResult must be sealed.");
+            Assert.That(typeof(QueryMembersResult).IsSealed, Is.True, "QueryMembersResult must be sealed.");
+            Assert.That(typeof(ParticipantCount).IsSealed, Is.True, "ParticipantCount must be sealed.");
+
+            var defaultProp = typeof(StreamClientConfig).GetProperty(nameof(StreamClientConfig.Default));
+            Assert.That(defaultProp.SetMethod, Is.Null,
+                "StreamClientConfig.Default must not have a public setter.");
+
+            Assert.That(typeof(CallingState).IsPublic, Is.False, "CallingState must be internal.");
+            Assert.That(typeof(CallingStateChangedHandler).IsPublic, Is.False, "CallingStateChangedHandler must be internal.");
+            Assert.That(typeof(IStreamStatefulModel).IsPublic, Is.False, "IStreamStatefulModel must be internal.");
+            Assert.That(typeof(APIError).IsPublic, Is.False, "APIError must be internal.");
+            Assert.That(typeof(ReconnectStrategy).IsPublic, Is.False, "ReconnectStrategy must be internal.");
+            Assert.That(typeof(StreamCallInProgressException).IsPublic, Is.False,
+                "StreamCallInProgressException must be internal.");
+            Assert.That(typeof(StreamCallNotFoundException).IsPublic, Is.False,
+                "StreamCallNotFoundException must be internal.");
+
+            Assert.That(typeof(IHasCustomData).IsAssignableFrom(typeof(IStreamVideoCallParticipant)), Is.False,
+                "IStreamVideoCallParticipant must not inherit IHasCustomData.");
+            Assert.That(typeof(IStreamVideoCallParticipant).GetProperty("TrackLookupPrefix"), Is.Null,
+                "IStreamVideoCallParticipant must not expose TrackLookupPrefix.");
+            Assert.That(typeof(IStreamVideoCallParticipant).GetProperty(nameof(IStreamVideoCallParticipant.User)).SetMethod,
+                Is.Null, "IStreamVideoCallParticipant.User must be read-only.");
+
+            Assert.That(typeof(IStreamVideoUser).GetProperty(nameof(IStreamVideoUser.Name)), Is.Not.Null);
+            Assert.That(typeof(IStreamVideoUser).GetProperty(nameof(IStreamVideoUser.Image)), Is.Not.Null);
+            Assert.That(typeof(IStreamVideoUser).GetProperty(nameof(IStreamVideoUser.Role)), Is.Not.Null);
+
+            Assert.That(typeof(CameraDeviceInfo).GetConstructors(BindingFlags.Public | BindingFlags.Instance), Is.Empty,
+                "CameraDeviceInfo must not expose a public constructor.");
+            var front = new CameraDeviceInfo("Cam 0", true, null);
+            var back = new CameraDeviceInfo("Cam 0", false, null);
+            Assert.That(front.Equals(back), Is.False,
+                "CameraDeviceInfo equality must include IsFrontFacing.");
+
+            Assert.That(typeof(MicrophoneDeviceInfo).GetField("UseUnityAudioSystem", BindingFlags.Public | BindingFlags.Instance),
+                Is.Null, "MicrophoneDeviceInfo.UseUnityAudioSystem must not be public.");
+
+            // Server-populated models must not have public constructors.
+            var serverModels = new[]
+            {
+                typeof(AudioSettings), typeof(BackstageSettings), typeof(BroadcastSettings),
+                typeof(CallEgress), typeof(CallEgressHLS), typeof(CallEgressRTMP),
+                typeof(CustomCallEvent), typeof(CallIngress), typeof(CallIngressRTMP),
+                typeof(CallMember), typeof(CallRecording), typeof(CallSession),
+                typeof(CallSettings), typeof(GeofenceSettings), typeof(HLSSettings),
+                typeof(Reaction), typeof(RecordSettings), typeof(RingSettings),
+                typeof(ScreensharingSettings), typeof(TargetResolution),
+                typeof(TranscriptionSettings), typeof(VideoSettings), typeof(ParticipantCount),
+            };
+            foreach (var modelType in serverModels)
+            {
+                var publicCtors = modelType.GetConstructors(BindingFlags.Public | BindingFlags.Instance);
+                Assert.That(publicCtors, Is.Empty,
+                    $"{modelType.Name} must not expose a public constructor.");
+            }
+        }
+
+        #endregion
+
+        private struct SamplePayload
+        {
+            public string Name { get; set; }
+            public int Score { get; set; }
+        }
+
+        private bool _savedIgnoreFailingMessages;
+        private ISerializer _serializer;
+
+        private sealed class ContractClientHarness : IDisposable
+        {
+            public StreamVideoClient Client { get; }
+            public RtcSession RtcSession { get; }
+            public ICache Cache { get; }
+            public string LastRequestBody { get; private set; }
+
+            public ContractClientHarness(string defaultUserId)
+            {
+                _defaultUserId = defaultUserId;
+                _serializer = new NewtonsoftJsonSerializer();
+                _logs = Substitute.For<ILogs>();
+                _wsMessages = new Queue<byte[]>();
+
+                var timeService = Substitute.For<ITimeService>();
+                var networkMonitor = Substitute.For<INetworkMonitor>();
+                networkMonitor.IsNetworkAvailable.Returns(true);
+
+                _coordinatorWs = Substitute.For<IWebsocketClient>();
+                _coordinatorWs.ConnectAsync(Arg.Any<Uri>(), Arg.Any<CancellationToken>())
+                    .Returns(_ =>
+                    {
+                        _wsConnected = true;
+                        return Task.CompletedTask;
+                    });
+                _coordinatorWs.DisconnectAsync(Arg.Any<WebSocketCloseStatus>(), Arg.Any<string>())
+                    .Returns(_ =>
+                    {
+                        _wsConnected = false;
+                        return Task.CompletedTask;
+                    });
+                _coordinatorWs.IsConnected.Returns(_ => _wsConnected);
+                _coordinatorWs.When(x => x.Send(Arg.Any<string>())).Do(_ =>
+                {
+                    var json =
+                        $"{{\"type\":\"connection.ok\",\"connection_id\":\"conn-{++_connSeq}\",\"me\":{{\"id\":\"{_connectingUserId}\",\"name\":\"{_connectingUserId}\",\"role\":\"user\",\"custom\":{{}}}}}}";
+                    _wsMessages.Enqueue(Encoding.UTF8.GetBytes(json));
+                });
+                _coordinatorWs.TryDequeueMessage(out Arg.Any<byte[]>()).Returns(call =>
+                {
+                    if (_wsMessages.Count == 0)
+                    {
+                        call[0] = null;
+                        return false;
+                    }
+
+                    call[0] = _wsMessages.Dequeue();
+                    return true;
+                });
+
+                var http = Substitute.For<IHttpClient>();
+                http.HeadAsync(
+                        Arg.Any<Uri>(),
+                        Arg.Any<ICollection<KeyValuePair<string, IEnumerable<string>>>>(),
+                        Arg.Any<CancellationToken>())
+                    .Returns(call =>
+                    {
+                        var headers = call.ArgAt<ICollection<KeyValuePair<string, IEnumerable<string>>>>(1);
+                        headers?.Add(new KeyValuePair<string, IEnumerable<string>>("x-amz-cf-pop", new[] { "AMS50" }));
+                        return Task.FromResult(new HttpResponse(true, 200, string.Empty));
+                    });
+                http.SendHttpRequestAsync(
+                        Arg.Any<HttpMethodType>(),
+                        Arg.Any<Uri>(),
+                        Arg.Any<object>(),
+                        Arg.Any<CancellationToken>())
+                    .Returns(call =>
+                    {
+                        LastRequestBody = call.ArgAt<object>(2)?.ToString();
+                        var response = _nextHttpResponse ?? new HttpResponse(true, 200, "{}");
+                        _nextHttpResponse = null;
+                        return Task.FromResult(response);
+                    });
+
+                var appInfo = Substitute.For<IApplicationInfo>();
+                appInfo.OperatingSystemFamily.Returns("macOS");
+                appInfo.OperatingSystem.Returns("15");
+                appInfo.CpuArchitecture.Returns("arm64");
+                appInfo.DeviceName.Returns("test");
+                appInfo.DeviceModel.Returns("test");
+
+                var config = new StreamClientConfig { LogLevel = StreamLogLevel.FailureOnly };
+                RtcSession createdSession = null;
+                Client = new StreamVideoClient(
+                    _coordinatorWs,
+                    () => Substitute.For<IWebsocketClient>(),
+                    http,
+                    _serializer,
+                    timeService,
+                    networkMonitor,
+                    appInfo,
+                    _logs,
+                    config,
+                    lowLevel =>
+                    {
+                        var sfuFactory = Substitute.For<ISfuWebSocketFactory>();
+                        sfuFactory.Create().Returns(Substitute.For<ISfuWebSocket>());
+                        createdSession = new RtcSession(
+                            sfuFactory,
+                            _ => null,
+                            _logs,
+                            _serializer,
+                            timeService,
+                            lowLevel,
+                            config,
+                            networkMonitor);
+                        return createdSession;
+                    });
+
+                RtcSession = createdSession;
+                Cache = (ICache)typeof(StreamVideoClient)
+                    .GetField("_cache", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .GetValue(Client);
+
+                // Seed LocalUser so unjoined tests like IsLocalUserOwner have a local user even without ConnectAsync.
+                Cache.TryCreateOrUpdate(new OwnUserResponseInternalDTO
+                {
+                    Id = _defaultUserId,
+                    Name = _defaultUserId,
+                    Role = "user",
+                    Custom = new Dictionary<string, object>(),
+                });
+                typeof(StreamVideoClient)
+                    .GetProperty(nameof(StreamVideoClient.LocalUser))
+                    .SetValue(Client, Cache.Users.TryGet(_defaultUserId, out var u) ? u : null);
+            }
+
+            public void SetNextHttpResponse(HttpResponse response) => _nextHttpResponse = response;
+
+            public async Task ConnectAsync(string userId = null)
+            {
+                _connectingUserId = userId ?? _defaultUserId;
+                var creds = new AuthCredentials("api-key", _connectingUserId,
+                    StreamVideoClient.CreateDeveloperAuthToken(_connectingUserId));
+                var task = Client.ConnectUserAsync(creds);
+                var guard = 0;
+                while (!task.IsCompleted && guard++ < 200)
+                {
+                    Client.Update();
+                    await Task.Yield();
+                }
+
+                await task;
+            }
+
+            public void SimulateDropIntoWaitToReconnect()
+            {
+                _wsConnected = false;
+                _coordinatorWs.Disconnected += Raise.Event<Action>();
+                Client.Update();
+            }
+
+            public StreamCall CreateCachedCall(string callType, string callId, string createdById, bool withSession)
+            {
+                var dto = new CallResponseInternalDTO
+                {
+                    Cid = $"{callType}:{callId}",
+                    Type = callType,
+                    Id = callId,
+                    CreatedBy = createdById == null
+                        ? null
+                        : new UserResponseInternalDTO
+                        {
+                            Id = createdById,
+                            Name = createdById,
+                            Role = "user",
+                            Custom = new Dictionary<string, object>(),
+                        },
+                    Session = withSession ? new CallSessionResponseInternalDTO { Id = $"sess-{callId}" } : null,
+                    Custom = new Dictionary<string, object>(),
+                };
+
+                return Cache.TryCreateOrUpdate(dto);
+            }
+
+            public void EnqueueCoordinatorEvent<T>(T evt)
+            {
+                _wsMessages.Enqueue(Encoding.UTF8.GetBytes(_serializer.Serialize(evt)));
+            }
+
+            public void Dispose()
+            {
+                Client?.Dispose();
+            }
+
+            private readonly string _defaultUserId;
+            private readonly ISerializer _serializer;
+            private readonly ILogs _logs;
+            private readonly IWebsocketClient _coordinatorWs;
+            private readonly Queue<byte[]> _wsMessages;
+            private HttpResponse _nextHttpResponse;
+            private bool _wsConnected;
+            private string _connectingUserId;
+            private int _connSeq;
+        }
+    }
+}
+#endif

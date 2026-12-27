@@ -410,11 +410,11 @@ namespace StreamVideo.Tests.Editor
             });
         }
 
-        public void SendCallEnded()
+        public void SendCallEnded(CallEndedReason reason = CallEndedReason.Ended)
         {
             EnqueueEvent(new SfuEvent
             {
-                CallEnded = new StreamVideo.v1.Sfu.Events.CallEnded()
+                CallEnded = new StreamVideo.v1.Sfu.Events.CallEnded { Reason = reason }
             });
         }
 
@@ -1186,7 +1186,7 @@ namespace StreamVideo.Tests.Editor
             ILogs logs,
             IEnumerable<ICEServer> iceServers,
             IMediaInputProvider mediaInputProvider,
-            IStreamAudioConfig audioConfig,
+            StreamAudioConfig audioConfig,
             PublisherVideoSettings publisherVideoSettings,
             ISfuClient sfuClient,
             Tracer tracer,
@@ -1256,7 +1256,7 @@ namespace StreamVideo.Tests.Editor
         public FakePublisherPeerConnection(
             ILogs logs,
             IMediaInputProvider mediaInputProvider,
-            IStreamAudioConfig audioConfig,
+            StreamAudioConfig audioConfig,
             PublisherVideoSettings publisherVideoSettings,
             ISfuClient sfuClient,
             Tracer tracer,
@@ -1448,7 +1448,7 @@ namespace StreamVideo.Tests.Editor
 
         public RecordingRecoverySession(ISfuWebSocketFactory factory, Func<IStreamCall, HttpClient> httpClientFactory,
             ILogs logs, ISerializer serializer, ITimeService clock, StreamVideoLowLevelClient client,
-            IStreamClientConfig config, INetworkMonitor network)
+            StreamClientConfig config, INetworkMonitor network)
             : base(factory, httpClientFactory, logs, serializer, clock, client, config, network)
         {
         }
@@ -1555,16 +1555,14 @@ namespace StreamVideo.Tests.Editor
 
         public async Task<IStreamCall> ConnectAndJoinAsync(
             string callId = "call-1",
-            bool create = true,
-            bool ring = false,
-            bool notify = false)
+            bool create = true)
         {
             var credentials = new AuthCredentials(
                 "test-api-key",
                 "user-1",
                 StreamVideoClient.CreateDeveloperAuthToken("user-1"));
             await Client.ConnectUserAsync(credentials);
-            var call = await Client.JoinCallAsync(StreamCallType.Default, callId, create, ring, notify);
+            var call = await Client.JoinCallAsync(StreamCallType.Default, callId, new JoinCallOptions { Create = create });
             await SettleAsync();
             return call;
         }
@@ -1574,7 +1572,7 @@ namespace StreamVideo.Tests.Editor
             string callId = "call-1")
         {
             await Client.ConnectUserAsync("test-api-key", "user-1", tokenProvider);
-            await Client.JoinCallAsync(StreamCallType.Default, callId, create: true, ring: false, notify: false);
+            await Client.JoinCallAsync(StreamCallType.Default, callId, new JoinCallOptions { Create = true });
             await SettleAsync();
         }
 

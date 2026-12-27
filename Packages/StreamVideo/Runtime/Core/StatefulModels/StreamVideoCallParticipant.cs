@@ -93,7 +93,7 @@ namespace StreamVideo.Core.StatefulModels
 
         public string Role { get; private set; }
 
-        public IStreamVideoUser User { get; set; }
+        public IStreamVideoUser User { get; private set; }
 
         #endregion
 
@@ -104,7 +104,7 @@ namespace StreamVideo.Core.StatefulModels
         public string SessionId { get; private set; }
         public IEnumerable<TrackType> PublishedTracks => _publishedTracks;
 
-        public string TrackLookupPrefix { get; private set; }
+        internal string TrackLookupPrefix { get; private set; }
         public ConnectionQuality ConnectionQuality { get; private set; }
 
         internal bool IsPublishingTrack(TrackType trackType) => _publishedTracks.Contains(trackType);
@@ -156,8 +156,6 @@ namespace StreamVideo.Core.StatefulModels
         public IEnumerable<string> Roles => _roles;
 
         #endregion
-
-        public IStreamCustomData CustomData => InternalCustomData;
 
         public StreamVideoCallParticipant(string uniqueId, ICacheRepository<StreamVideoCallParticipant> repository,
             IStatefulModelContext context)
@@ -300,17 +298,6 @@ namespace StreamVideo.Core.StatefulModels
             }
 
             //StreamTodo: verify if we're using every piece of data received from API/SFU responses to update this object
-        }
-
-        internal void LoadCustomDataFromOwningCallCustomData(Dictionary<string, object> participantCustomData)
-        {
-            if (participantCustomData == null || participantCustomData.Count == 0)
-            {
-                InternalCustomData.InternalDictionary.Clear();
-                return;
-            }
-
-            InternalCustomData.ReplaceAllWith(participantCustomData);
         }
 
         //StreamTodo: solve with a generic interface and best to be handled by cache layer
@@ -521,9 +508,6 @@ namespace StreamVideo.Core.StatefulModels
         }
 
         protected override StreamVideoCallParticipant Self => this;
-
-        protected override Task UploadCustomDataAsync()
-            => Client.SetParticipantCustomDataAsync(this, InternalCustomData.InternalDictionary);
 
         #region Tracks
 

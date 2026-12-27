@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using StreamVideo.Core;
+using StreamVideo.Core.Models;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.StatefulModels.Tracks;
 using UnityEngine;
@@ -36,7 +37,7 @@ namespace StreamVideoDocsCodeSamples._01_basics
             var callId = "my-call-id";
 
             // Notice that we pass create argument as true - this will create the call if it doesn't already exist
-            var streamCall = await _client.JoinCallAsync(callType, callId, create: true, ring: true, notify: false);
+            var streamCall = await _client.JoinCallAsync(callType, callId, new JoinCallOptions { Create = true });
         }
 
         public async void JoinOtherCall()
@@ -45,7 +46,7 @@ namespace StreamVideoDocsCodeSamples._01_basics
             var callId = "my-call-id";
 
             // Notice that we pass create argument as false - if the call doesn't exist the join attempt will fail
-            var streamCall = await _client.JoinCallAsync(callType, callId, create: false, ring: true, notify: false);
+            var streamCall = await _client.JoinCallAsync(callType, callId);
         }
 
         public async void GetCallParticipants()
@@ -53,7 +54,7 @@ namespace StreamVideoDocsCodeSamples._01_basics
             var callType = StreamCallType.Default; // Call type affects default permissions
             var callId = "my-call-id";
 
-            var streamCall = await _client.JoinCallAsync(callType, callId, create: false, ring: true, notify: false);
+            var streamCall = await _client.JoinCallAsync(callType, callId);
 
             // Subscribe to events to get notified that streamCall.Participants collection changed
             streamCall.ParticipantJoined += OnParticipantJoined;
@@ -80,7 +81,7 @@ namespace StreamVideoDocsCodeSamples._01_basics
             var callId = "my-call-id";
 
             // JoinCall to get a IStreamCall object. You can also call _client.GetOrCreateCallAsync or _client.GetCallAsync
-            var streamCall = await _client.JoinCallAsync(callType, callId, create: false, ring: true, notify: false);
+            var streamCall = await _client.JoinCallAsync(callType, callId);
 
             // Subscribe for participants change
             streamCall.ParticipantJoined += OnParticipantJoined;
@@ -115,7 +116,7 @@ namespace StreamVideoDocsCodeSamples._01_basics
             var callId = "my-call-id";
 
             // JoinCall to get a IStreamCall object. You can also call _client.GetOrCreateCallAsync or _client.GetCallAsync
-            var streamCall = await _client.JoinCallAsync(callType, callId, create: false, ring: true, notify: false);
+            var streamCall = await _client.JoinCallAsync(callType, callId);
 
             // Subscribe for participants change
             streamCall.ParticipantJoined += OnParticipantJoined;

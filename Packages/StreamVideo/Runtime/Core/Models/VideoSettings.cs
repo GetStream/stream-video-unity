@@ -7,6 +7,10 @@ namespace StreamVideo.Core.Models
 {
     public sealed class VideoSettings : IStateLoadableFrom<VideoSettingsResponseInternalDTO, VideoSettings>
     {
+        internal VideoSettings()
+        {
+        }
+
         public bool AccessRequestEnabled { get; private set;}
 
         public bool CameraDefaultOn { get; private set;}
@@ -23,7 +27,7 @@ namespace StreamVideo.Core.Models
             CameraDefaultOn = dto.CameraDefaultOn;
             CameraFacing = CameraFacing.TryCreateOrLoadFromDto(dto.CameraFacing);
             Enabled = dto.Enabled;
-            TargetResolution = cache.TryUpdateOrCreateFromDto(TargetResolution, dto.TargetResolution);
+            TargetResolution = cache.TryUpdateOrCreateFromDto(TargetResolution, dto.TargetResolution, () => new TargetResolution());
         }
     }
 }

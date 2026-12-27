@@ -46,8 +46,7 @@ namespace StreamVideo.Tests.Runtime
             var microphone = publisher.Client.AudioDeviceManager.EnumerateDevices().First();
             publisher.Client.AudioDeviceManager.SelectDevice(microphone, enable: true);
 
-            var subscriberCall = await subscriber.Client.JoinCallAsync(publisherCall.Type, publisherCall.Id,
-                create: false, ring: false, notify: false);
+            var subscriberCall = await subscriber.Client.JoinCallAsync(publisherCall.Type, publisherCall.Id);
 
             var publisherSessionId = publisherCall.GetLocalParticipant().SessionId;
             IStreamVideoCallParticipant remotePublisher = null;

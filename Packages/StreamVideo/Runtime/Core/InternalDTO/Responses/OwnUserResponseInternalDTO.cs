@@ -28,10 +28,10 @@ namespace StreamVideo.Core.InternalDTO.Responses
         public System.Collections.Generic.Dictionary<string, object> Custom { get; set; } = default!;
 
         [Newtonsoft.Json.JsonProperty("deactivated_at", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public System.DateTimeOffset DeactivatedAt { get; set; } = default!;
+        public System.DateTimeOffset? DeactivatedAt { get; set; } = default!;
 
         [Newtonsoft.Json.JsonProperty("deleted_at", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public System.DateTimeOffset DeletedAt { get; set; } = default!;
+        public System.DateTimeOffset? DeletedAt { get; set; } = default!;
 
         [Newtonsoft.Json.JsonProperty("devices", Required = Newtonsoft.Json.Required.Default)]
         public System.Collections.Generic.List<DeviceResponseInternalDTO> Devices { get; set; } = new System.Collections.Generic.List<DeviceResponseInternalDTO>();
@@ -46,7 +46,7 @@ namespace StreamVideo.Core.InternalDTO.Responses
         public string Language { get; set; } = default!;
 
         [Newtonsoft.Json.JsonProperty("last_active", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public System.DateTimeOffset LastActive { get; set; } = default!;
+        public System.DateTimeOffset? LastActive { get; set; } = default!;
 
         [Newtonsoft.Json.JsonProperty("name", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
         public string Name { get; set; } = default!;
@@ -58,7 +58,7 @@ namespace StreamVideo.Core.InternalDTO.Responses
         public PushPreferencesInternalDTO PushPreferences { get; set; } = default!;
 
         [Newtonsoft.Json.JsonProperty("revoke_tokens_issued_before", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public System.DateTimeOffset RevokeTokensIssuedBefore { get; set; } = default!;
+        public System.DateTimeOffset? RevokeTokensIssuedBefore { get; set; } = default!;
 
         [Newtonsoft.Json.JsonProperty("role", Required = Newtonsoft.Json.Required.Default)]
         public string Role { get; set; } = default!;

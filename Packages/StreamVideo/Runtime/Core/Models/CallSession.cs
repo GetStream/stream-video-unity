@@ -16,9 +16,13 @@ namespace StreamVideo.Core.Models
     public sealed class CallSession : IStateLoadableFrom<CallSessionResponseInternalDTO, CallSession>,
         IStateLoadableFrom<SfuCallState, CallSession>
     {
+        internal CallSession()
+        {
+        }
+
         public IReadOnlyDictionary<string, DateTimeOffset> AcceptedBy => _acceptedBy;
 
-        public DateTimeOffset EndedAt { get; private set; }
+        public DateTimeOffset? EndedAt { get; private set; }
 
         public string Id { get; private set; }
 
@@ -35,11 +39,11 @@ namespace StreamVideo.Core.Models
 
         public IReadOnlyDictionary<string, DateTimeOffset> RejectedBy => _rejectedBy;
 
-        public DateTimeOffset StartedAt { get; private set; }
+        public DateTimeOffset? StartedAt { get; private set; }
 
-        public DateTimeOffset LiveEndedAt { get; private set; }
+        public DateTimeOffset? LiveEndedAt { get; private set; }
 
-        public DateTimeOffset LiveStartedAt { get; private set; }
+        public DateTimeOffset? LiveStartedAt { get; private set; }
 
         #region Sfu State
 
@@ -79,8 +83,7 @@ namespace StreamVideo.Core.Models
             //     }
             // }
 
-            // StreamTODO: figure out how to best handle this. Should we update it from coordinator or only the SFU
-            //_participantsCountByRole.TryReplaceValuesFromDto(dto.ParticipantsCountByRole);
+            _participantsCountByRole.TryReplaceValuesFromDto(dto.ParticipantsCountByRole);
             _rejectedBy.TryReplaceValuesFromDto(dto.RejectedBy);
             StartedAt = dto.StartedAt;
             LiveEndedAt = dto.LiveEndedAt;
@@ -301,23 +304,40 @@ namespace StreamVideo.Core.Models
         }
 
         /// <summary>
-        /// Updates the ParticipantCount based on session data
+        /// Updates the ParticipantCount based on session data.
+        /// Includes anonymous participants in <see cref="ParticipantCount.Total"/> without double-counting
+        /// if the backend also reports an <c>"anonymous"</c> entry in <paramref name="participantsCountByRole"/>.
         /// </summary>
         private void UpdateParticipantCountFromSessionInternal(int anonymousParticipantCount,
             IReadOnlyDictionary<string, int> participantsCountByRole)
         {
+            const string anonymousRoleKey = "anonymous";
+
             var byRoleCount = 0;
-            foreach (var count in participantsCountByRole.Values)
+            var roleAnonymousCount = 0;
+            if (participantsCountByRole != null)
             {
-                byRoleCount += count;
+                foreach (var entry in participantsCountByRole)
+                {
+                    if (string.Equals(entry.Key, anonymousRoleKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        roleAnonymousCount += Math.Max(0, entry.Value);
+                    }
+                    else
+                    {
+                        byRoleCount += Math.Max(0, entry.Value);
+                    }
+                }
             }
 
-            var total = Math.Max(byRoleCount, _participants.Count);
+            var anonymous = anonymousParticipantCount > 0 ? anonymousParticipantCount : roleAnonymousCount;
+            var nonAnonymous = Math.Max(byRoleCount, _participants.Count);
+            var total = nonAnonymous + anonymous;
 
             var dto = new SfuParticipantCount
             {
                 Total = (uint)total,
-                Anonymous = (uint)anonymousParticipantCount
+                Anonymous = (uint)anonymous
             };
 
             ((IStateLoadableFrom<SfuParticipantCount, ParticipantCount>)ParticipantCount)

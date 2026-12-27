@@ -10,6 +10,10 @@ namespace StreamVideo.Core.Models
     public sealed class HLSSettings : IStateLoadableFrom<HLSSettingsRequestInternalDTO, HLSSettings>,
         IStateLoadableFrom<HLSSettingsResponseInternalDTO, HLSSettings>
     {
+        internal HLSSettings()
+        {
+        }
+
         public bool AutoOn { get; private set; }
 
         public bool Enabled { get; private set; }

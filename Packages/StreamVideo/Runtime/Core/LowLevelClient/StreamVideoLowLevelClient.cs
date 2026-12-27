@@ -67,7 +67,7 @@ namespace StreamVideo.Core.LowLevelClient
         /// Use this method to create the main client instance or use StreamChatClient constructor to create a client instance with custom dependencies
         /// </summary>
         /// <param name="authCredentials">Authorization data with ApiKey, UserToken and UserId</param>
-        public static IStreamVideoLowLevelClient CreateDefaultClient(IStreamClientConfig config = default)
+        public static IStreamVideoLowLevelClient CreateDefaultClient(StreamClientConfig config = default)
         {
             var factory = new StreamDependenciesFactory();
 
@@ -126,7 +126,7 @@ namespace StreamVideo.Core.LowLevelClient
         public StreamVideoLowLevelClient(IWebsocketClient coordinatorWebSocket,
             Func<IWebsocketClient> webSocketFactory,
             IHttpClient httpClient, ISerializer serializer, ITimeService timeService, INetworkMonitor networkMonitor,
-            IApplicationInfo applicationInfo, ILogs logs, IStreamClientConfig config,
+            IApplicationInfo applicationInfo, ILogs logs, StreamClientConfig config,
             Func<StreamVideoLowLevelClient, RtcSession> rtcSessionFactory = null)
         {
             _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
@@ -213,7 +213,7 @@ namespace StreamVideo.Core.LowLevelClient
         public async Task DisconnectAsync()
         {
             await _coordinatorWS.DisconnectAsync(WebSocketCloseStatus.NormalClosure, "User called Disconnect");
-            await RtcSession.StopAsync("User called Disconnect");
+            await RtcSession.StopAsync("User called Disconnect", CallLeaveReason.ClientDisconnected);
         }
 
         public void Update()
@@ -352,7 +352,7 @@ namespace StreamVideo.Core.LowLevelClient
         private readonly INetworkMonitor _networkMonitor;
         private readonly IRequestUriFactory _requestUriFactory;
         private readonly IHttpClient _httpClient;
-        private readonly IStreamClientConfig _config;
+        private readonly StreamClientConfig _config;
         private readonly IApplicationInfo _applicationInfo;
         private readonly RtcSession _rtcSession;
 

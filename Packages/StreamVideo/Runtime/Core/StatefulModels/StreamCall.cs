@@ -24,6 +24,12 @@ using ParticipantCount = StreamVideo.Core.Models.Sfu.ParticipantCount;
 
 namespace StreamVideo.Core.StatefulModels
 {
+    public delegate void ParticipantTrackChangedHandler(IStreamVideoCallParticipant participant, IStreamTrack track);
+
+    public delegate void ParticipantJoinedHandler(IStreamVideoCallParticipant participant);
+
+    public delegate void ParticipantLeftHandler(string sessionId, string userId);
+
     public delegate void DominantSpeakerChangedHandler(IStreamVideoCallParticipant currentDominantSpeaker,
         IStreamVideoCallParticipant previousDominantSpeaker);
 
@@ -63,10 +69,11 @@ namespace StreamVideo.Core.StatefulModels
         public event Action<CallRecording> RecordingReady;
         public event Action RecordingFailed;
 
-        //StreamTodo: rename to CustomEventReceived? It's a special kind of user-made event
-        public event Action<CallEvent> EventReceived;
+        public event Action<CustomCallEvent> CustomEventReceived;
 
         public event Action Updated;
+
+        public event Action Ended;
 
         public event Action<BackgroundFilterPerformance> BackgroundFilterPerformanceChanged
         {
@@ -78,14 +85,14 @@ namespace StreamVideo.Core.StatefulModels
             remove => _backgroundFilterPerformanceChanged.Remove(value);
         }
 
-        public BackgroundFilter ActiveBackgroundFilter => FilterController?.ActiveFilter;
+        public BackgroundFilter ActiveBackgroundFilter => IsActiveCall ? FilterController?.ActiveFilter : null;
 
         public bool IsBackgroundFilterSupported => FilterController != null && FilterController.IsSupported;
 
         public IStreamCustomData CustomData => InternalCustomData;
 
-        //StreamTodo: Maybe add OtherParticipants -> All participants except for the local participant?
-        public IReadOnlyList<IStreamVideoCallParticipant> Participants => Session?.Participants;
+        public IReadOnlyList<IStreamVideoCallParticipant> Participants
+            => Session?.Participants ?? Array.Empty<IStreamVideoCallParticipant>();
 
         public ParticipantCount ParticipantCount => Session?.ParticipantCount;
 
@@ -93,8 +100,14 @@ namespace StreamVideo.Core.StatefulModels
         {
             get
             {
-                var localParticipant = Participants.FirstOrDefault(p => p.IsLocalParticipant);
-                return CreatedBy.Id == localParticipant?.UserId;
+                var createdById = CreatedBy?.Id;
+                if (string.IsNullOrEmpty(createdById))
+                {
+                    return false;
+                }
+
+                var localUserId = Client?.LocalUserId;
+                return !string.IsNullOrEmpty(localUserId) && createdById == localUserId;
             }
         }
 
@@ -154,12 +167,10 @@ namespace StreamVideo.Core.StatefulModels
 
         public CallEgress Egress { get; private set; }
 
-        //StreamTodo: nullable? no date in DTO should resolve to null not 0000-00-00
-        //StreamTodo: test if this is set when call ends, also test how it behaves if the call ID is reused
         /// <summary>
-        /// Date/time when the call ended
+        /// Date/time when the call ended, or <c>null</c> if the call has not ended.
         /// </summary>
-        public DateTimeOffset EndedAt { get; private set; }
+        public DateTimeOffset? EndedAt { get; private set; }
 
         /// <summary>
         /// Call ID
@@ -199,11 +210,10 @@ namespace StreamVideo.Core.StatefulModels
 
         public CallSettings Settings { get; private set; }
 
-        //StreamTodo: nullable? no date in DTO should resolve to null not 0000-00-00
         /// <summary>
-        /// Date/time when the call will start
+        /// Date/time when the call will start, or <c>null</c> if not set.
         /// </summary>
-        public DateTimeOffset StartsAt { get; private set; }
+        public DateTimeOffset? StartsAt { get; private set; }
 
         public string Team { get; private set; }
 
@@ -236,26 +246,37 @@ namespace StreamVideo.Core.StatefulModels
 
         public Task GoLiveAsync() => GoLiveAsync(null);
 
-        public Task GoLiveAsync(GoLiveOptions options) => Client.GoLiveAsync(this, options);
+        public Task GoLiveAsync(GoLiveOptions options)
+        {
+            ThrowIfHandleInvalid();
+            return Client.GoLiveAsync(this, options);
+        }
 
         public Task StopLiveAsync() => StopLiveAsync(null);
 
-        public Task StopLiveAsync(StopLiveOptions options) => Client.StopLiveAsync(this, options);
+        public Task StopLiveAsync(StopLiveOptions options)
+        {
+            ThrowIfHandleInvalid();
+            return Client.StopLiveAsync(this, options);
+        }
 
         public async Task StartRecordingAsync()
         {
+            ThrowIfHandleInvalid();
             await Client.StartRecordingAsync(this);
             ApplyRecordingState(true);
         }
 
         public async Task StopRecordingAsync()
         {
+            ThrowIfHandleInvalid();
             await Client.StopRecordingAsync(this);
             ApplyRecordingState(false);
         }
 
         public async Task<IReadOnlyList<CallRecording>> ListRecordingsAsync()
         {
+            ThrowIfHandleInvalid();
             var response = await LowLevelClient.InternalVideoClientApi.ListRecordingsAsync(Type, Id);
             if (response?.Recordings == null || response.Recordings.Count == 0)
             {
@@ -273,6 +294,7 @@ namespace StreamVideo.Core.StatefulModels
 
         public async Task StartHLSAsync()
         {
+            ThrowIfHandleInvalid();
             var response = await LowLevelClient.InternalVideoClientApi.StartBroadcastingAsync(Type, Id);
             ApplyHlsPlaylistUrl(response?.PlaylistUrl);
             NotifyUpdated();
@@ -280,16 +302,21 @@ namespace StreamVideo.Core.StatefulModels
 
         public async Task StopHLSAsync()
         {
+            ThrowIfHandleInvalid();
             await LowLevelClient.InternalVideoClientApi.StopBroadcastingAsync(Type, Id);
             MarkHlsBroadcastStopped();
             NotifyUpdated();
         }
 
         public Task MuteAllUsersAsync(bool audio, bool video, bool screenShare)
-            => Client.MuteAllUsersAsync(this, audio, video, screenShare);
+        {
+            ThrowIfHandleInvalid();
+            return Client.MuteAllUsersAsync(this, audio, video, screenShare);
+        }
 
         public Task MuteUsersAsync(IEnumerable<string> userIds, bool audio, bool video, bool screenShare)
         {
+            ThrowIfHandleInvalid();
             if (userIds == null || !userIds.Any())
             {
                 throw new ArgumentException($"{nameof(userIds)} argument is null or empty.");
@@ -300,6 +327,7 @@ namespace StreamVideo.Core.StatefulModels
                 Audio = audio,
                 MuteAllUsers = false,
                 Screenshare = screenShare,
+                //UserIds = null,
                 UserIds = userIds.ToList(),
                 Video = video
             };
@@ -315,13 +343,25 @@ namespace StreamVideo.Core.StatefulModels
 
         public Task MuteSelfAsync(bool audio, bool video, bool screenShare)
         {
-            var localParticipant = Participants.Single(p => p.IsLocalParticipant);
+            ThrowIfHandleInvalid();
+            var localParticipant = GetLocalParticipant();
+            if (localParticipant == null)
+            {
+                throw new InvalidOperationException("Cannot mute self when the local user has not joined this call.");
+            }
+
             return MuteUsersAsync(new[] { localParticipant.UserId }, audio, video, screenShare);
         }
 
         public Task MuteOthersAsync(bool audio, bool video, bool screenShare)
         {
-            var localParticipant = Participants.Single(p => p.IsLocalParticipant);
+            ThrowIfHandleInvalid();
+            var localParticipant = GetLocalParticipant();
+            if (localParticipant == null)
+            {
+                throw new InvalidOperationException("Cannot mute others when the local user has not joined this call.");
+            }
+
             var otherParticipants
                 = Participants.Select(p => p.UserId).Where(id => id != localParticipant.UserId).ToArray();
 
@@ -334,19 +374,27 @@ namespace StreamVideo.Core.StatefulModels
             return MuteUsersAsync(otherParticipants, audio, video, screenShare);
         }
 
-        public Task BlockUserAsync(string userId) => Client.BlockUserAsync(this, userId);
+        public Task BlockUserAsync(string userId)
+        {
+            ThrowIfHandleInvalid();
+            return Client.BlockUserAsync(this, userId);
+        }
 
-        public Task BlockUserAsync(IStreamVideoUser user) => Client.BlockUserAsync(this, user.Id);
+        public Task BlockUserAsync(IStreamVideoUser user) => BlockUserAsync(user.Id);
 
         public Task BlockUserAsync(IStreamVideoCallParticipant participant)
-            => Client.BlockUserAsync(this, participant.UserId);
+            => BlockUserAsync(participant.UserId);
 
-        public Task UnblockUserAsync(string userId) => Client.UnblockUserAsync(this, userId);
+        public Task UnblockUserAsync(string userId)
+        {
+            ThrowIfHandleInvalid();
+            return Client.UnblockUserAsync(this, userId);
+        }
 
-        public Task UnblockUserAsync(IStreamVideoUser user) => Client.UnblockUserAsync(this, user.Id);
+        public Task UnblockUserAsync(IStreamVideoUser user) => UnblockUserAsync(user.Id);
 
         public Task UnblockUserAsync(IStreamVideoCallParticipant participant)
-            => Client.UnblockUserAsync(this, participant.UserId);
+            => UnblockUserAsync(participant.UserId);
 
         /// <summary>
         /// Check if you currently have this permission
@@ -359,14 +407,20 @@ namespace StreamVideo.Core.StatefulModels
         /// </summary>
         /// <param name="permission">Requested permission</param>
         public Task RequestPermissionAsync(OwnCapability permission)
-            => Client.RequestPermissionAsync(this, new List<string> { permission.ToString() });
+        {
+            ThrowIfHandleInvalid();
+            return Client.RequestPermissionAsync(this, new List<string> { permission.ToString() });
+        }
 
         /// <summary>
         /// Request call host to grant you this permission
         /// </summary>
         /// <param name="permissions">Requested permission</param>
         public Task RequestPermissionsAsync(IEnumerable<OwnCapability> permissions)
-            => Client.RequestPermissionAsync(this, permissions.Select(p => p.ToString()).ToList());
+        {
+            ThrowIfHandleInvalid();
+            return Client.RequestPermissionAsync(this, permissions.Select(p => p.ToString()).ToList());
+        }
 
         //StreamTodo: p.ToString() will not work, we need to convert OwnCapability to string value defined in OwnCapabilityInternalEnum
         /// <summary>
@@ -375,8 +429,11 @@ namespace StreamVideo.Core.StatefulModels
         /// <param name="permissions">Permissions to grant</param>
         /// <param name="userId">User that will receive permissions</param>
         public Task GrantPermissionsAsync(IEnumerable<OwnCapability> permissions, string userId)
-            => Client.UpdateUserPermissions(this, userId,
+        {
+            ThrowIfHandleInvalid();
+            return Client.UpdateUserPermissions(this, userId,
                 grantPermissions: permissions.Select(p => p.ToString()).ToList(), revokePermissions: null);
+        }
 
         public Task GrantPermissionsAsync(IEnumerable<OwnCapability> permissions, IStreamVideoUser user)
             => GrantPermissionsAsync(permissions, user.Id);
@@ -391,8 +448,11 @@ namespace StreamVideo.Core.StatefulModels
         /// <param name="permissions">Permissions to revoke</param>
         /// <param name="userId">User that will have permissions revoked</param>
         public Task RevokePermissionsAsync(IEnumerable<OwnCapability> permissions, string userId)
-            => Client.UpdateUserPermissions(this, userId,
+        {
+            ThrowIfHandleInvalid();
+            return Client.UpdateUserPermissions(this, userId,
                 grantPermissions: null, revokePermissions: permissions.Select(p => p.ToString()).ToList());
+        }
 
         public Task RevokePermissionsAsync(IEnumerable<OwnCapability> permissions, IStreamVideoUser user)
             => RevokePermissionsAsync(permissions, user.Id);
@@ -402,11 +462,14 @@ namespace StreamVideo.Core.StatefulModels
             => RevokePermissionsAsync(permissions, participant.UserId);
 
         public Task RemoveMembersAsync(IEnumerable<string> userIds)
-            => LowLevelClient.InternalVideoClientApi.UpdateCallMembersAsync(Type, Id,
+        {
+            ThrowIfHandleInvalid();
+            return LowLevelClient.InternalVideoClientApi.UpdateCallMembersAsync(Type, Id,
                 new UpdateCallMembersRequestInternalDTO
                 {
                     RemoveMembers = userIds.ToList(),
                 });
+        }
 
         public Task RemoveMembersAsync(IEnumerable<IStreamVideoUser> users)
             => RemoveMembersAsync(users.Select(u => u.Id));
@@ -417,9 +480,10 @@ namespace StreamVideo.Core.StatefulModels
         public async Task<QueryMembersResult> QueryMembersAsync(IEnumerable<IFieldFilterRule> filters = null,
             CallMemberSort sort = null, int limit = 25, string prev = null, string next = null)
         {
+            ThrowIfHandleInvalid();
             var request = new QueryCallMembersRequestInternalDTO
             {
-                FilterConditions = filters?.Select(_ => _.GenerateFilterEntry()).ToDictionary(x => x.Key, x => x.Value),
+                FilterConditions = FieldFilterRule.BuildFilterConditions(filters),
                 Id = Id,
                 Limit = limit,
                 Next = next,
@@ -431,10 +495,10 @@ namespace StreamVideo.Core.StatefulModels
             var response = await LowLevelClient.InternalVideoClientApi.QueryMembersAsync(request);
             if (response == null || response.Members == null || response.Members.Count == 0)
             {
-                return new QueryMembersResult();
+                return new QueryMembersResult(null, next: response?.Next, prev: response?.Prev);
             }
 
-            var members = new List<CallMember>();
+            var members = new List<CallMember>(response.Members.Count);
             foreach (var memberDto in response.Members)
             {
                 var domain = new CallMember();
@@ -443,45 +507,55 @@ namespace StreamVideo.Core.StatefulModels
                 members.Add(domain);
             }
 
-            return new QueryMembersResult(members, response.Prev, response.Next);
+            return new QueryMembersResult(members, next: response.Next, prev: response.Prev);
         }
 
         public Task SendReactionAsync(string type)
-            => LowLevelClient.InternalVideoClientApi.SendVideoReactionAsync(Type, Id,
+        {
+            ThrowIfHandleInvalid();
+            return LowLevelClient.InternalVideoClientApi.SendVideoReactionAsync(Type, Id,
                 new SendReactionRequestInternalDTO
                 {
                     Type = type
                 });
+        }
 
         public Task SendReactionAsync(string type, string emojiCode, Dictionary<string, object> customData = null)
-            => LowLevelClient.InternalVideoClientApi.SendVideoReactionAsync(Type, Id,
+        {
+            ThrowIfHandleInvalid();
+            return LowLevelClient.InternalVideoClientApi.SendVideoReactionAsync(Type, Id,
                 new SendReactionRequestInternalDTO
                 {
                     Custom = customData,
                     EmojiCode = emojiCode,
                     Type = type
                 });
+        }
 
         public Task SendCustomEventAsync(Dictionary<string, object> eventData)
-            => LowLevelClient.InternalVideoClientApi.SendEventAsync(Type, Id, new SendCallEventRequestInternalDTO
+        {
+            ThrowIfHandleInvalid();
+            return LowLevelClient.InternalVideoClientApi.SendEventAsync(Type, Id, new SendCallEventRequestInternalDTO
             {
                 Custom = eventData
             });
-
-        public Task AcceptAsync() => LowLevelClient.InternalVideoClientApi.AcceptCallAsync(Type, Id);
-
-        public Task RejectAsync() => LowLevelClient.InternalVideoClientApi.RejectCallAsync(Type, Id);
+        }
 
         public Task LeaveAsync()
         {
-            //StreamTodo: review if we need any of this - on Android leave() makes -> remove "ActiveCall" in client.state, camera.disable(), microphone.disable()
+            ThrowIfHandleInvalid();
             return Client.LeaveCallAsync(this);
         }
 
-        public Task EndAsync() => Client.EndCallAsync(this);
+        public Task EndAsync()
+        {
+            ThrowIfHandleInvalid();
+            return Client.EndCallAsync(this);
+        }
 
         public void PinLocally(IStreamVideoCallParticipant participant)
         {
+            ThrowIfHandleInvalid();
             _localPinsSessionIds.Remove(participant.SessionId);
             _localPinsSessionIds.AddFirst(participant.SessionId);
 
@@ -490,6 +564,7 @@ namespace StreamVideo.Core.StatefulModels
 
         public void UnpinLocally(IStreamVideoCallParticipant participant)
         {
+            ThrowIfHandleInvalid();
             _localPinsSessionIds.Remove(participant.SessionId);
 
             UpdatePinnedParticipants(out _);
@@ -517,35 +592,45 @@ namespace StreamVideo.Core.StatefulModels
             return true;
         }
 
-        public Task UploadParticipantCustomDataAsync(IStreamVideoCallParticipant participant,
-            Dictionary<string, object> internalCustomData)
+        public void SetBackgroundFilter(BackgroundFilter filter)
         {
-            GetOrCreateParticipantsCustomDataSection(participant, out var participantCustomData);
-
-            // Replace StreamCall.CustomData section dedicated for participant with custom data coming from participant object
-            participantCustomData.Clear();
-            foreach (var keyValuePair in internalCustomData)
+            ThrowIfHandleInvalid();
+            if (!IsActiveCall)
             {
-                participantCustomData[keyValuePair.Key] = keyValuePair.Value;
+                return;
             }
 
-            return UploadCustomDataAsync();
+            FilterController?.SetFilter(filter);
         }
-
-        public void SetBackgroundFilter(BackgroundFilter filter)
-            => FilterController?.SetFilter(filter);
 
         public bool IsScreenShareSupported => LowLevelClient.RtcSession.IsScreenShareSupported;
 
-        public bool IsLocalScreenSharing => LowLevelClient.RtcSession.IsLocalScreenSharing;
+        public bool IsLocalScreenSharing => IsActiveCall && LowLevelClient.RtcSession.IsLocalScreenSharing;
 
         public Task StartScreenShareAsync(CancellationToken cancellationToken = default)
             => StartScreenShareAsync(null, cancellationToken);
 
         public Task StartScreenShareAsync(ScreenShareOptions options, CancellationToken cancellationToken = default)
-            => LowLevelClient.RtcSession.StartScreenShareAsync(options, cancellationToken);
+        {
+            ThrowIfHandleInvalid();
+            if (!IsActiveCall)
+            {
+                throw new InvalidOperationException("Cannot start screen share on a call that is not currently active.");
+            }
 
-        public Task StopScreenShareAsync() => LowLevelClient.RtcSession.StopScreenShareAsync();
+            return LowLevelClient.RtcSession.StartScreenShareAsync(options, cancellationToken);
+        }
+
+        public Task StopScreenShareAsync()
+        {
+            ThrowIfHandleInvalid();
+            if (!IsActiveCall)
+            {
+                return Task.CompletedTask;
+            }
+
+            return LowLevelClient.RtcSession.StopScreenShareAsync();
+        }
 
         private void TryStopScreenShareIfCapabilityLost()
         {
@@ -555,55 +640,26 @@ namespace StreamVideo.Core.StatefulModels
 
         public IStreamVideoCallParticipant GetLocalParticipant()
         {
-            if (Participants.Count == 0)
+            if (!IsActiveCall || Session == null)
             {
-                using (new StringBuilderPoolScope(out var tempSb))
-                {
-                    tempSb.AppendLine($"{nameof(GetLocalParticipant)} - no participants in the call.");
-                    tempSb.AppendLine("Last operations leading to this state:");
-                    foreach (var log in _tempLogs.GetLogs())
-                    {
-                        tempSb.AppendLine(log);
-                    }
-
-                    Logs.Error(tempSb.ToString());
-                }
-
                 return null;
             }
 
-            var localParticipant = Participants.FirstOrDefault(p => p.IsLocalParticipant);
-            if (localParticipant == null)
+            var participants = Participants;
+            if (participants.Count == 0)
             {
-                try
-                {
-                    using (new StringBuilderPoolScope(out var sb))
-                    {
-                        var currentSessionId = LowLevelClient.RtcSession.SessionId;
-                        sb.AppendLine(
-                            $"Local participant not found. Local Session ID: {currentSessionId}. Participants in the call:");
-                        foreach (var p in Participants)
-                        {
-                            sb.AppendLine(
-                                $" - UserId: {p.UserId}, SessionId: {p.SessionId}, IsLocalParticipant: {p.IsLocalParticipant}");
-                        }
+                return null;
+            }
 
-                        sb.AppendLine("Last operations leading to this state:");
-                        foreach (var log in _tempLogs.GetLogs())
-                        {
-                            sb.AppendLine(log);
-                        }
-
-                        Logs.Error(sb.ToString());
-                    }
-                }
-                catch (Exception e)
+            for (var i = 0; i < participants.Count; i++)
+            {
+                if (participants[i].IsLocalParticipant)
                 {
-                    Logs.Warning($"Error while generating log for {nameof(GetLocalParticipant)}: " + e.Message);
+                    return participants[i];
                 }
             }
 
-            return localParticipant;
+            return null;
         }
 
         void IUpdateableFrom<CallResponseInternalDTO, StreamCall>.UpdateFromDto(CallResponseInternalDTO dto,
@@ -629,16 +685,20 @@ namespace StreamVideo.Core.StatefulModels
                 CreatedBy = cache.TryCreateOrUpdate(dto.CreatedBy);
             }
             CurrentSessionId = dto.CurrentSessionId;
-            Egress = cache.TryUpdateOrCreateFromDto(Egress, dto.Egress);
+            Egress = cache.TryUpdateOrCreateFromDto(Egress, dto.Egress, () => new CallEgress());
             EndedAt = dto.EndedAt;
             Id = dto.Id;
-            Ingress = cache.TryUpdateOrCreateFromDto(Ingress, dto.Ingress);
+            Ingress = cache.TryUpdateOrCreateFromDto(Ingress, dto.Ingress, () => new CallIngress());
             Recording = dto.Recording;
-            if (dto.Session != null || Session == null)
+            if (dto.Session != null)
             {
-                Session = cache.TryUpdateOrCreateFromDto(Session, dto.Session);
+                Session = cache.TryUpdateOrCreateFromDto(Session, dto.Session, () => new CallSession());
             }
-            Settings = cache.TryUpdateOrCreateFromDto(Settings, dto.Settings);
+            else if (!IsActiveCall || dto.EndedAt.HasValue || (Session != null && Session.EndedAt.HasValue))
+            {
+                Session = null;
+            }
+            Settings = cache.TryUpdateOrCreateFromDto(Settings, dto.Settings, () => new CallSettings());
             StartsAt = dto.StartsAt;
             Team = dto.Team;
             Transcribing = dto.Transcribing;
@@ -683,8 +743,8 @@ namespace StreamVideo.Core.StatefulModels
         {
             ((IUpdateableFrom<CallResponseInternalDTO, StreamCall>)this).UpdateFromDto(dto.Call, cache);
 
-            _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache);
-            Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership);
+            _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache, () => new CallMember());
+            Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership, () => new CallMember());
             _ownCapabilities.TryReplaceEnumStructsFromDtoCollection(dto.OwnCapabilities);
         }
 
@@ -694,8 +754,8 @@ namespace StreamVideo.Core.StatefulModels
             ((IUpdateableFrom<CallResponseInternalDTO, StreamCall>)this).UpdateFromDto(dto.Call, cache);
 
             Created = dto.Created;
-            _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache);
-            Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership);
+            _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache, () => new CallMember());
+            Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership, () => new CallMember());
             _ownCapabilities.TryReplaceEnumStructsFromDtoCollection(dto.OwnCapabilities);
         }
 
@@ -705,11 +765,11 @@ namespace StreamVideo.Core.StatefulModels
             ((IUpdateableFrom<CallResponseInternalDTO, StreamCall>)this).UpdateFromDto(dto.Call, cache);
 
             Created = dto.Created;
-            Credentials = cache.TryUpdateOrCreateFromDto(Credentials, dto.Credentials);
+            Credentials = cache.TryUpdateOrCreateFromDto(Credentials, dto.Credentials, () => new Credentials());
             IsRtcTracingEnabled = dto.StatsOptions?.EnableRtcStats ?? false;
 
-            _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache);
-            Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership);
+            _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache, () => new CallMember());
+            Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership, () => new CallMember());
             _ownCapabilities.TryReplaceEnumStructsFromDtoCollection(dto.OwnCapabilities);
         }
 
@@ -718,12 +778,10 @@ namespace StreamVideo.Core.StatefulModels
         {
             ((IUpdateableFrom<CallResponseInternalDTO, StreamCall>)this).UpdateFromDto(dto.Call, cache);
 
-            _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache);
-            Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership);
+            _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache, () => new CallMember());
+            Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership, () => new CallMember());
             _ownCapabilities.TryReplaceEnumStructsFromDtoCollection(dto.OwnCapabilities);
         }
-
-        internal const string ParticipantsCustomDataPrefix = "pXwf2Z1mFOOEXV_participants_data";
 
         /// <summary>
         /// Unified session ID that persists for the entire duration of the call. Unlike <see cref="CurrentSessionId"/>,
@@ -751,6 +809,33 @@ namespace StreamVideo.Core.StatefulModels
         internal void DetachBackgroundFilterEvents()
         {
             _backgroundFilterPerformanceChanged.Detach();
+        }
+
+        internal void ResetSessionStateForLeave()
+        {
+            var participants = Participants;
+            for (var i = 0; i < participants.Count; i++)
+            {
+                if (participants[i] is StreamVideoCallParticipant p)
+                {
+                    p.SetIsPinned(false);
+                    p.IsDominantSpeaker = false;
+                }
+            }
+
+            _localPinsSessionIds.Clear();
+            _serverPinsSessionIds.Clear();
+            _pinnedParticipants.Clear();
+            _sortedParticipants.Clear();
+
+            _dominantSpeaker = null;
+            _dominantSpeakerSessionId = null;
+            _dominantSpeakerEventBeforeJoin = false;
+            PreviousDominantSpeaker = null;
+
+            _liveStartedNotified = false;
+            Credentials = null;
+            UnifiedSessionId = Guid.NewGuid().ToString();
         }
 
         //StreamTodo: solve with a generic interface and best to be handled by cache layer
@@ -950,9 +1035,9 @@ namespace StreamVideo.Core.StatefulModels
         internal void NotifyTrackAdded(IStreamVideoCallParticipant participant, IStreamTrack track)
             => ParticipantTrackAdded.SafeInvoke(participant, track, Logs);
 
-        internal void NotifyCallEventReceived(CallEvent callEvent)
+        internal void NotifyCallEventReceived(CustomCallEvent customCallEvent)
         {
-            EventReceived.SafeInvoke(callEvent, Logs);
+            CustomEventReceived.SafeInvoke(customCallEvent, Logs);
         }
 
         internal void UpdateCallFromDto(CallUpdatedEventInternalDTO callUpdatedEvent)
@@ -1001,13 +1086,13 @@ namespace StreamVideo.Core.StatefulModels
         internal void UpdateOwnCapabilitiesFrom(
             UpdatedCallPermissionsEventInternalDTO updatedCallPermissionsEvent)
         {
-            var ownCapabilities = updatedCallPermissionsEvent.OwnCapabilities;
-            if (ownCapabilities == null || ownCapabilities.Count == 0)
+            var ownCapabilities = updatedCallPermissionsEvent?.OwnCapabilities;
+            if (ownCapabilities == null)
             {
                 return;
             }
 
-            _ownCapabilities.TryReplaceEnumStructsFromDtoCollection(updatedCallPermissionsEvent.OwnCapabilities);
+            _ownCapabilities.TryReplaceEnumStructsFromDtoCollection(ownCapabilities);
             TryStopScreenShareIfCapabilityLost();
         }
 
@@ -1043,25 +1128,30 @@ namespace StreamVideo.Core.StatefulModels
             TryStopScreenShareIfCapabilityLost();
         }
 
-        internal void InternalHandleCallRecordingStartedEvent(CallReactionEventInternalDTO callReactionEvent)
+        internal void InternalHandleCallReactionEvent(CallReactionEventInternalDTO callReactionEvent)
         {
-            var reaction = new Reaction();
-            Cache.TryUpdateOrCreateFromDto(reaction, callReactionEvent.Reaction);
-
-            //StreamTodo: NullReferenceException here because _client is never set
-            var participant
-                = Client.InternalLowLevelClient.RtcSession.ActiveCall.Participants.FirstOrDefault(p
-                    => p.UserId == reaction.User.Id);
-            if (participant == null)
+            if (callReactionEvent == null || callReactionEvent.Reaction == null)
             {
-                Logs.ErrorIfDebug(
-                    $"Failed to find participant for reaction. UserId: {reaction.User.Id}, Participants: " +
-                    string.Join(", ",
-                        Client.InternalLowLevelClient.RtcSession.ActiveCall.Participants.Select(p => p.UserId)));
                 return;
             }
 
-            //StreamTodo: Android also keeps track of reactions per participant, each participant has reactions collections
+            var reaction = new Reaction();
+            reaction.LoadFromEvent(callReactionEvent, Cache);
+
+            IStreamVideoCallParticipant participant = null;
+            var senderUserId = reaction.User?.Id;
+            if (!string.IsNullOrEmpty(senderUserId))
+            {
+                var participants = Participants;
+                for (var i = 0; i < participants.Count; i++)
+                {
+                    if (participants[i].UserId == senderUserId)
+                    {
+                        participant = participants[i];
+                        break;
+                    }
+                }
+            }
 
             ReactionAdded.SafeInvoke(reaction, participant, Logs);
         }
@@ -1120,11 +1210,20 @@ namespace StreamVideo.Core.StatefulModels
         internal void NotifyRecordingReady(CallRecording recording)
             => RecordingReady.SafeInvoke(recording, Logs);
 
+        internal void ApplyRecordingFailed()
+        {
+            ApplyRecordingState(false);
+            RecordingFailed.SafeInvoke(Logs);
+        }
+
         internal void NotifyRecordingFailed()
-            => RecordingFailed.SafeInvoke(Logs);
+            => ApplyRecordingFailed();
 
         internal void NotifyUpdated()
             => Updated.SafeInvoke(Logs);
+
+        internal void NotifyEnded()
+            => Ended.SafeInvoke(Logs);
 
         private void ApplyRecordingState(bool recording)
         {
@@ -1166,16 +1265,11 @@ namespace StreamVideo.Core.StatefulModels
 
         protected override Task UploadCustomDataAsync()
         {
+            ThrowIfHandleInvalid();
             return InternalUpdateCallAsync(new UpdateCallRequestInternalDTO
             {
                 Custom = InternalCustomData.InternalDictionary
             });
-        }
-
-        protected override void OnCustomDataLoaded()
-        {
-            base.OnCustomDataLoaded();
-            LoadParticipantsCustomData();
         }
 
         private Task InternalUpdateCallAsync(UpdateCallRequestInternalDTO request)
@@ -1453,7 +1547,7 @@ namespace StreamVideo.Core.StatefulModels
 
         private void UpdateMembersFromDto(IEnumerable<MemberResponseInternalDTO> membersDtos)
         {
-            _members.TryUpdateOrCreateFromDto(membersDtos, keySelector: dtoItem => dtoItem.UserId, Cache);
+            _members.TryUpdateOrCreateFromDto(membersDtos, keySelector: dtoItem => dtoItem.UserId, Cache, () => new CallMember());
         }
 
         private void UpdateCapabilitiesByRole(Dictionary<string, List<string>> capabilitiesByRole)
@@ -1486,45 +1580,6 @@ namespace StreamVideo.Core.StatefulModels
             }
 
             //StreamTodo: according to description in CallUpdatedEventInternalDTO we should use also update the _ownCapabilities here based on the user role
-        }
-
-        private void LoadParticipantsCustomData()
-        {
-            if (Session == null || Session.Participants == null)
-            {
-                return;
-            }
-
-            foreach (StreamVideoCallParticipant p in Participants)
-            {
-                GetOrCreateParticipantsCustomDataSection(p, out var participantCustomData);
-                p.LoadCustomDataFromOwningCallCustomData(participantCustomData);
-            }
-        }
-
-        /// <summary>
-        /// <see cref="StreamVideoCallParticipant"/> model currently doesn't support custom data, but we're creating a custom section in <see cref="StreamCall"/> custom data to use for participants.
-        /// </summary>
-        private void GetOrCreateParticipantsCustomDataSection(IStreamVideoCallParticipant participant,
-            out Dictionary<string, object> participantCustomData)
-        {
-            if (!InternalCustomData.TryGet<Dictionary<string, Dictionary<string, object>>>(ParticipantsCustomDataPrefix,
-                    out var allParticipantsCustomData))
-            {
-                allParticipantsCustomData = new Dictionary<string, Dictionary<string, object>>();
-
-                InternalCustomData.InternalDictionary[ParticipantsCustomDataPrefix] = allParticipantsCustomData;
-            }
-
-            // TryGet uses json conversion and hence always returns a new instance of Dictionary<string, object>
-            InternalCustomData.InternalDictionary[ParticipantsCustomDataPrefix] = allParticipantsCustomData;
-
-            if (!allParticipantsCustomData.ContainsKey(participant.SessionId))
-            {
-                allParticipantsCustomData[participant.SessionId] = new Dictionary<string, object>();
-            }
-
-            participantCustomData = allParticipantsCustomData[participant.SessionId];
         }
 
         private BackgroundFilterController FilterController

@@ -119,7 +119,7 @@ namespace StreamVideo.Core.LowLevelClient
         public RenderTexture PublishedVideoTexture => _publisherVideoTrackTexture;
 
         public PublisherPeerConnection(ILogs logs, IEnumerable<ICEServer> iceServers,
-            IMediaInputProvider mediaInputProvider, IStreamAudioConfig audioConfig,
+            IMediaInputProvider mediaInputProvider, StreamAudioConfig audioConfig,
             PublisherVideoSettings publisherVideoSettings, ISfuClient sfuClient, Tracer tracer, ISerializer serializer,
             BackgroundFilterController backgroundFilterController = null)
             : base(logs, StreamPeerType.Publisher, iceServers, tracer, serializer, sfuClient)
@@ -139,7 +139,7 @@ namespace StreamVideo.Core.LowLevelClient
         }
 
         protected PublisherPeerConnection(ILogs logs, IMediaInputProvider mediaInputProvider,
-            IStreamAudioConfig audioConfig, PublisherVideoSettings publisherVideoSettings,
+            StreamAudioConfig audioConfig, PublisherVideoSettings publisherVideoSettings,
             ISfuClient sfuClient, Tracer tracer, ISerializer serializer,
             BackgroundFilterController backgroundFilterController = null)
             : base(logs, StreamPeerType.Publisher, tracer, serializer, sfuClient)
@@ -1060,7 +1060,7 @@ namespace StreamVideo.Core.LowLevelClient
         private readonly PublisherVideoSettings _publisherVideoSettings;
 
         private readonly IMediaInputProvider _mediaInputProvider;
-        private readonly IStreamAudioConfig _audioConfig;
+        private readonly StreamAudioConfig _audioConfig;
         private readonly BackgroundFilterController _backgroundFilterController;
         private readonly PublisherVideoRotator _videoRotator = new PublisherVideoRotator();
 

@@ -12,9 +12,7 @@ namespace StreamVideoDocsCodeSamples._03_guides
             var call = await _client.JoinCallAsync(
                 StreamCallType.Livestream,
                 "my-livestream-id",
-                create: true,
-                ring: false,
-                notify: false);
+                new JoinCallOptions { Create = true });
 
             // Camera and microphone stay customer-controlled. Join does not publish by itself.
             _client.VideoDeviceManager.SetEnabled(true);
@@ -46,10 +44,7 @@ namespace StreamVideoDocsCodeSamples._03_guides
             // Viewers do not enable camera or microphone.
             var call = await _client.JoinCallAsync(
                 StreamCallType.Livestream,
-                "my-livestream-id",
-                create: false,
-                ring: false,
-                notify: false);
+                "my-livestream-id");
 
             Debug.Log($"Joined live call. Backstage: {call.Backstage}");
         }

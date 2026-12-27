@@ -3,62 +3,59 @@ using System.Threading.Tasks;
 
 namespace StreamVideo.Core.State
 {
-    //StreamTodo: fix desc
     /// <summary>
-    /// Custom data (max 5KB) that you can assign to:<br/>
-    /// - <see cref="IStreamChannel"/><br/>
-    /// - <see cref="IStreamMessage"/><br/>
-    /// - <see cref="IStreamUser"/><br/>
-    /// - <see cref="StreamChannelMember"/><br/>
-    /// If you want to have images or files as custom data, upload them using <see cref="IStreamChannel.UploadFileAsync"/> and <see cref="IStreamChannel.UploadImageAsync"/> and put only file URL as a custom data
-    /// You can set custom data by using <see cref="IStreamChannel.UpdatePartialAsync"/> or <see cref="IStreamChannel.UpdateOverwriteAsync"/>
+    /// Custom key-value data (max 5KB) attached to an <see cref="StatefulModels.IStreamCall"/>.
+    /// Values are serialized as JSON and synchronized with the Stream Video backend via
+    /// <see cref="SetAsync"/> and <see cref="SetManyAsync"/>.
     /// </summary>
-    /// <remarks>https://getstream.io/chat/docs/unity/creating_channels/?language=unity</remarks>
     public interface IStreamCustomData
     {
         /// <summary>
-        /// Count of custom data items
+        /// Count of custom data items.
         /// </summary>
         int Count { get; }
-        
+
         /// <summary>
-        /// All keys of custom data items
+        /// All keys of custom data items.
         /// </summary>
         IReadOnlyCollection<string> Keys { get; }
-        
+
         /// <summary>
-        /// Check whether custom data contains item with specified key
+        /// Check whether custom data contains an item with the specified key.
         /// </summary>
-        /// <param name="key">Unique key</param>
+        /// <param name="key">Unique key.</param>
         bool ContainsKey(string key);
-        
+
         /// <summary>
-        /// Get custom data by key and try casting it to <see cref="TType"/>.
+        /// Get custom data by key and convert it to <typeparamref name="TType"/>.
         /// </summary>
-        /// <param name="key">Unique key of your custom data entry</param>
-        /// <typeparam name="TType">Type to which value assigned to this key will be casted. If casting fails the default value for this type will be returned</typeparam>
+        /// <param name="key">Unique key of your custom data entry.</param>
+        /// <typeparam name="TType">Type to convert the value to. If conversion fails, the default value for this type is returned.</typeparam>
         TType Get<TType>(string key);
 
         /// <summary>
-        /// Try get custom data by key and try casting it to <see cref="TCast"
+        /// Try to get custom data by key and convert it to <typeparamref name="TType"/>.
         /// </summary>
-        /// <param name="key">Unique key of your custom data entry<</param>
-        /// <param name="value">Value</param>
-        /// <typeparam name="TType">Type to which value assigned to this key will be casted. If casting fails the default value for this type will be returned</typeparam>
-        /// <returns>True or False depending whether data for this key is set</returns>
+        /// <param name="key">Unique key of your custom data entry.</param>
+        /// <param name="value">Converted value when present and convertible; otherwise the default value for <typeparamref name="TType"/>.</param>
+        /// <typeparam name="TType">Type to convert the value to.</typeparam>
+        /// <returns><c>true</c> if the key exists and the value was converted to <typeparamref name="TType"/>; otherwise <c>false</c>.</returns>
         bool TryGet<TType>(string key, out TType value);
 
         /// <summary>
-        /// Set custom data and sync with the server. This methods makes an API call after setting the data. If you need to set multiple data entries at once you should use <see cref="SetManyAsync"/>.
+        /// Set a custom data entry and sync with the server. This makes an API call after setting the value.
+        /// If the server update fails, the modified key is rolled back.
+        /// Use <see cref="SetManyAsync"/> to set multiple entries in a single API call.
         /// </summary>
-        /// <param name="key">Unique key by witch the custom data entry will be retrieved via <see cref="StreamCustomData.Get{TType}"/></param>
-        /// <param name="value">The value. This can be any type, even your custom class but it MUST properly serialize to JSON.</param>
+        /// <param name="key">Unique key used to retrieve the entry via <see cref="Get{TType}"/> or <see cref="TryGet{TType}"/>.</param>
+        /// <param name="value">The value. Can be any JSON-serializable type.</param>
         Task SetAsync(string key, object value);
 
         /// <summary>
-        /// Set multiple entries of custom data and sync with the server. This method is more efficient than <see cref="SetAsync"/> for setting multiple data entries at once because it will set all the data with a single API call.
+        /// Set multiple custom data entries and sync with the server in a single API call.
+        /// If the server update fails, the modified keys are rolled back.
         /// </summary>
-        /// <param name="data"></param>
+        /// <param name="data">Key-value entries to set.</param>
         Task SetManyAsync(IEnumerable<(string key, object value)> data);
     }
 }

@@ -78,6 +78,51 @@ namespace StreamVideo.Core.QueryBuilders.Filters
                     }
                 }
             );
+
+        internal static Dictionary<string, object> BuildFilterConditions(IEnumerable<IFieldFilterRule> filters)
+        {
+            if (filters == null)
+            {
+                return null;
+            }
+
+            Dictionary<string, object> result = null;
+            foreach (var filter in filters)
+            {
+                if (filter == null)
+                {
+                    continue;
+                }
+
+                result ??= new Dictionary<string, object>();
+                var entry = filter.GenerateFilterEntry();
+
+                if (!result.TryGetValue(entry.Key, out var existing))
+                {
+                    result[entry.Key] = entry.Value is IDictionary<string, object> newDict
+                        ? new Dictionary<string, object>(newDict)
+                        : entry.Value;
+                    continue;
+                }
+
+                if (existing is Dictionary<string, object> existingDict &&
+                    entry.Value is IDictionary<string, object> incomingDict)
+                {
+                    foreach (var op in incomingDict)
+                    {
+                        existingDict[op.Key] = op.Value;
+                    }
+                }
+                else
+                {
+                    result[entry.Key] = entry.Value is IDictionary<string, object> replacementDict
+                        ? new Dictionary<string, object>(replacementDict)
+                        : entry.Value;
+                }
+            }
+
+            return result;
+        }
         
         private static string ToRfc3339String(DateTime dateTime)
             => dateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", DateTimeFormatInfo.InvariantInfo);

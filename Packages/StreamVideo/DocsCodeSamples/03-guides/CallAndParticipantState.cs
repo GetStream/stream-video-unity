@@ -1,4 +1,5 @@
 ﻿using StreamVideo.Core;
+using StreamVideo.Core.Models;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.StatefulModels.Tracks;
 
@@ -24,7 +25,7 @@ namespace StreamVideoDocsCodeSamples._03_guides
             var callId = "my-call-id";
 
             // Notice that we pass create argument as true - this will create the call if it doesn't already exist
-            var streamCall = await _client.JoinCallAsync(callType, callId, create: true, ring: false, notify: false);
+            var streamCall = await _client.JoinCallAsync(callType, callId, new JoinCallOptions { Create = true });
 
             foreach (var participant in streamCall.Participants)
             {

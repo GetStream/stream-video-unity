@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using StreamVideo.Core;
 using StreamVideo.Core.Configs;
 using StreamVideo.Core.Exceptions;
+using StreamVideo.Core.Models;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.StatefulModels.Tracks;
 using StreamVideo.Libs;
@@ -32,8 +33,8 @@ namespace StreamVideo.ExampleProject
             };
 
             Client = StreamVideoClient.CreateDefaultClient(_clientConfig);
-            Client.CallStarted += OnCallStarted;
-            Client.CallEnded += OnCallEnded;
+            Client.CallJoined += OnCallStarted;
+            Client.CallLeft += OnCallLeft;
         }
 
         /// <summary>
@@ -66,7 +67,7 @@ namespace StreamVideo.ExampleProject
             }
 
             Debug.Log($"Join call, create: {create}, callId: {callId}");
-            await Client.JoinCallAsync(CallType, callId, create, ring: true, notify: false);
+            await Client.JoinCallAsync(CallType, callId, new JoinCallOptions { Create = create });
 
             if (_autoEnableMicrophone)
             {
@@ -199,8 +200,8 @@ namespace StreamVideo.ExampleProject
                 Debug.LogException(e);
             }
 
-            Client.CallStarted -= OnCallStarted;
-            Client.CallEnded -= OnCallEnded;
+            Client.CallJoined -= OnCallStarted;
+            Client.CallLeft -= OnCallLeft;
             Client.Dispose();
             Client = null;
         }
@@ -291,7 +292,7 @@ namespace StreamVideo.ExampleProject
             CallStarted?.Invoke(call);
         }
 
-        private void OnCallEnded(IStreamCall call)
+        private void OnCallLeft(IStreamCall call, CallLeaveReason reason)
         {
 #if STREAM_DEBUG_ENABLED
             try

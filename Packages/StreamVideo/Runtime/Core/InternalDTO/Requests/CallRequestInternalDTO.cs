@@ -31,13 +31,13 @@ namespace StreamVideo.Core.InternalDTO.Requests
         public CallSettingsRequestInternalDTO SettingsOverride { get; set; } = default!;
 
         [Newtonsoft.Json.JsonProperty("starts_at", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public System.DateTimeOffset StartsAt { get; set; } = default!;
+        public System.DateTimeOffset? StartsAt { get; set; } = default!;
 
         [Newtonsoft.Json.JsonProperty("team", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
         public string Team { get; set; } = default!;
 
         [Newtonsoft.Json.JsonProperty("video", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public bool Video { get; set; } = default!;
+        public bool? Video { get; set; } = default!;
 
     }
 

@@ -55,7 +55,6 @@ namespace StreamVideo.Tests.Editor
                      {
                          CallingState.Unknown,
                          CallingState.Idle,
-                         CallingState.Ringing,
                          CallingState.Left
                      })
             {

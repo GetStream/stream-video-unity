@@ -1,18 +1,42 @@
 ﻿namespace StreamVideo.Core.Configs
 {
     /// <summary>
-    /// <inheritdoc />
+    /// Configuration for <see cref="StreamVideoClient"/>.
     /// </summary>
-    public class StreamClientConfig : IStreamClientConfig
+    public sealed class StreamClientConfig
     {
-        public static IStreamClientConfig Default { get; set; } = new StreamClientConfig();
+        /// <summary>
+        /// Creates a new default client configuration.
+        /// </summary>
+        public static StreamClientConfig Default => new StreamClientConfig();
 
+        /// <summary>
+        /// What type of logs are being emitted. Available options:
+        /// FailureOnly - only errors will be logged. This option is recommended for production.
+        /// All - all errors and warnings will be logged. This can be useful during development.
+        /// Debug - includes All logs plus additional diagnostic logs for debugging.
+        /// Disabled - no logs will be emitted.
+        /// </summary>
         public StreamLogLevel LogLevel { get; set; } = StreamLogLevel.FailureOnly;
 
-        public IStreamAudioConfig Audio { get; } = new StreamAudioConfig();
-        
-        public IStreamVideoConfig Video { get; } = new StreamVideoConfig();
+        /// <summary>
+        /// Audio related configuration.
+        /// </summary>
+        public StreamAudioConfig Audio { get; } = new StreamAudioConfig();
 
+        /// <summary>
+        /// Video related configuration.
+        /// </summary>
+        public StreamVideoConfig Video { get; } = new StreamVideoConfig();
+
+        /// <summary>
+        /// How long, in seconds, the SDK keeps trying to recover a call after the connection is lost, including
+        /// time spent offline. When the time runs out, the call is left and <see cref="IStreamVideoClient.CallLeft"/>
+        /// is raised with <see cref="CallLeaveReason.ConnectionFailed"/>. While reconnecting, the time is checked
+        /// before each attempt, so the call can end up to a few seconds later. The time restarts once the call is recovered.
+        /// 0 or less (default) keeps retrying, and an offline call waits for the network indefinitely.
+        /// Independently of this value, the call is left after 10 rejoin attempts within 120 seconds.
+        /// </summary>
         public float ReconnectTimeoutSeconds { get; set; }
     }
 }

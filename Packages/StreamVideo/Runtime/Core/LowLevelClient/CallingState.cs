@@ -1,6 +1,6 @@
 ﻿namespace StreamVideo.Core.LowLevelClient
 {
-    public enum CallingState
+    internal enum CallingState
     {
         /// <summary>
         /// The call is in an unknown state.
@@ -11,12 +11,6 @@
         /// The call is in an idle state.
         /// </summary>
         Idle,
-
-        /// <summary>
-        /// The call is in the process of ringing.
-        /// (User hasn't accepted nor rejected the call yet.)
-        /// </summary>
-        Ringing,
 
         /// <summary>
         /// The call is in the process of joining.

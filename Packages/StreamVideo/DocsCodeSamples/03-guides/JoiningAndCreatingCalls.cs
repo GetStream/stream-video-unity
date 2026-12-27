@@ -1,5 +1,6 @@
 ﻿using System.Collections.Generic;
 using StreamVideo.Core;
+using StreamVideo.Core.Models;
 using UnityEngine;
 using StreamVideo.Core.QueryBuilders.Filters;
 using StreamVideo.Core.QueryBuilders.Filters.CallMembers;
@@ -36,7 +37,7 @@ namespace StreamVideoDocsCodeSamples._03_guides
             var callId = "my-call-id";
 
             // Notice that we pass create argument as true - this will create the call if it doesn't already exist
-            var streamCall = await _client.JoinCallAsync(callType, callId, create: true, ring: false, notify: false);
+            var streamCall = await _client.JoinCallAsync(callType, callId, new JoinCallOptions { Create = true });
         }
 
         public async void JoinOtherCall()
@@ -45,7 +46,7 @@ namespace StreamVideoDocsCodeSamples._03_guides
             var callId = "my-call-id";
 
             // Notice that we pass create argument as false - if the call doesn't exist the join attempt will fail
-            var streamCall = await _client.JoinCallAsync(callType, callId, create: false, ring: true, notify: false);
+            var streamCall = await _client.JoinCallAsync(callType, callId);
         }
 
         public async void QueryMembers()
@@ -54,7 +55,7 @@ namespace StreamVideoDocsCodeSamples._03_guides
             var callId = "my-call-id";
 
             // Notice that we pass create argument as false - if the call doesn't exist the join attempt will fail
-            var streamCall = await _client.JoinCallAsync(callType, callId, create: false, ring: true, notify: false);
+            var streamCall = await _client.JoinCallAsync(callType, callId);
 
             var filters = new List<IFieldFilterRule>
             {

@@ -22,8 +22,7 @@ namespace StreamVideo.Tests.Runtime
         {
             var streamCall = await client.JoinRandomCallAsync();
 
-            var call = await client2.Client.JoinCallAsync(streamCall.Type, streamCall.Id, create: false, ring: false,
-                notify: false);
+            var call = await client2.Client.JoinCallAsync(streamCall.Type, streamCall.Id);
 
             Assert.AreEqual(2, call.Participants.Count);
         }
@@ -42,9 +41,7 @@ namespace StreamVideo.Tests.Runtime
             Debug.Log("Selected camera device: " + cameraDevice);
             clientA.Client.VideoDeviceManager.SelectDevice(cameraDevice, enable: true);
 
-            var clientBCall = await clientB.Client.JoinCallAsync(clientACall.Type, clientACall.Id, create: false,
-                ring: false,
-                notify: false);
+            var clientBCall = await clientB.Client.JoinCallAsync(clientACall.Type, clientACall.Id);
 
             // Wait for client B to get client A participant
             await WaitForConditionAsync(()
@@ -79,8 +76,7 @@ namespace StreamVideo.Tests.Runtime
         {
             var streamCall = await clientA.JoinRandomCallAsync();
 
-            var call = await clientB.Client.JoinCallAsync(streamCall.Type, streamCall.Id, create: false, ring: false,
-                notify: false);
+            var call = await clientB.Client.JoinCallAsync(streamCall.Type, streamCall.Id);
 
             var otherParticipant = call.Participants.First(p => !p.IsLocalParticipant);
 

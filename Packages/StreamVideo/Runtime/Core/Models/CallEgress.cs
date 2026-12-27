@@ -7,6 +7,10 @@ namespace StreamVideo.Core.Models
 {
     public sealed class CallEgress : IStateLoadableFrom<EgressResponseInternalDTO, CallEgress>
     {
+        internal CallEgress()
+        {
+        }
+
         public bool Broadcasting { get; private set; }
 
         public CallEgressHLS Hls { get; private set; }
@@ -17,8 +21,8 @@ namespace StreamVideo.Core.Models
             ICache cache)
         {
             Broadcasting = dto.Broadcasting;
-            Hls = cache.TryUpdateOrCreateFromDto(Hls, dto.Hls);
-            rtmps.TryReplaceFromDtoCollection(dto.Rtmps, cache);
+            Hls = cache.TryUpdateOrCreateFromDto(Hls, dto.Hls, () => new CallEgressHLS());
+            rtmps.TryReplaceFromDtoCollection(dto.Rtmps, cache, () => new CallEgressRTMP());
         }
 
         internal void ApplyHlsPlaylistUrl(string playlistUrl)

@@ -3,6 +3,7 @@ using System;
 using System.Diagnostics;
 using System.Threading.Tasks;
 using StreamVideo.Core;
+using StreamVideo.Core.Models;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Libs;
 using StreamVideo.Libs.Auth;
@@ -33,8 +34,7 @@ namespace StreamVideo.Tests.Shared
             }
             
             var callId = Guid.NewGuid().ToString();
-            return await Client.JoinCallAsync(StreamCallType.Default, callId, create: true, ring: false,
-                notify: false);
+            return await Client.JoinCallAsync(StreamCallType.Default, callId, new JoinCallOptions { Create = true });
         }
 
         public async Task CleanupAfterSingleTestSessionAsync()

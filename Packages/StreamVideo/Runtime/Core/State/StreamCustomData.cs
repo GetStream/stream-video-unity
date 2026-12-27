@@ -2,7 +2,6 @@
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using StreamVideo.Libs.Serialization;
-using UnityEngine;
 
 namespace StreamVideo.Core.State
 {
@@ -14,43 +13,91 @@ namespace StreamVideo.Core.State
 
         public bool ContainsKey(string key) => _customData.ContainsKey(key);
 
-        public TType Get<TType>(string key) => _serializer.TryConvertTo<TType>(_customData[key]);
+        public TType Get<TType>(string key)
+            => _serializer.TryConvertTo<TType>(_customData[key], out var value) ? value : default;
 
         public bool TryGet<TType>(string key, out TType value)
         {
-            if (!_customData.ContainsKey(key))
+            if (!_customData.TryGetValue(key, out var rawValue))
             {
                 value = default;
                 return false;
             }
 
-            if (_customData[key] is TType castedType)
+            if (rawValue is TType castedType)
             {
                 value = castedType;
                 return true;
             }
 
-            //StreamTOdo: conversion can fail but TryGet will still return true. We either need to return string and let user handle conversion or check if conversion is successful
-            // Currently, invalid cast will just return default value for TType.
-            value = _serializer.TryConvertTo<TType>(_customData[key]);
-            return true;
+            return _serializer.TryConvertTo(rawValue, out value);
         }
 
-        public Task SetAsync(string key, object value)
+        public async Task SetAsync(string key, object value)
         {
+            if (key == null)
+            {
+                throw new ArgumentNullException(nameof(key));
+            }
+
+            var existed = _customData.TryGetValue(key, out var previousValue);
             _customData[key] = value;
-            return _customDataServerSyncCallback();
+
+            try
+            {
+                await _customDataServerSyncCallback();
+            }
+            catch
+            {
+                RollbackKey(key, existed, previousValue, value);
+                throw;
+            }
         }
-        
-        public Task SetManyAsync(IEnumerable<(string key, object value)> data)
+
+        public async Task SetManyAsync(IEnumerable<(string key, object value)> data)
         {
+            if (data == null)
+            {
+                throw new ArgumentNullException(nameof(data));
+            }
+
+            var snapshots = new Dictionary<string, KeyRollbackSnapshot>();
             foreach (var (key, value) in data)
             {
+                if (key == null)
+                {
+                    throw new ArgumentException("Custom data key cannot be null.", nameof(data));
+                }
+
+                if (!snapshots.TryGetValue(key, out var existingSnapshot))
+                {
+                    var existed = _customData.TryGetValue(key, out var previousValue);
+                    snapshots[key] = new KeyRollbackSnapshot(existed, previousValue, value);
+                }
+                else
+                {
+                    snapshots[key] = new KeyRollbackSnapshot(
+                        existingSnapshot.Existed, existingSnapshot.PreviousValue, value);
+                }
+
                 _customData[key] = value;
             }
-            return _customDataServerSyncCallback();
+
+            try
+            {
+                await _customDataServerSyncCallback();
+            }
+            catch
+            {
+                foreach (var entry in snapshots)
+                {
+                    RollbackKey(entry.Key, entry.Value.Existed, entry.Value.PreviousValue, entry.Value.AttemptedValue);
+                }
+
+                throw;
+            }
         }
-        
+
         internal Dictionary<string, object> InternalDictionary => _customData;
 
         internal StreamCustomData(ISerializer serializer, Func<Task> customDataServerSyncCallback)
@@ -60,15 +107,53 @@ namespace StreamVideo.Core.State
         }
 
         /// <summary>
-        /// Replace custom data with the source
+        /// Replace custom data with the source.
         /// </summary>
         internal void ReplaceAllWith(Dictionary<string, object> source)
         {
             _customData.Clear();
+            if (source == null)
+            {
+                return;
+            }
+
             foreach (var keyValuePair in source)
             {
                 _customData[keyValuePair.Key] = keyValuePair.Value;
             }
+        }
+
+        private void RollbackKey(string key, bool existed, object previousValue, object attemptedValue)
+        {
+            // Only revert keys that still hold the value written by this failed call so we never
+            // clobber a concurrent write or server update to another key or a newer value.
+            if (!_customData.TryGetValue(key, out var currentValue) || !Equals(currentValue, attemptedValue))
+            {
+                return;
+            }
+
+            if (existed)
+            {
+                _customData[key] = previousValue;
+            }
+            else
+            {
+                _customData.Remove(key);
+            }
+        }
+
+        private readonly struct KeyRollbackSnapshot
+        {
+            public KeyRollbackSnapshot(bool existed, object previousValue, object attemptedValue)
+            {
+                Existed = existed;
+                PreviousValue = previousValue;
+                AttemptedValue = attemptedValue;
+            }
+
+            public bool Existed { get; }
+            public object PreviousValue { get; }
+            public object AttemptedValue { get; }
         }
 
         private readonly Dictionary<string, object> _customData = new Dictionary<string, object>();

@@ -31,6 +31,7 @@ namespace StreamVideo.Core.StatefulModels
             Cache = context.Cache ?? throw new ArgumentNullException(nameof(context.Cache));
             Repository = repository ?? throw new ArgumentNullException(nameof(repository));
             _serializer = context.Serializer ?? throw new ArgumentNullException(nameof(context.Serializer));
+            _sessionGeneration = Client.SessionGeneration;
 
             InternalCustomData = new StreamCustomData(context.Serializer, UploadCustomDataAsync);
 
@@ -49,6 +50,8 @@ namespace StreamVideo.Core.StatefulModels
         protected ICacheRepository<TStatefulModel> Repository { get; }
         protected StreamCustomData InternalCustomData { get; }
 
+        protected void ThrowIfHandleInvalid() => Client.ThrowIfHandleInvalid(_sessionGeneration);
+
         protected void LoadCustomData(Dictionary<string, object> customData)
         {
             InternalCustomData.ReplaceAllWith(customData);
@@ -59,7 +62,7 @@ namespace StreamVideo.Core.StatefulModels
         {
         }
 
-        protected abstract Task UploadCustomDataAsync();
+        protected virtual Task UploadCustomDataAsync() => throw new NotSupportedException();
 
         protected static T GetOrDefault<T>(T? source, T defaultValue)
             where T : struct
@@ -74,5 +77,6 @@ namespace StreamVideo.Core.StatefulModels
             => source ?? defaultValue;
         
         private readonly ISerializer _serializer;
+        private readonly int _sessionGeneration;
     }
 }

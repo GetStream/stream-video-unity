@@ -37,7 +37,7 @@ namespace StreamVideo.Core.InternalDTO.Responses
         /// Date/time of deletion
         /// </summary>
         [Newtonsoft.Json.JsonProperty("deleted_at", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public System.DateTimeOffset DeletedAt { get; set; } = default!;
+        public System.DateTimeOffset? DeletedAt { get; set; } = default!;
 
         [Newtonsoft.Json.JsonProperty("role", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
         public string Role { get; set; } = default!;

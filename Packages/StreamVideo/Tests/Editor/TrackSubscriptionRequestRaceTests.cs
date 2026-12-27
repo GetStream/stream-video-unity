@@ -245,7 +245,7 @@ namespace StreamVideo.Tests.Editor
                 Func<IStreamCall, HttpClient> httpClientFactory,
                 ILogs logs, ISerializer serializer, ITimeService timeService,
                 StreamVideoLowLevelClient lowLevelClient,
-                IStreamClientConfig config, INetworkMonitor networkMonitor)
+                StreamClientConfig config, INetworkMonitor networkMonitor)
                 : base(sfuWebSocketFactory, httpClientFactory, logs, serializer,
                     timeService, lowLevelClient, config, networkMonitor)
             {

@@ -16,8 +16,8 @@ namespace StreamVideo.Core.Models
         void IStateLoadableFrom<CredentialsInternalDTO, Credentials>.LoadFromDto(CredentialsInternalDTO dto,
             ICache cache)
         {
-            _iceServers.TryReplaceFromDtoCollection(dto.IceServers, cache);
-            Server = cache.TryUpdateOrCreateFromDto(Server, dto.Server);
+            _iceServers.TryReplaceFromDtoCollection(dto.IceServers, cache, () => new ICEServer());
+            Server = cache.TryUpdateOrCreateFromDto(Server, dto.Server, () => new SFU());
             Token = dto.Token;
         }
         

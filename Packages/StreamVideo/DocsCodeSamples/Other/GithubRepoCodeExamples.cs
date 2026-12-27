@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using StreamVideo.Core;
+using StreamVideo.Core.Models;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Libs;
 using UnityEngine;
@@ -17,7 +18,7 @@ namespace StreamVideoDocsCodeSamples.Other
             var tokenProvider = new StreamDependenciesFactory().CreateTokenProvider(
                 userId => new Uri($"https://example.com/token?user_id={Uri.EscapeDataString(userId)}"));
             await client.ConnectUserAsync("api-key", "user-id", tokenProvider);
-            var call = await client.JoinCallAsync(StreamCallType.Default, "my-call-id", create: true, ring: false, notify: false);
+            var call = await client.JoinCallAsync(StreamCallType.Default, "my-call-id", new JoinCallOptions { Create = true });
 
             foreach (var participant in call.Participants)
             {

@@ -54,7 +54,7 @@ namespace StreamVideo.Tests.Editor
                 serializer: Substitute.For<ISerializer>(),
                 timeService: _timeService,
                 lowLevelClient: null,
-                config: Substitute.For<IStreamClientConfig>(),
+                config: new StreamClientConfig(),
                 networkMonitor: _networkMonitor
             );
 
@@ -325,7 +325,7 @@ namespace StreamVideo.Tests.Editor
                 Func<IStreamCall, HttpClient> httpClientFactory,
                 ILogs logs, ISerializer serializer, ITimeService timeService,
                 StreamVideoLowLevelClient lowLevelClient,
-                IStreamClientConfig config, INetworkMonitor networkMonitor)
+                StreamClientConfig config, INetworkMonitor networkMonitor)
                 : base(sfuWebSocketFactory, httpClientFactory, logs, serializer,
                     timeService, lowLevelClient, config, networkMonitor)
             {

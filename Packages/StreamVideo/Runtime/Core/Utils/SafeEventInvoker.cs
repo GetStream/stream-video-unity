@@ -1,6 +1,5 @@
 using System;
 using StreamVideo.Core.DeviceManagers;
-using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.Models;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.StatefulModels.Tracks;
@@ -103,6 +102,26 @@ namespace StreamVideo.Core.Utils
                 try
                 {
                     ((CallHandler)subscriber).Invoke(call);
+                }
+                catch (Exception e)
+                {
+                    LogHandlerException(logs, e);
+                }
+            }
+        }
+
+        public static void SafeInvoke(this CallLeftHandler handler, IStreamCall call, CallLeaveReason reason, ILogs logs)
+        {
+            if (handler == null)
+            {
+                return;
+            }
+
+            foreach (var subscriber in handler.GetInvocationList())
+            {
+                try
+                {
+                    ((CallLeftHandler)subscriber).Invoke(call, reason);
                 }
                 catch (Exception e)
                 {

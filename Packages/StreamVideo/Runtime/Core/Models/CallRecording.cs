@@ -10,13 +10,17 @@ namespace StreamVideo.Core.Models
     /// </summary>
     public sealed class CallRecording
     {
+        internal CallRecording()
+        {
+        }
+
         public string Filename { get; private set; }
 
         public string Url { get; private set; }
 
         public DateTimeOffset StartTime { get; private set; }
 
-        public DateTimeOffset EndTime { get; private set; }
+        public DateTimeOffset? EndTime { get; private set; }
 
         internal static CallRecording FromDto(CallRecordingInternalDTO dto)
         {

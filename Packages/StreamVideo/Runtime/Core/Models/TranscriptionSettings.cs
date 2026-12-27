@@ -7,6 +7,10 @@ namespace StreamVideo.Core.Models
 {
     public sealed class TranscriptionSettings : IStateLoadableFrom<TranscriptionSettingsResponseInternalDTO, TranscriptionSettings>
     {
+        internal TranscriptionSettings()
+        {
+        }
+
         public ClosedCaptionMode ClosedCaptionMode { get; private set;}
 
         public TranscriptionSettingsMode Mode { get; private set;}

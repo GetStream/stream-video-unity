@@ -17,5 +17,7 @@
         object DeserializeObject(string serializedObj);
 
         TTargetType TryConvertTo<TTargetType>(object serializedObj);
+
+        bool TryConvertTo<TTargetType>(object serializedObj, out TTargetType value);
     }
 }

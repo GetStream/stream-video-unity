@@ -118,6 +118,26 @@ namespace StreamVideo.Core.State.Caches
             return true;
         }
 
+        public void Clear()
+        {
+            if (_statefulModels.Count == 0 && _statefulModelById.Count == 0)
+            {
+                return;
+            }
+
+            var snapshot = _statefulModels.ToArray();
+            _statefulModels.Clear();
+            _statefulModelById.Clear();
+
+            for (var i = 0; i < snapshot.Length; i++)
+            {
+                if (snapshot[i] is IDisposable disposable)
+                {
+                    disposable.Dispose();
+                }
+            }
+        }
+
         internal delegate TStatefulModel ConstructorHandler(string uniqueId);
 
         internal CacheRepository(ConstructorHandler constructor, ICache cache)

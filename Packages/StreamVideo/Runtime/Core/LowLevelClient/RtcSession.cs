@@ -42,13 +42,7 @@ using StreamVideo.Libs.NetworkMonitors;
 
 namespace StreamVideo.Core.LowLevelClient
 {
-    public delegate void ParticipantTrackChangedHandler(IStreamVideoCallParticipant participant, IStreamTrack track);
-
-    public delegate void ParticipantJoinedHandler(IStreamVideoCallParticipant participant);
-
-    public delegate void ParticipantLeftHandler(string sessionId, string userId);
-
-    public delegate void CallingStateChangedHandler(CallingState previousState, CallingState currentState);
+    internal delegate void CallingStateChangedHandler(CallingState previousState, CallingState currentState);
 
     //StreamTodo: Implement GeneratedApi.UpdateMuteStates
     //StreamTodo: Implement GeneratedApi.RestartIce
@@ -94,6 +88,8 @@ namespace StreamVideo.Core.LowLevelClient
         public event Action SfuDisconnected;
         
         public event CallingStateChangedHandler CallStateChanged;
+
+        internal event CallLeftHandler CallLeft;
 
         public bool PublisherAudioTrackIsEnabled
         {
@@ -390,7 +386,7 @@ namespace StreamVideo.Core.LowLevelClient
 
         public RtcSession(ISfuWebSocketFactory sfuWebSocketFactory, Func<IStreamCall, HttpClient> httpClientFactory,
             ILogs logs, ISerializer serializer, ITimeService timeService, StreamVideoLowLevelClient lowLevelClient,
-            IStreamClientConfig config, INetworkMonitor networkMonitor)
+            StreamClientConfig config, INetworkMonitor networkMonitor)
         {
             _httpClientFactory = httpClientFactory;
             _logs = logs;
@@ -424,7 +420,7 @@ namespace StreamVideo.Core.LowLevelClient
             StopScreenShareCapture(notifySfu: false);
             _screenShareController?.Dispose();
             _screenShareController = null;
-            StopAsync("Video Client is being disposed").LogIfFailed();
+            StopAsync("Video Client is being disposed", CallLeaveReason.ClientDisconnected).LogIfFailed();
 
             PublisherVideoTrackIsEnabledChanged -= OnBackgroundFilterVideoEnabledChanged;
             LocalPreview.FrameStateChanged -= OnLocalPreviewFrameStateChanged;
@@ -712,16 +708,16 @@ namespace StreamVideo.Core.LowLevelClient
             return new JoinCallRequestInternalDTO
             {
                 Create = data.Create,
-                Data = new CallRequestInternalDTO
-                {
-                    Custom = null,
-                    Members = null,
-                    SettingsOverride = null,
-
-                    //StreamTODO: check this, if we're just joining another call perhaps we shouldn't set this?
-                    StartsAt = DateTimeOffset.Now,
-                    Team = null
-                },
+                Data = data.Create
+                    ? new CallRequestInternalDTO
+                    {
+                        Custom = null,
+                        Members = null,
+                        SettingsOverride = null,
+                        StartsAt = null,
+                        Team = null
+                    }
+                    : null,
                 Location = locationHint,
                 MembersLimit = 0,
                 MigratingFrom = string.IsNullOrEmpty(data.MigratingFromSfu) ? null : data.MigratingFromSfu,
@@ -1425,10 +1421,12 @@ namespace StreamVideo.Core.LowLevelClient
             }
         }
 
-        public Task StopAsync(string reason = "") => StopAsync(reason, FinalStatsOnLeaveTimeoutMs);
+        public Task StopAsync(string reason = "", CallLeaveReason leaveReason = CallLeaveReason.Unknown)
+            => StopAsync(reason, FinalStatsOnLeaveTimeoutMs, leaveReason);
 
         /// <param name="finalStatsTimeoutMs">How long sending final stats may delay the leave request.</param>
-        internal Task StopAsync(string reason, int finalStatsTimeoutMs)
+        internal Task StopAsync(string reason, int finalStatsTimeoutMs,
+            CallLeaveReason leaveReason = CallLeaveReason.Unknown)
         {
             StopScreenShareCapture(notifySfu: false);
             if (UseNativeAudioBindings)
@@ -1469,13 +1467,7 @@ namespace StreamVideo.Core.LowLevelClient
                 return _ongoingStopTask ?? Task.CompletedTask;
             }
 
-            //StreamTODO: revise this. Right now StopAsync is always called on disconnect, perhaps we can leave it this way
-            // if (CallState != CallingState.Joined && CallState != CallingState.Joining)
-            // {
-            //     throw new InvalidOperationException(
-            //         "Tried to leave call that is not joined or joining. Current state: " + CallState);
-            // }
-
+            _pendingLeaveReason = leaveReason;
             CallState = CallingState.Leaving;
             _logs.InfoIfDebug("Leaving the call - cleanup session");
 
@@ -1548,29 +1540,38 @@ namespace StreamVideo.Core.LowLevelClient
             }
             finally
             {
-                // Before Left: a CallStateChanged subscriber may start a new join synchronously
+                var leavingCall = ActiveCall;
+                var leaveReason = _pendingLeaveReason;
+                _pendingLeaveReason = CallLeaveReason.Unknown;
+
+                // Clear all session state and detach filters BEFORE transitioning to Left and raising CallLeft,
+                // so a CallLeft subscriber can synchronously start a re-entrant JoinCallAsync.
                 _rejoinAttemptTimes.Clear();
                 _reconnectAnnouncedTracks.Clear();
                 ResetReconnectState();
 
-                // Set Left before clearing ActiveCall so that CallStateChanged subscribers
-                // can still access the call reference
-                CallState = CallingState.Left;
-                if (ActiveCall != null)
+                if (leavingCall != null)
                 {
-                    if (ActiveCall.Participants != null)
+                    if (leavingCall.Participants != null)
                     {
-                        foreach (StreamVideoCallParticipant participant in ActiveCall.Participants)
+                        foreach (StreamVideoCallParticipant participant in leavingCall.Participants)
                         {
                             participant.ReleaseMediaBindings();
                         }
                     }
 
-                    ActiveCall.DetachBackgroundFilterEvents();
+                    leavingCall.DetachBackgroundFilterEvents();
+                    leavingCall.ResetSessionStateForLeave();
                     ActiveCall = null;
                 }
 
                 BackgroundFilterController?.SetFilter(null);
+
+                CallState = CallingState.Left;
+                if (leavingCall != null)
+                {
+                    CallLeft?.Invoke(leavingCall, leaveReason);
+                }
             }
         }
 
@@ -2309,7 +2310,7 @@ namespace StreamVideo.Core.LowLevelClient
 
             try
             {
-                await StopAsync("Reconnect failed: " + reason);
+                await StopAsync("Reconnect failed: " + reason, CallLeaveReason.ConnectionFailed);
             }
             catch (Exception e)
             {
@@ -2364,7 +2365,7 @@ namespace StreamVideo.Core.LowLevelClient
         private readonly ISerializer _serializer;
         private readonly ILogs _logs;
         private readonly ITimeService _timeService;
-        private readonly IStreamClientConfig _config;
+        private readonly StreamClientConfig _config;
         private readonly Func<IStreamCall, HttpClient> _httpClientFactory;
         private readonly WebRtcStatsSender _statsSender;
         private readonly VideoAudioSyncBenchmark _videoAudioSyncBenchmark;
@@ -2394,6 +2395,7 @@ namespace StreamVideo.Core.LowLevelClient
 
         private HttpClient _httpClient;
         private CallingState _callState;
+        private CallLeaveReason _pendingLeaveReason;
 
         private ICache _cache;
 
@@ -4236,7 +4238,7 @@ namespace StreamVideo.Core.LowLevelClient
                     break;
                 case WebsocketReconnectStrategy.Disconnect:
                     _logs.WarningIfDebug("SFU instructed to disconnect");
-                    StopAsync("SFU instructed to disconnect").LogIfFailed();
+                    StopAsync("SFU instructed to disconnect", CallLeaveReason.ConnectionFailed).LogIfFailed();
                     break;
                 case WebsocketReconnectStrategy.Fast:
                 case WebsocketReconnectStrategy.Rejoin:
@@ -4433,17 +4435,33 @@ namespace StreamVideo.Core.LowLevelClient
             TryAssignPendingTracks(participant?.TrackLookupPrefix);
         }
 
-        private void OnSfuWebSocketOnCallEnded()
+        private void OnSfuWebSocketOnCallEnded(StreamVideo.v1.Sfu.Events.CallEnded callEndedEvent)
         {
-            _sfuTracer?.Trace(PeerConnectionTraceKey.CallEnded, null);
+            _sfuTracer?.Trace(PeerConnectionTraceKey.CallEnded, callEndedEvent);
 
             if (CallState == CallingState.Left)
             {
                 return;
             }
 
-            _logs.WarningIfDebug("Call ended by SFU, leaving call");
-            StopAsync("Call ended by SFU").LogIfFailed();
+            var leaveReason = MapSfuCallEndedReason(callEndedEvent?.Reason ?? CallEndedReason.Unspecified);
+            _logs.WarningIfDebug($"Call ended by SFU (reason: {callEndedEvent?.Reason}), leaving call");
+            StopAsync("Call ended by SFU", leaveReason).LogIfFailed();
+        }
+
+        private static CallLeaveReason MapSfuCallEndedReason(CallEndedReason reason)
+        {
+            switch (reason)
+            {
+                case CallEndedReason.Kicked:
+                    return CallLeaveReason.Kicked;
+                case CallEndedReason.Ended:
+                case CallEndedReason.LiveEnded:
+                case CallEndedReason.SessionEnded:
+                case CallEndedReason.Unspecified:
+                default:
+                    return CallLeaveReason.CallEndedByServer;
+            }
         }
 
         private Task<TResponse> RpcCallAsync<TRequest, TResponse>(TRequest request,

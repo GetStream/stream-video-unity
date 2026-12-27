@@ -74,25 +74,6 @@ namespace StreamVideo.Tests.Runtime
             public int Cost { get; set; }
             public Dictionary<string, int> Attributes { get; set; }
         }
-        
-        [UnityTest]
-        public IEnumerator When_setting_participant_custom_data_expect_custom_data_set()
-            => ConnectAndExecute(When_setting_participant_custom_data_expect_custom_data_set_Async);
-
-        private async Task When_setting_participant_custom_data_expect_custom_data_set_Async(ITestClient client)
-        {
-            var streamCall = await client.JoinRandomCallAsync();
-            var participant = streamCall.Participants.FirstOrDefault();
-            Assert.NotNull(participant);
-            
-            await participant.CustomData.SetAsync("position", new Vector3(1, 2, 3));
-            
-            // Wait for WS event
-            await WaitForConditionAsync(() => participant.CustomData.ContainsKey("position"));
-            
-            var position = participant.CustomData.Get<Vector3>("position");
-            Assert.AreEqual(new Vector3(1, 2, 3), position);
-        }
     }
 }
 #endif

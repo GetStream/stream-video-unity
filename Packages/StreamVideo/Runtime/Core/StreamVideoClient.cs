@@ -75,23 +75,36 @@ namespace StreamVideo.Core
         VoiceCommunication = 2
     }
 
+    /// <summary>
+    /// Reason why the local user left the active call.
+    /// </summary>
+    public enum CallLeaveReason
+    {
+        Unknown,
+        UserLeft,
+        CallEndedByServer,
+        Kicked,
+        ConnectionFailed,
+        ClientDisconnected,
+    }
+
     public delegate void CallHandler(IStreamCall call);
+
+    public delegate void CallLeftHandler(IStreamCall call, CallLeaveReason reason);
 
     public delegate void ConnectHandler(IStreamVideoUser localUser);
 
     public delegate void DisconnectedHandler(DisconnectReason reason);
 
-    public class StreamVideoClient : IStreamVideoClient, IInternalStreamVideoClient, IStreamClientCoroutineHost
+    public sealed class StreamVideoClient : IStreamVideoClient, IInternalStreamVideoClient, IStreamClientCoroutineHost
     {
         public event ConnectHandler Connected;
 
         public event DisconnectedHandler Disconnected;
 
-        public event CallHandler CallStarted;
+        public event CallHandler CallJoined;
         public event CallHandler CallLeaving;
-
-        //StreamTodo: not sure if this should pass instance because we want to destroy call instance when the call is over??
-        public event CallHandler CallEnded;
+        public event CallLeftHandler CallLeft;
 
         public IStreamVideoUser LocalUser { get; private set; }
         public IStreamCall ActiveCall => InternalLowLevelClient.RtcSession.ActiveCall;
@@ -104,7 +117,7 @@ namespace StreamVideo.Core
         /// <summary>
         /// Use this method to create the Video Client. You should have only one instance of this class
         /// </summary>
-        public static IStreamVideoClient CreateDefaultClient(IStreamClientConfig config = default)
+        public static IStreamVideoClient CreateDefaultClient(StreamClientConfig config = default)
         {
             var factory = new StreamDependenciesFactory();
 
@@ -145,11 +158,21 @@ namespace StreamVideo.Core
         public async Task<IStreamCall> GetCallAsync(StreamCallType callType, string callId,
             CancellationToken cancellationToken)
         {
+            ThrowIfDisposed();
+
             //StreamTodo: validate input
             var sessionGeneration = Volatile.Read(ref _watchSessionGeneration);
-            var callData
-                = await InternalLowLevelClient.InternalVideoClientApi.GetCallAsync(callType, callId,
+            GetCallResponseInternalDTO callData;
+            try
+            {
+                callData = await InternalLowLevelClient.InternalVideoClientApi.GetCallAsync(callType, callId,
                     new GetOrCreateCallRequestInternalDTO(), cancellationToken);
+            }
+            catch (StreamApiException e) when (IsNotFoundError(e))
+            {
+                return null;
+            }
+
             if (sessionGeneration != Volatile.Read(ref _watchSessionGeneration) || Volatile.Read(ref _disposed) != 0)
             {
                 return null;
@@ -170,6 +193,8 @@ namespace StreamVideo.Core
         public async Task<IStreamCall> GetOrCreateCallAsync(StreamCallType callType, string callId,
             CancellationToken cancellationToken)
         {
+            ThrowIfDisposed();
+
             //StreamTodo: validate input
             var sessionGeneration = Volatile.Read(ref _watchSessionGeneration);
             var callData
@@ -189,29 +214,28 @@ namespace StreamVideo.Core
             return call;
         }
 
-        public Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId, bool create, bool ring,
-            bool notify)
-            => JoinCallAsync(callType, callId, create, ring, notify, CancellationToken.None);
+        public Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId)
+            => JoinCallAsync(callType, callId, options: null, CancellationToken.None);
 
-        //StreamTodo: if ring and notify can't be both true then perhaps enum NotifyMode.Ring, NotifyMode.Notify?
-        //StreamTodo: add CreateCallOptions
-        public Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId, bool create, bool ring,
-            bool notify, CancellationToken cancellationToken)
-            => JoinCallAsync(callType, callId, create, ring, notify, options: null, cancellationToken);
+        public Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId,
+            CancellationToken cancellationToken)
+            => JoinCallAsync(callType, callId, options: null, cancellationToken);
 
-        public Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId, bool create, bool ring,
-            bool notify, JoinCallOptions options)
-            => JoinCallAsync(callType, callId, create, ring, notify, options, CancellationToken.None);
+        public Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId, JoinCallOptions options)
+            => JoinCallAsync(callType, callId, options, CancellationToken.None);
 
-        public async Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId, bool create, bool ring,
-            bool notify, JoinCallOptions options, CancellationToken cancellationToken)
+        public async Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId,
+            JoinCallOptions options, CancellationToken cancellationToken)
         {
+            ThrowIfDisposed();
             _videoDeviceManager?.SyncCapturePermissionState();
             _audioDeviceManager?.SyncCapturePermissionState();
+            var create = options != null && options.Create;
             var hint = options != null && options.HintHighScaleLivestreamPublisher;
-            var joinCallData = new JoinCallData(callType, callId, create, ring, notify, string.Empty, null, hint);
+            var joinCallData = new JoinCallData(callType, callId, create, ring: false, notify: false,
+                string.Empty, null, hint);
             await InternalLowLevelClient.StartCallSessionAsync(joinCallData, cancellationToken);
-            CallStarted.SafeInvoke(ActiveCall, _logs);
+            CallJoined.SafeInvoke(ActiveCall, _logs);
             return ActiveCall;
         }
 
@@ -224,6 +248,8 @@ namespace StreamVideo.Core
 
             ClearWatchedCalls();
             ReleaseAllParticipantMediaBindings();
+            _cache.Clear();
+            LocalUser = null;
             _backgroundAudio.Dispose();
             CapturePermissionRequests.CancelPending();
             _captureCoroutineRunner = null;
@@ -247,6 +273,8 @@ namespace StreamVideo.Core
         public async Task<IStreamVideoUser> ConnectUserAsync(AuthCredentials credentials,
             CancellationToken cancellationToken)
         {
+            ThrowIfDisposed();
+
             if (!credentials.IsAnyEmpty())
             {
                 ClearWatchedCallsIfSwitchingUser(credentials.ApiKey, credentials.UserId);
@@ -262,6 +290,8 @@ namespace StreamVideo.Core
         public async Task<IStreamVideoUser> ConnectUserAsync(string apiKey, string userId,
             ITokenProvider tokenProvider, CancellationToken cancellationToken)
         {
+            ThrowIfDisposed();
+
             if (tokenProvider != null && !string.IsNullOrEmpty(apiKey) && !string.IsNullOrEmpty(userId))
             {
                 ClearWatchedCallsIfSwitchingUser(apiKey, userId);
@@ -474,10 +504,20 @@ namespace StreamVideo.Core
 
         private bool RunsMobileApplicationPause => IsMobilePlayer || _runMobilePauseForTests;
 
-        public Task DisconnectAsync()
+        public async Task DisconnectAsync()
         {
+            ThrowIfDisposed();
             ClearWatchedCalls();
-            return InternalLowLevelClient.DisconnectAsync();
+            try
+            {
+                await InternalLowLevelClient.DisconnectAsync();
+            }
+            finally
+            {
+                ReleaseAllParticipantMediaBindings();
+                _cache.Clear();
+                LocalUser = null;
+            }
         }
 
         void IInternalStreamVideoClient.
@@ -526,31 +566,36 @@ namespace StreamVideo.Core
         // }
 
         public async Task<QueryCallsResult> QueryCallsAsync(IEnumerable<IFieldFilterRule> filters = null,
-            CallSort sort = null, int limit = 25, string prev = null, string next = null, bool watch = false)
+            CallSort sort = null, int limit = 25, string prev = null, string next = null)
         {
+            ThrowIfDisposed();
             var request = new QueryCallsRequestInternalDTO
             {
-                FilterConditions = filters?.Select(_ => _.GenerateFilterEntry()).ToDictionary(x => x.Key, x => x.Value),
+                FilterConditions = FieldFilterRule.BuildFilterConditions(filters),
                 Limit = limit,
                 Next = next,
                 Prev = prev,
                 Sort = sort?.ToSortParamRequestList(),
-                Watch = watch
+                Watch = false
             };
 
             var response = await InternalLowLevelClient.InternalVideoClientApi.QueryCallsAsync(request);
             if (response == null || response.Calls == null || response.Calls.Count == 0)
             {
-                return new QueryCallsResult();
+                return new QueryCallsResult(null, next: response?.Next, prev: response?.Prev);
             }
 
-            var calls = new List<IStreamCall>();
+            var calls = new List<IStreamCall>(response.Calls.Count);
             foreach (var callDto in response.Calls)
             {
-                _cache.TryCreateOrUpdate(callDto);
+                var call = _cache.TryCreateOrUpdate(callDto);
+                if (call != null)
+                {
+                    calls.Add(call);
+                }
             }
 
-            return new QueryCallsResult(calls, response.Prev, response.Next);
+            return new QueryCallsResult(calls, next: response.Next, prev: response.Prev);
         }
 
         public void GetAudioProcessingModuleConfig(out bool enabled, out bool echoCancellationEnabled,
@@ -614,7 +659,7 @@ namespace StreamVideo.Core
             try
             {
                 var stopTask = StartDestroyTask(() => InternalLowLevelClient.RtcSession.StopAsync(
-                    "Video Client is being disposed", DestroyFinalStatsTimeoutMs));
+                    "Video Client is being disposed", DestroyFinalStatsTimeoutMs, CallLeaveReason.ClientDisconnected));
                 var disconnectTask = StartDestroyTask(DisconnectAsync);
                 PumpUntil(pump, () => stopTask.IsCompleted && disconnectTask.IsCompleted, DestroyDisconnectTimeoutMs);
                 LogDestroyTaskFailure(stopTask);
@@ -649,7 +694,25 @@ namespace StreamVideo.Core
 
         StreamVideoLowLevelClient IInternalStreamVideoClient.InternalLowLevelClient => InternalLowLevelClient;
 
-        Task IInternalStreamVideoClient.LeaveCallAsync(IStreamCall call) => LeaveCallAsync(call);
+        string IInternalStreamVideoClient.LocalUserId
+            => LocalUser?.Id ?? ((IAuthProvider)InternalLowLevelClient)?.UserId;
+
+        int IInternalStreamVideoClient.SessionGeneration => Volatile.Read(ref _watchSessionGeneration);
+
+        bool IInternalStreamVideoClient.IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+        void IInternalStreamVideoClient.ThrowIfHandleInvalid(int handleSessionGeneration)
+        {
+            ThrowIfDisposed();
+            if (handleSessionGeneration != Volatile.Read(ref _watchSessionGeneration))
+            {
+                throw new InvalidOperationException(
+                    "This handle belongs to a previous client session and is no longer valid.");
+            }
+        }
+
+        Task IInternalStreamVideoClient.LeaveCallAsync(IStreamCall call)
+            => LeaveCallAsync(call, CallLeaveReason.UserLeft);
 
         // Leaving the call will be triggered by the received `call.ended` event
         async Task IInternalStreamVideoClient.EndCallAsync(IStreamCall call)
@@ -748,19 +811,6 @@ namespace StreamVideo.Core
                     RemoveMembers = removeUsers,
                 });
 
-        Task IInternalStreamVideoClient.SetParticipantCustomDataAsync(IStreamVideoCallParticipant participant,
-            Dictionary<string, object> internalCustomData)
-        {
-            var activeCall = InternalLowLevelClient.RtcSession.ActiveCall;
-            if (activeCall == null)
-            {
-                throw new InvalidOperationException(
-                    "Tried to set custom data for a participant but there is no active call session.");
-            }
-
-            return activeCall.UploadParticipantCustomDataAsync(participant, internalCustomData);
-        }
-
 #if STREAM_DEBUG_ENABLED
         public Task SendDebugLogs(string callId, string participantId)
             => _feedbackReporter?.SendCallReport(callId, participantId) ?? Task.CompletedTask;
@@ -776,7 +826,7 @@ namespace StreamVideo.Core
         private ulong? _audioDeviceCheckBaseline;
         private int _audioDeviceRestartAttempts;
         private bool _runMobilePauseForTests;
-        private readonly IStreamClientConfig _config;
+        private readonly StreamClientConfig _config;
         private MonoBehaviour _captureCoroutineRunner;
 
         private const int DestroyDisconnectTimeoutMs = 1000;
@@ -846,7 +896,7 @@ namespace StreamVideo.Core
             }
         }
 
-        private async Task LeaveCallAsync(IStreamCall call)
+        private async Task LeaveCallAsync(IStreamCall call, CallLeaveReason leaveReason)
         {
             try
             {
@@ -869,7 +919,10 @@ namespace StreamVideo.Core
                     return;
                 }
 
-                await InternalLowLevelClient.RtcSession.StopAsync("User is leaving the call");
+                var stopReason = leaveReason == CallLeaveReason.CallEndedByServer
+                    ? "Call ended by server"
+                    : "User is leaving the call";
+                await InternalLowLevelClient.RtcSession.StopAsync(stopReason, leaveReason);
             }
             catch (Exception e)
             {
@@ -879,7 +932,7 @@ namespace StreamVideo.Core
 
         internal StreamVideoClient(IWebsocketClient coordinatorWebSocket, Func<IWebsocketClient> webSocketFactory,
             IHttpClient httpClient, ISerializer serializer, ITimeService timeService, INetworkMonitor networkMonitor,
-            IApplicationInfo applicationInfo, ILogs logs, IStreamClientConfig config,
+            IApplicationInfo applicationInfo, ILogs logs, StreamClientConfig config,
             Func<StreamVideoLowLevelClient, RtcSession> rtcSessionFactory = null)
         {
             _logs = logs ?? throw new ArgumentNullException(nameof(logs));
@@ -953,10 +1006,8 @@ namespace StreamVideo.Core
             lowLevelClient.Connected += InternalLowLevelClientOnConnected;
 
             lowLevelClient.Disconnected += OnLowLevelClientDisconnected;
-            lowLevelClient.SfuDisconnected += OnLowLevelClientSfuDisconnected;
-            lowLevelClient.RtcSession.PeerConnectionDisconnectedDuringSession
-                += OnRtcPeerConnectionDisconnectedDuringSession;
             lowLevelClient.RtcSession.CallStateChanged += OnRtcCallStateChanged;
+            lowLevelClient.RtcSession.CallLeft += OnRtcCallLeft;
         }
 
         private void UnsubscribeFrom(StreamVideoLowLevelClient lowLevelClient)
@@ -997,11 +1048,8 @@ namespace StreamVideo.Core
             lowLevelClient.Connected -= InternalLowLevelClientOnConnected;
 
             lowLevelClient.Disconnected -= OnLowLevelClientDisconnected;
-            lowLevelClient.SfuDisconnected -= OnLowLevelClientSfuDisconnected;
-
-            lowLevelClient.RtcSession.PeerConnectionDisconnectedDuringSession
-                -= OnRtcPeerConnectionDisconnectedDuringSession;
             lowLevelClient.RtcSession.CallStateChanged -= OnRtcCallStateChanged;
+            lowLevelClient.RtcSession.CallLeft -= OnRtcCallLeft;
         }
 
         private void InternalLowLevelClientOnConnected()
@@ -1049,6 +1097,8 @@ namespace StreamVideo.Core
                 return;
             }
 
+            call.NotifyEnded();
+
             var activeOrJoiningCid = CurrentOrJoiningCallCid;
             if (activeOrJoiningCid == null || call.Cid != activeOrJoiningCid)
             {
@@ -1057,7 +1107,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            call.LeaveAsync().LogIfFailed();
+            LeaveCallAsync(call, CallLeaveReason.CallEndedByServer).LogIfFailed();
         }
 
         private void OnInternalCallAcceptedEvent(CallAcceptedEventInternalDTO eventData)
@@ -1136,23 +1186,12 @@ namespace StreamVideo.Core
 
         private void OnInternalUpdatedCallPermissionsEvent(UpdatedCallPermissionsEventInternalDTO eventData)
         {
-            if (!AssertCidMatch(eventData.CallCid, ActiveCall?.Cid))
-            {
-                return;
-            }
-
-            //StreamTOdo: event has `User` field that is not being used. Check other events. We should parse all data from the events to update the state.
-            InternalLowLevelClient.RtcSession.ActiveCall.UpdateOwnCapabilitiesFrom(eventData);
+            TryGetCallForSessionUpdate(eventData?.CallCid)?.UpdateOwnCapabilitiesFrom(eventData);
         }
 
         private void OnInternalCallReactionEvent(CallReactionEventInternalDTO eventData)
         {
-            if (!AssertCidMatch(eventData.CallCid, ActiveCall?.Cid))
-            {
-                return;
-            }
-
-            InternalLowLevelClient.RtcSession.ActiveCall.InternalHandleCallRecordingStartedEvent(eventData);
+            TryGetCallForSessionUpdate(eventData?.CallCid)?.InternalHandleCallReactionEvent(eventData);
         }
 
         private void OnInternalCallRecordingStartedEvent(CallRecordingStartedEventInternalDTO eventData)
@@ -1179,7 +1218,7 @@ namespace StreamVideo.Core
         private void OnInternalCallRecordingFailedEvent(CallRecordingFailedEventInternalDTO eventData)
         {
             var call = TryGetCachedCall(eventData.CallCid);
-            call?.NotifyRecordingFailed();
+            call?.ApplyRecordingFailed();
         }
 
         private void OnInternalBlockedUserEvent(BlockedUserEventInternalDTO eventData)
@@ -1259,22 +1298,17 @@ namespace StreamVideo.Core
 
         private void OnInternalCustomVideoEvent(CustomVideoEventInternalDTO eventData)
         {
-            var activeCall = InternalLowLevelClient.RtcSession.ActiveCall;
-            if (activeCall == null || activeCall.Cid != eventData.CallCid)
+            var call = TryGetCallForSessionUpdate(eventData?.CallCid);
+            if (call == null)
             {
                 return;
             }
 
-            var callEvent = new CallEvent();
-            var loadable = (IStateLoadableFrom<CustomVideoEventInternalDTO, CallEvent>)callEvent;
+            var callEvent = new CustomCallEvent();
+            var loadable = (IStateLoadableFrom<CustomVideoEventInternalDTO, CustomCallEvent>)callEvent;
             loadable.LoadFromDto(eventData, _cache);
 
-            activeCall.NotifyCallEventReceived(callEvent);
-        }
-
-        private void OnRtcPeerConnectionDisconnectedDuringSession()
-        {
-            Disconnected.SafeInvoke(DisconnectReason.VideoServerDisconnected, _logs);
+            call.NotifyCallEventReceived(callEvent);
         }
 
         private void OnRtcCallStateChanged(CallingState previousState, CallingState newState)
@@ -1283,26 +1317,39 @@ namespace StreamVideo.Core
 
             if (newState == CallingState.Leaving)
             {
-                UntrackWatchedCall(ActiveCall?.Cid);
+                var leavingCall = ActiveCall;
+                UntrackWatchedCall(leavingCall?.Cid);
                 _iosFramesAtPause = null;
                 CancelAudioDeviceCheck();
-                CallLeaving.SafeInvoke(ActiveCall, _logs);
-            }
-            if (newState == CallingState.Left)
-            {
-                UntrackWatchedCall(ActiveCall?.Cid);
-                CallEnded.SafeInvoke(ActiveCall, _logs);
+                if (leavingCall != null)
+                {
+                    CallLeaving.SafeInvoke(leavingCall, _logs);
+                }
             }
         }
 
-        private void OnLowLevelClientSfuDisconnected()
-            => Disconnected.SafeInvoke(DisconnectReason.SfuWsDisconnected, _logs);
+        private void OnRtcCallLeft(IStreamCall call, CallLeaveReason reason)
+        {
+            UntrackWatchedCall(call?.Cid);
+            if (call != null)
+            {
+                CallLeft.SafeInvoke(call, reason, _logs);
+            }
+        }
 
         private void OnLowLevelClientDisconnected()
         {
             _lastConnectedConnectionId = null;
             Interlocked.Increment(ref _watchConnectionGeneration);
             Disconnected.SafeInvoke(DisconnectReason.CoordinatorWsDisconnected, _logs);
+        }
+
+        private void ThrowIfDisposed()
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                throw new ObjectDisposedException(nameof(StreamVideoClient));
+            }
         }
 
         private bool IsWatchSessionActive()
@@ -1325,7 +1372,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            if (call.EndedAt != default)
+            if (call.EndedAt.HasValue)
             {
                 _watchedCallCids.Remove(call.Cid);
                 return;
@@ -1355,6 +1402,9 @@ namespace StreamVideo.Core
             if (hasPreviousUser && (authProvider.UserId != userId || authProvider.ApiKey != apiKey))
             {
                 ClearWatchedCalls();
+                ReleaseAllParticipantMediaBindings();
+                _cache.Clear();
+                LocalUser = null;
             }
         }
 
@@ -1395,8 +1445,17 @@ namespace StreamVideo.Core
             }
 
             var userId = ((IAuthProvider)InternalLowLevelClient).UserId;
-            var response = await InternalLowLevelClient.InternalVideoClientApi.GetCallAsync(
-                callType, callId, new GetOrCreateCallRequestInternalDTO(), CancellationToken.None);
+            GetCallResponseInternalDTO response;
+            try
+            {
+                response = await InternalLowLevelClient.InternalVideoClientApi.GetCallAsync(
+                    callType, callId, new GetOrCreateCallRequestInternalDTO(), CancellationToken.None);
+            }
+            catch (StreamApiException e) when (IsNotFoundError(e))
+            {
+                UntrackWatchedCall(cid);
+                return;
+            }
 
             if (connectionGeneration != Volatile.Read(ref _watchConnectionGeneration) ||
                 Volatile.Read(ref _disposed) != 0 ||
@@ -1416,7 +1475,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            if (call.EndedAt != default)
+            if (call.EndedAt.HasValue)
             {
                 UntrackWatchedCall(cid);
             }
@@ -1427,6 +1486,10 @@ namespace StreamVideo.Core
                 call.NotifyLiveStarted();
             }
         }
+
+        private static bool IsNotFoundError(StreamApiException exception)
+            => exception != null && (exception.StatusCode == StreamApiException.NotFoundHttpStatusCode ||
+                                     exception.Code == StreamApiException.NotFoundStreamCode);
 
         private static bool TryParseCid(string cid, out StreamCallType callType, out string callId)
         {
@@ -1489,7 +1552,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            call.LeaveAsync().LogIfFailed();
+            LeaveCallAsync(call, CallLeaveReason.CallEndedByServer).LogIfFailed();
         }
 
         private static GoLiveRequestInternalDTO ToGoLiveRequest(GoLiveOptions options)

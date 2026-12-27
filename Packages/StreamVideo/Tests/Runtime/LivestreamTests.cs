@@ -80,8 +80,7 @@ namespace StreamVideo.Tests.Runtime
             StreamApiException error = null;
             try
             {
-                await viewer.Client.JoinCallAsync(StreamCallType.Livestream, hostCall.Id, create: false, ring: false,
-                    notify: false);
+                await viewer.Client.JoinCallAsync(StreamCallType.Livestream, hostCall.Id);
             }
             catch (StreamApiException e)
             {
@@ -124,8 +123,7 @@ namespace StreamVideo.Tests.Runtime
             var watched = await viewer.Client.GetCallAsync(StreamCallType.Livestream, callId);
             var countBefore = watched.ParticipantCount?.Total ?? 0;
 
-            await host.Client.JoinCallAsync(StreamCallType.Livestream, callId, create: false, ring: false,
-                notify: false);
+            await host.Client.JoinCallAsync(StreamCallType.Livestream, callId);
 
             await WaitForConditionAsync(() => (watched.ParticipantCount?.Total ?? 0) > countBefore, timeoutMs: 15000);
             Assert.That(watched.ParticipantCount.Total, Is.GreaterThan(countBefore),
@@ -201,8 +199,7 @@ namespace StreamVideo.Tests.Runtime
             var hostCall = await JoinLivestreamAsHostAsync(host);
             await hostCall.GoLiveAsync();
 
-            var viewerCall = await viewer.Client.JoinCallAsync(StreamCallType.Livestream, hostCall.Id, create: false,
-                ring: false, notify: false);
+            var viewerCall = await viewer.Client.JoinCallAsync(StreamCallType.Livestream, hostCall.Id);
             Assert.That(viewerCall, Is.Not.Null);
             Assert.That(viewer.Client.ActiveCall, Is.Not.Null);
 
@@ -218,8 +215,7 @@ namespace StreamVideo.Tests.Runtime
             host.Client.VideoDeviceManager.SelectDevice(cameraDevice, enable: true);
             await hostCall.GoLiveAsync();
 
-            var viewerCall = await viewer.Client.JoinCallAsync(StreamCallType.Livestream, hostCall.Id, create: false,
-                ring: false, notify: false);
+            var viewerCall = await viewer.Client.JoinCallAsync(StreamCallType.Livestream, hostCall.Id);
 
             await WaitForConditionAsync(() =>
             {
@@ -260,8 +256,7 @@ namespace StreamVideo.Tests.Runtime
         {
             var hostCall = await JoinLivestreamAsHostAsync(host);
             await hostCall.GoLiveAsync();
-            await viewer.Client.JoinCallAsync(StreamCallType.Livestream, hostCall.Id, create: false, ring: false,
-                notify: false);
+            await viewer.Client.JoinCallAsync(StreamCallType.Livestream, hostCall.Id);
 
             await hostCall.StopLiveAsync();
             Assert.That(hostCall.Backstage, Is.True, "StopLiveAsync must apply the response so Backstage is true.");
@@ -394,8 +389,7 @@ namespace StreamVideo.Tests.Runtime
         private static async Task<IStreamCall> JoinLivestreamAsHostAsync(ITestClient host)
         {
             var callId = Guid.NewGuid().ToString();
-            return await host.Client.JoinCallAsync(StreamCallType.Livestream, callId, create: true, ring: false,
-                notify: false);
+            return await host.Client.JoinCallAsync(StreamCallType.Livestream, callId, new JoinCallOptions { Create = true });
         }
     }
 }

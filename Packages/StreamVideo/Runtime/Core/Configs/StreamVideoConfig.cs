@@ -1,6 +1,9 @@
 ﻿namespace StreamVideo.Core.Configs
 {
-    public class StreamVideoConfig : IStreamVideoConfig
+    /// <summary>
+    /// Configuration for video streaming.
+    /// </summary>
+    public sealed class StreamVideoConfig
     {
         public VideoResolution DefaultParticipantVideoResolution { get; set; } = VideoResolution.Res_1080p;
     }

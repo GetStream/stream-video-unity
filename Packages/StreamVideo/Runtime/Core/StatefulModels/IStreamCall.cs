@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.Models;
 using StreamVideo.Core.Models.Sfu;
 using StreamVideo.Core.QueryBuilders.Filters;
@@ -14,8 +13,9 @@ namespace StreamVideo.Core.StatefulModels
 {
     /// <summary>
     /// Represents a call session where participants can share audio and video streams.
+    /// This interface is SDK-implemented (consumer-only); 1.x releases may add members.
     /// </summary>
-    public interface IStreamCall : IStreamStatefulModel, IHasCustomData
+    public interface IStreamCall : IHasCustomData
     {
         /// <summary>
         /// A new participant joined the call
@@ -38,7 +38,9 @@ namespace StreamVideo.Core.StatefulModels
         event DominantSpeakerChangedHandler DominantSpeakerChanged;
 
         /// <summary>
-        /// Notifies that a call participant added a reaction to this call
+        /// Notifies that a user added a reaction to this call.
+        /// Check <see cref="Reaction.User"/> for the sender; the <c>participant</c> argument may be <c>null</c>
+        /// if the sender is not currently in <see cref="Participants"/> (for example on a watched call or truncated roster).
         /// </summary>
         event CallReactionAddedHandler ReactionAdded;
         
@@ -83,7 +85,7 @@ namespace StreamVideo.Core.StatefulModels
         event Action<CallRecording> RecordingReady;
 
         /// <summary>
-        /// Recording failed.
+        /// Recording failed. Raised after <see cref="Recording"/> is set to <c>false</c>.
         /// </summary>
         event Action RecordingFailed;
         
@@ -93,14 +95,20 @@ namespace StreamVideo.Core.StatefulModels
         event Action SortedParticipantsUpdated;
         
         /// <summary>
-        /// Event fired when a call event is received
+        /// Event fired when a custom call event is received.
         /// </summary>
-        event Action<CallEvent> EventReceived;
+        event Action<CustomCallEvent> CustomEventReceived;
         
         /// <summary>
         /// Event fired when call data was updated
         /// </summary>
         event Action Updated;
+
+        /// <summary>
+        /// Event fired when the server ended this call (via the coordinator <c>call.ended</c> event).
+        /// Raised for both watched calls and the active call after call state (including <see cref="EndedAt"/>) is updated.
+        /// </summary>
+        event Action Ended;
         
         /// <summary>
         /// Participants are users that are currently in the call. You can also get all users associated with the call via <see cref="Members"/>
@@ -213,14 +221,14 @@ namespace StreamVideo.Core.StatefulModels
         DateTimeOffset UpdatedAt { get; }
 
         /// <summary>
-        /// Date/time when the call will start
+        /// Date/time when the call is scheduled to start, or <c>null</c> if not set.
         /// </summary>
-        DateTimeOffset StartsAt { get; }
+        DateTimeOffset? StartsAt { get; }
 
         /// <summary>
-        /// Date/time when the call ended
+        /// Date/time when the call ended, or <c>null</c> if the call has not ended.
         /// </summary>
-        DateTimeOffset EndedAt { get; }
+        DateTimeOffset? EndedAt { get; }
 
         string Team { get; }
 
@@ -234,12 +242,19 @@ namespace StreamVideo.Core.StatefulModels
         CallEgress Egress { get; }
 
         /// <summary>
-        /// Leave the call without ending it. Other participants will remain connected. If you wish to end the call for all participants you can use the <see cref="EndAsync"/>
+        /// Leave the call without ending it. Other participants will remain connected.
+        /// Performs best-effort local cleanup and teardown without throwing on network or teardown errors;
+        /// safe to call when this call is not currently active (no-op).
+        /// If you wish to end the call for all participants you can use <see cref="EndAsync"/>.
         /// </summary>
         Task LeaveAsync();
 
         /// <summary>
-        /// End call for all participants. If you only want to leave the call without ending it for others you can use the <see cref="LeaveAsync"/>
+        /// Requests the server to end the call for all participants.
+        /// Local call teardown completes asynchronously when the server delivers the call-ended event
+        /// (raising <see cref="Ended"/> and <see cref="IStreamVideoClient.CallLeft"/> with
+        /// <see cref="CallLeaveReason.CallEndedByServer"/>).
+        /// If you only want to leave the call without ending it for others, use <see cref="LeaveAsync"/>.
         /// </summary>
         Task EndAsync();
 
@@ -319,20 +334,6 @@ namespace StreamVideo.Core.StatefulModels
         Task RevokePermissionsAsync(IEnumerable<OwnCapability> permissions, IStreamVideoUser user);
 
         Task RevokePermissionsAsync(IEnumerable<OwnCapability> permissions, IStreamVideoCallParticipant participant);
-
-        /// <summary>
-        /// Marks the incoming call as accepted.
-        /// This method should be used only for "ringing" call flows.
-        /// <see cref="StreamCall.JoinAsync"/> invokes this method automatically for you when joining a call.
-        /// </summary>
-        Task AcceptAsync();
-
-        /// <summary>
-        /// Marks the incoming call as rejected.
-        /// This method should be used only for "ringing" call flows.
-        /// <see cref="StreamCall.LeaveAsync"/> invokes this method automatically for you when you leave or reject this call.
-        /// </summary>
-        Task RejectAsync();
 
         Task StartHLSAsync();
 

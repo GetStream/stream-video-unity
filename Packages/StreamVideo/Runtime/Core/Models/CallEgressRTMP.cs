@@ -6,6 +6,10 @@ namespace StreamVideo.Core.Models
 {
     public sealed class CallEgressRTMP : IStateLoadableFrom<EgressRTMPResponseInternalDTO, CallEgressRTMP>
     {
+        internal CallEgressRTMP()
+        {
+        }
+
         public string Name { get; private set; }
 
         public string StreamKey { get; private set; }

@@ -6,6 +6,7 @@ using StreamVideo.Core;
 using StreamVideo.Core.Configs;
 using StreamVideo.Core.DeviceManagers;
 using StreamVideo.Core.Exceptions;
+using StreamVideo.Core.Models;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.ExampleProject.UIToolkit.Screens;
 using StreamVideo.ExampleProject.UIToolkit.Views;
@@ -204,8 +205,8 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
             try
             {
-                // The call screen is bound in OnCallStarted which is invoked before this call returns
-                await Client.JoinCallAsync(CallType, callId, create, ring: false, notify: false, cancellationToken);
+                // The call screen is bound in OnCallJoined which is invoked before this call returns
+                await Client.JoinCallAsync(CallType, callId, new JoinCallOptions { Create = create }, cancellationToken);
             }
             catch (OperationCanceledException)
             {
@@ -296,8 +297,8 @@ namespace StreamVideo.ExampleProject.UIToolkit
                 LogLevel = StreamLogLevel.All,
             });
 
-            Client.CallStarted += OnCallStarted;
-            Client.CallEnded += OnCallEnded;
+            Client.CallJoined += OnCallStarted;
+            Client.CallLeft += OnCallLeft;
 
             // Use a runtime copy so adjusting the UI scale does not modify the PanelSettings asset
             _uiDocument.panelSettings = Instantiate(_uiDocument.panelSettings);
@@ -373,8 +374,8 @@ namespace StreamVideo.ExampleProject.UIToolkit
                 return;
             }
 
-            Client.CallStarted -= OnCallStarted;
-            Client.CallEnded -= OnCallEnded;
+            Client.CallJoined -= OnCallStarted;
+            Client.CallLeft -= OnCallLeft;
 
             var client = Client;
             Client = null;
@@ -494,7 +495,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
             _callScreen.Bind(call);
         }
 
-        private void OnCallEnded(IStreamCall call)
+        private void OnCallLeft(IStreamCall call, CallLeaveReason reason)
         {
             Screen.sleepTimeout = SleepTimeout.SystemSetting;
             if (_callScreen.IsVisible)

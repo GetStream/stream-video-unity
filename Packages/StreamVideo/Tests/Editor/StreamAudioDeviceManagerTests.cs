@@ -28,6 +28,7 @@ namespace StreamVideo.Tests.Editor
         {
             _now = 0f;
             _hasActiveAudioTrack = true;
+            _hasCapturePermission = true;
             _errors = new List<AudioDeviceError>();
             _enabledChanges = new List<bool>();
             _clip = AudioClip.Create("test-mic", 48000, 1, 48000, false);
@@ -54,7 +55,8 @@ namespace StreamVideo.Tests.Editor
                 _logs,
                 _microphone,
                 () => _now,
-                () => _hasActiveAudioTrack);
+                () => _hasActiveAudioTrack,
+                hasCapturePermission: () => _hasCapturePermission);
 
             _manager.DeviceError += error => _errors.Add(error);
             _manager.IsEnabledChanged += enabled => _enabledChanges.Add(enabled);
@@ -363,6 +365,67 @@ namespace StreamVideo.Tests.Editor
                 "Tearing down the publisher track during pending start must not raise a device error.");
         }
 
+        [Test]
+        public void When_microphone_permission_is_denied_expect_enable_rejected_and_recording_not_started()
+        {
+            var device = new MicrophoneDeviceInfo("Denied Mic");
+            _microphone.Position = 256;
+            _manager.SelectDevice(device, enable: false);
+
+            _hasCapturePermission = false;
+            _manager.Enable();
+            _manager.SetEnabled(true);
+
+            Assert.That(_manager.HasCapturePermission, Is.False,
+                "HasCapturePermission must reflect the denied permission state.");
+            Assert.That(_manager.IsEnabled, Is.False,
+                "Enabling the microphone without capture permission must keep IsEnabled false.");
+            Assert.That(_rtcSession.PublisherAudioTrackIsEnabled, Is.False,
+                "RtcSession must not mark the publisher audio track enabled when permission is denied.");
+            Assert.That(_microphone.StartCallCount, Is.EqualTo(0),
+                "Microphone capture must not start when permission is denied.");
+            Assert.That(_enabledChanges, Is.Empty,
+                "IsEnabledChanged must not fire when enabling is rejected due to denied permission.");
+        }
+
+        [Test]
+        public void When_microphone_permission_is_denied_expect_select_device_with_enable_keeps_device_disabled()
+        {
+            var device = new MicrophoneDeviceInfo("Denied Mic");
+            _microphone.Position = 256;
+            _hasCapturePermission = false;
+
+            _manager.SelectDevice(device, enable: true);
+
+            Assert.That(_manager.SelectedDevice, Is.EqualTo(device),
+                "Selecting a valid device may still record the selected device.");
+            Assert.That(_manager.IsEnabled, Is.False,
+                "SelectDevice(enable: true) must keep IsEnabled false when microphone permission is denied.");
+            Assert.That(_rtcSession.PublisherAudioTrackIsEnabled, Is.False,
+                "RtcSession must keep publisher audio disabled when microphone permission is denied.");
+            Assert.That(_microphone.StartCallCount, Is.EqualTo(0),
+                "Microphone capture must not start when permission is denied.");
+        }
+
+        [Test]
+        public void When_microphone_permission_is_revoked_while_enabled_expect_sync_disables_microphone()
+        {
+            var device = new MicrophoneDeviceInfo("Revoked Mic");
+            _microphone.Position = 256;
+            _manager.SelectDevice(device, enable: true);
+            Assert.That(_manager.IsEnabled, Is.True, "Precondition: microphone starts enabled with permission.");
+
+            _hasCapturePermission = false;
+            _manager.SyncCapturePermissionState();
+
+            Assert.That(_manager.IsEnabled, Is.False,
+                "SyncCapturePermissionState must disable an enabled microphone once permission is revoked.");
+            Assert.That(_rtcSession.PublisherAudioTrackIsEnabled, Is.False,
+                "RtcSession publisher audio must be disabled once permission is revoked.");
+            Assert.That(_manager.IsRecordingActive, Is.False,
+                "Microphone recording must stop once permission is revoked.");
+        }
+
         private void AdvanceTo(float targetTime)
         {
             _now = targetTime;
@@ -425,6 +488,7 @@ namespace StreamVideo.Tests.Editor
 
         private float _now;
         private bool _hasActiveAudioTrack;
+        private bool _hasCapturePermission;
         private List<AudioDeviceError> _errors;
         private List<bool> _enabledChanges;
         private AudioClip _clip;

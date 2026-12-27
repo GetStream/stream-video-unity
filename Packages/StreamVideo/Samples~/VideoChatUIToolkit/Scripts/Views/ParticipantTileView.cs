@@ -10,13 +10,13 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
     internal sealed class ParticipantTileView
     {
         public VisualElement Root { get; }
+        public Image VideoImage => _video.TargetImage;
 
         public ParticipantTileView(VisualElement root)
         {
             Root = root;
             _tile = root.Q("participant-tile");
             _video = new VideoSurface(root.Q("video"));
-            _placeholder = root.Q("placeholder");
             _initials = root.Q<Label>("initials");
             _name = root.Q<Label>("name");
             _qualityBadge = root.Q("quality-badge");
@@ -34,14 +34,17 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
             _initials.text = GetInitials(name);
         }
 
-        /// <param name="texture">Video texture. Placeholder is shown when null or when video is disabled</param>
-        /// <param name="rotationAngle">Clockwise rotation required to display the video upright</param>
-        /// <param name="isVideoEnabled">Is video being published</param>
+        /// <summary>
+        /// Sets the video texture directly for pre-call lobby preview. In-call tiles bind directly to
+        /// <see cref="VideoImage"/> via <see cref="StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant.SetVideoRenderTarget(Image)"/>.
+        /// </summary>
+        /// <param name="texture">Video texture. Placeholder beneath remains visible when null or disabled.</param>
+        /// <param name="rotationAngle">Clockwise rotation required to display the video upright.</param>
+        /// <param name="isVideoEnabled">Is video being published.</param>
         public void SetVideo(Texture texture, int rotationAngle, bool isVideoEnabled)
         {
             var showVideo = isVideoEnabled && texture != null;
             _video.SetSource(showVideo ? texture : null, rotationAngle);
-            _placeholder.EnableInClassList(HiddenClass, showVideo);
         }
 
         public void SetAudio(bool isAudioEnabled, bool isSpeaking)
@@ -70,7 +73,6 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
 
         private readonly VisualElement _tile;
         private readonly VideoSurface _video;
-        private readonly VisualElement _placeholder;
         private readonly Label _initials;
         private readonly Label _name;
         private readonly VisualElement _qualityBadge;

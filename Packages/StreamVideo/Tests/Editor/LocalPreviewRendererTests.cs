@@ -126,6 +126,42 @@ namespace StreamVideo.Tests.Editor
             Assert.That(ReferenceEquals(next, texture), Is.False, "The destroyed instance must not be reused.");
         }
 
+        [Test]
+        public void When_frame_rendered_and_invalidated_expect_has_valid_frame_and_event_transitions()
+        {
+            var stateChangeCount = 0;
+            _renderer.FrameStateChanged += () => stateChangeCount++;
+
+            _renderer.GetOrCreate();
+            Assert.That(_renderer.HasValidFrame, Is.False,
+                "Preview must not report a valid frame before rendering a real camera frame.");
+            Assert.That(stateChangeCount, Is.EqualTo(0),
+                "Creating the warmup placeholder must not emit a frame-state change.");
+
+            _renderer.Render(_camera, null);
+            Assert.That(_renderer.HasValidFrame, Is.True,
+                "Rendering a valid camera frame should mark HasValidFrame true.");
+            Assert.That(stateChangeCount, Is.EqualTo(1),
+                "First valid frame should raise FrameStateChanged.");
+
+            // Repeated render at the same dimensions should not emit redundant notifications.
+            _renderer.Render(_camera, null);
+            Assert.That(stateChangeCount, Is.EqualTo(1),
+                "Steady-state rendering at unchanged dimensions must not raise FrameStateChanged.");
+
+            // Invalidation resets readiness and notifies listeners.
+            _renderer.InvalidateFrame();
+            Assert.That(_renderer.HasValidFrame, Is.False,
+                "InvalidateFrame should clear HasValidFrame.");
+            Assert.That(stateChangeCount, Is.EqualTo(2),
+                "InvalidateFrame should raise FrameStateChanged when transitioning from valid to invalid.");
+
+            // Repeated invalidation is a no-op.
+            _renderer.InvalidateFrame();
+            Assert.That(stateChangeCount, Is.EqualTo(2),
+                "Repeated InvalidateFrame when already invalid should not raise FrameStateChanged.");
+        }
+
         private static Texture2D CreateSource(int width, int height) => new Texture2D(width, height);
 
         private static RenderTexture CreatePublished(int width, int height)

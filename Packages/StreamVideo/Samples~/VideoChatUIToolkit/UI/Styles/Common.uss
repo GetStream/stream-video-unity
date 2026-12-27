@@ -145,6 +145,10 @@
     -unity-background-image-tint-color: var(--color-danger);
 }
 
+.app-root .btn-circle:disabled {
+    opacity: 0.45;
+}
+
 .app-root .btn-circle--danger,
 .app-root .btn-circle--danger:hover,
 .app-root .btn-circle--danger:active {

@@ -6,13 +6,10 @@ using StreamVideo.Core;
 using StreamVideo.Core.DeviceManagers;
 using StreamVideo.Core.Models;
 using StreamVideo.Core.StatefulModels;
-using StreamVideo.Core.StatefulModels.Tracks;
 using StreamVideo.ExampleProject.UIToolkit.Views;
 using UnityEngine;
 using UnityEngine.UIElements;
 using Debug = UnityEngine.Debug;
-using Object = UnityEngine.Object;
-using RawImage = UnityEngine.UI.RawImage;
 
 namespace StreamVideo.ExampleProject.UIToolkit.Screens
 {
@@ -67,8 +64,8 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             root.Q<Button>("meeting-live-toggle").clicked += ToggleMeetingLiveDetails;
             root.Q<Button>("copy-call-id-button").clicked += () => GUIUtility.systemCopyBuffer = _callIdLabel.text;
             _flipCameraButton.clicked += App.SwitchCamera;
-            _micButton.clicked += () => App.Client.AudioDeviceManager.SetEnabled(!App.Client.AudioDeviceManager.IsEnabled);
-            _cameraButton.clicked += () => App.Client.VideoDeviceManager.SetEnabled(!App.Client.VideoDeviceManager.IsEnabled);
+            _micButton.clicked += App.ToggleMicrophone;
+            _cameraButton.clicked += App.ToggleCamera;
             _shareButton.clicked += OnShareClicked;
             _sharingStopButton.clicked += OnStopSharingClicked;
             _effectsButton.clicked += ToggleEffectsMenu;
@@ -87,11 +84,13 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         {
             Unbind();
 
+            App.RefreshCapturePermissions();
             _callIdLabel.text = callId;
             _joiningLabel.RemoveFromClassList(HiddenClass);
             _meetingLive.AddToClassList(HiddenClass);
             SetMeetingLiveExpanded(false);
             _flipCameraButton.EnableInClassList(HiddenClass, !App.CanSwitchCamera());
+            _lastFlipCameraPermission = App.HasCameraCapturePermission;
 
             _callDuration.Restart();
             SubscribeAudioOutputRoute();
@@ -103,6 +102,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         {
             Unbind();
 
+            App.RefreshCapturePermissions();
             _call = call;
             _callIdLabel.text = call.Id;
             _joiningLabel.AddToClassList(HiddenClass);
@@ -131,10 +131,17 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _timerLabel.text = FormatDuration(_callDuration.Elapsed);
 
             var client = App.Client;
+            var hasCameraPermission = App.HasCameraCapturePermission;
+            var hasMicPermission = App.HasMicrophoneCapturePermission;
             CallControls.UpdateDeviceButton(_cameraButton, _cameraIcon, client.VideoDeviceManager.IsEnabled,
-                "icon--videocam", "icon--videocam-off");
+                "icon--videocam", "icon--videocam-off", isAvailable: hasCameraPermission);
             CallControls.UpdateDeviceButton(_micButton, _micIcon, client.AudioDeviceManager.IsEnabled,
-                "icon--mic", "icon--mic-off");
+                "icon--mic", "icon--mic-off", isAvailable: hasMicPermission);
+            if (_lastFlipCameraPermission != hasCameraPermission)
+            {
+                _lastFlipCameraPermission = hasCameraPermission;
+                _flipCameraButton.EnableInClassList(HiddenClass, !App.CanSwitchCamera());
+            }
 
             if (_call == null)
             {
@@ -222,12 +229,12 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private bool _audioRouteMenuOpen;
         private bool _isPresenting;
         private bool _shareActionInFlight;
+        private bool? _lastFlipCameraPermission;
         private Vector2 _lastStageSize;
         private Vector2 _lastCallStageSize;
 
-        private GameObject _screenShareTargetHost;
-        private RawImage _screenShareTarget;
-        private StreamScreenShareTrack _boundScreenShareTrack;
+        private IStreamVideoCallParticipant _boundScreenShareParticipant;
+        private IDisposable _screenShareBinding;
 
         private void Unbind()
         {
@@ -410,27 +417,18 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             {
                 SetPresenting(false);
                 ClearScreenShareBinding();
-                _screenShareSurface.SetSource(null, 0);
                 return;
             }
 
             SetPresenting(true);
             _screenShareLabel.text = GetDisplayName(sharer) + " presenting";
 
-            var track = sharer.ScreenShareTrack;
-            if (!ReferenceEquals(track, _boundScreenShareTrack))
+            if (!ReferenceEquals(sharer, _boundScreenShareParticipant))
             {
-                // Destroy the previous RawImage so the old track stops writing into the shared surface.
                 ClearScreenShareBinding();
-                _boundScreenShareTrack = track;
-                if (track != null)
-                {
-                    track.SetRenderTarget(GetOrCreateScreenShareTarget());
-                }
+                _boundScreenShareParticipant = sharer;
+                _screenShareBinding = sharer.SetScreenShareRenderTarget(_screenShareSurface.TargetImage);
             }
-
-            var texture = track != null && _screenShareTarget != null ? _screenShareTarget.texture : null;
-            _screenShareSurface.SetSource(texture, 0);
         }
 
         private void SetPresenting(bool isPresenting)
@@ -466,7 +464,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _sharingBanner.AddToClassList(HiddenClass);
             _screenShareLabel.EnableInClassList(ScreenShareLabelBelowBannerClass, false);
             SetPresenting(false);
-            _screenShareSurface.SetSource(null, 0);
+            ClearScreenShareBinding();
         }
 
         private async void OnShareClicked()
@@ -520,33 +518,11 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             }
         }
 
-        /// <summary>
-        /// <see cref="StreamScreenShareTrack"/> writes the received texture into a uGUI <see cref="RawImage"/>.
-        /// UI Toolkit has no RawImage, so we keep an inactive one as a texture holder and read the texture from it every frame.
-        /// </summary>
-        private RawImage GetOrCreateScreenShareTarget()
-        {
-            if (_screenShareTarget != null)
-            {
-                return _screenShareTarget;
-            }
-
-            _screenShareTargetHost = new GameObject("ScreenShare", typeof(RectTransform));
-            _screenShareTargetHost.SetActive(false);
-            _screenShareTargetHost.transform.SetParent(App.transform, worldPositionStays: false);
-            _screenShareTarget = _screenShareTargetHost.AddComponent<RawImage>();
-            return _screenShareTarget;
-        }
-
         private void ClearScreenShareBinding()
         {
-            _boundScreenShareTrack = null;
-            if (_screenShareTargetHost != null)
-            {
-                Object.Destroy(_screenShareTargetHost);
-                _screenShareTargetHost = null;
-                _screenShareTarget = null;
-            }
+            _screenShareBinding?.Dispose();
+            _screenShareBinding = null;
+            _boundScreenShareParticipant = null;
         }
 
         private static string GetDisplayName(IStreamVideoCallParticipant participant)

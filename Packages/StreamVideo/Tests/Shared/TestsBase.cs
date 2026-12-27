@@ -116,9 +116,10 @@ namespace StreamVideo.Tests.Shared
             yield return ConnectAndExecuteAsync(_ => test()).RunAsIEnumerator();
         }
 
-        protected static IEnumerator ConnectAndExecute(SingleClientTestHandler test)
+        protected static IEnumerator ConnectAndExecute(SingleClientTestHandler test, bool ignoreFailingMessages = false)
         {
-            yield return ConnectAndExecuteAsync(clients => test(clients[0]), clientsToSpawn: 1).RunAsIEnumerator();
+            yield return ConnectAndExecuteAsync(clients => test(clients[0]), clientsToSpawn: 1)
+                .RunAsIEnumerator(ignoreFailingMessages: ignoreFailingMessages);
         }
 
         protected static IEnumerator ConnectAndExecute(TwoClientsTestHandler test, bool ignoreFailingMessages = false)

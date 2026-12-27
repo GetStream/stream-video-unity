@@ -39,7 +39,7 @@ namespace StreamVideo.Core.DeviceManagers
         }
 
         /// <inheritdoc />
-        public bool HasCapturePermission => CapturePermissionRequests.HasPermission(CapturePermissionKind.Camera);
+        public bool HasCapturePermission => _hasCapturePermission();
 
         /// <inheritdoc />
         public Task<CapturePermissionStatus> RequestCapturePermissionAsync(CancellationToken cancellationToken = default)
@@ -80,6 +80,7 @@ namespace StreamVideo.Core.DeviceManagers
             {
                 _activeCamera = _driver.Create(device.Name, (int)requestedResolution.Width, (int)requestedResolution.Height, requestedFPS);
                 SelectedDevice = device;
+                RtcSession.NotifyLocalCameraSourceChanged();
             }
             else
             {
@@ -87,10 +88,12 @@ namespace StreamVideo.Core.DeviceManagers
                 {
                     _activeCamera.deviceName = device.Name;
                     SelectedDevice = device;
+                    RtcSession.NotifyLocalCameraSourceChanged();
                 }
             }
             
-            if (RtcSession.IsPublisherVideoPublished && enable && _activeCamera != null && !_driver.IsPlaying(_activeCamera))
+            var effectiveEnable = enable && HasCapturePermission;
+            if (RtcSession.IsPublisherVideoPublished && effectiveEnable && _activeCamera != null && !_driver.IsPlaying(_activeCamera))
             {
                 //OnSetEnabled will not trigger because IsEnabled value didn't change
                 _driver.Play(_activeCamera);
@@ -124,16 +127,31 @@ namespace StreamVideo.Core.DeviceManagers
             RtcSession rtcSession,
             IInternalStreamVideoClient client,
             ILogs logs,
-            ICameraCaptureDriver driver = null)
+            ICameraCaptureDriver driver = null,
+            Func<bool> hasCapturePermission = null)
             : base(rtcSession, client, logs)
         {
             _driver = driver ?? DefaultCameraCaptureDriver.Instance;
+            _hasCapturePermission = hasCapturePermission
+                ?? (() => CapturePermissionRequests.HasPermission(CapturePermissionKind.Camera));
             RtcSession.PublisherVideoTrackIsEnabledChanged += OnPublisherVideoTrackIsEnabledChanged;
             RtcSession.PublisherVideoTrackChanged += OnPublisherVideoTrackChanged;
             RtcSession.PublisherVideoSuspendedChanged += OnPublisherVideoSuspendedChanged;
 #if STREAM_IOS_CAMERA_PAUSE_DEFERRAL
             RtcSession.CallStateChanged += OnCallStateChanged;
 #endif
+        }
+
+        /// <summary>
+        /// Disables the camera if it is currently enabled without capture permission.
+        /// </summary>
+        internal void SyncCapturePermissionState()
+        {
+            if (IsEnabled && !HasCapturePermission)
+            {
+                Logs.Warning("[Video] Disabling camera because capture permission is not granted.");
+                IsEnabled = false;
+            }
         }
 
         /// <summary>
@@ -217,6 +235,17 @@ namespace StreamVideo.Core.DeviceManagers
             }
         }
 
+        protected override bool CanEnable()
+        {
+            if (HasCapturePermission)
+            {
+                return true;
+            }
+
+            Logs.Warning("[Video] Cannot enable camera: capture permission is not granted.");
+            return false;
+        }
+
         protected override void OnEnableRequestedWhileEnabled() => RtcSession.TryCreateMissingPublisherVideoTrack();
 
         protected override void OnDisposing()
@@ -247,6 +276,7 @@ namespace StreamVideo.Core.DeviceManagers
         internal const float ResumeCameraRetryWindowSeconds = 2f;
 
         private readonly ICameraCaptureDriver _driver;
+        private readonly Func<bool> _hasCapturePermission;
         private WebCamTexture _activeCamera;
         private Stopwatch _stopwatch;
         private bool _resumeCameraRecoveryPending;

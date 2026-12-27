@@ -27,7 +27,7 @@ namespace StreamVideo.Core.StatefulModels.Tracks
         /// </summary>
         public bool IsPausedByServer => _serverPaused;
 
-        private protected bool IsPublisherEnabled => _publisherEnabled;
+        internal bool IsPublisherEnabled => _publisherEnabled;
 
         internal BaseStreamTrack(MediaStreamTrack track)
         {
@@ -45,16 +45,17 @@ namespace StreamVideo.Core.StatefulModels.Tracks
         {
         }
 
-        internal void SetPublisherEnabled(bool enabled)
+        internal bool SetPublisherEnabled(bool enabled)
         {
             if (_publisherEnabled == enabled)
             {
-                return;
+                return false;
             }
 
             var wasEnabled = IsEnabled;
             _publisherEnabled = enabled;
-            NotifyIfEffectiveStateChanged(wasEnabled);
+            OnPublisherEnabledChanged(enabled);
+            var effectiveChanged = NotifyIfEffectiveStateChanged(wasEnabled);
             
             //StreamTodo: investigate this. In theory we should disable track whenever the remote user disabled it.
             //But there's and edge case where:
@@ -64,18 +65,28 @@ namespace StreamVideo.Core.StatefulModels.Tracks
             // Investigate missing implementation Context::StopMediaStreamTrack(webrtc::MediaStreamTrackInterface* track)
             
             // InternalTrack.Enabled = enabled;
+            return effectiveChanged;
         }
 
-        internal void SetServerPaused(bool paused)
+        internal bool SetServerPaused(bool paused)
         {
             if (_serverPaused == paused)
             {
-                return;
+                return false;
             }
 
             var wasEnabled = IsEnabled;
             _serverPaused = paused;
-            NotifyIfEffectiveStateChanged(wasEnabled);
+            OnServerPausedChanged(paused);
+            return NotifyIfEffectiveStateChanged(wasEnabled);
+        }
+
+        private protected virtual void OnPublisherEnabledChanged(bool enabled)
+        {
+        }
+
+        private protected virtual void OnServerPausedChanged(bool paused)
+        {
         }
 
         private protected virtual void OnDisposing()
@@ -86,12 +97,15 @@ namespace StreamVideo.Core.StatefulModels.Tracks
         private bool _publisherEnabled;
         private bool _serverPaused;
 
-        private void NotifyIfEffectiveStateChanged(bool wasEnabled)
+        private bool NotifyIfEffectiveStateChanged(bool wasEnabled)
         {
             if (IsEnabled != wasEnabled)
             {
                 EnabledChanged.SafeInvoke(IsEnabled, Logs);
+                return true;
             }
+
+            return false;
         }
     }
 }

@@ -12,6 +12,12 @@ namespace StreamVideo.Core.BackgroundFilters
     /// </summary>
     internal sealed class LocalPreviewRenderer : IDisposable
     {
+        internal event Action FrameStateChanged;
+
+        internal RenderTexture Texture => _texture;
+
+        internal bool HasValidFrame { get; private set; }
+
         internal Texture LastSource { get; private set; }
 
         /// <summary>
@@ -31,7 +37,25 @@ namespace StreamVideo.Core.BackgroundFilters
             _texture.Create();
             ClearToBlack(_texture);
             LastSource = null;
+            HasValidFrame = false;
             return _texture;
+        }
+
+        /// <summary>
+        /// Marks the preview as awaiting a fresh camera frame (for example when the camera is turned off,
+        /// suspended, or switched). Keeps the texture instance intact for direct callers while preventing
+        /// managed participant bindings from showing a stale pre-mute frame.
+        /// </summary>
+        internal void InvalidateFrame()
+        {
+            _awaitingFreshCameraFrame = true;
+            if (!HasValidFrame)
+            {
+                return;
+            }
+
+            HasValidFrame = false;
+            FrameStateChanged?.Invoke();
         }
 
         /// <param name="camera">Local camera, shown rotated upright while <paramref name="published"/> is null.</param>
@@ -42,6 +66,15 @@ namespace StreamVideo.Core.BackgroundFilters
             {
                 return;
             }
+
+            if (_awaitingFreshCameraFrame && !HasFreshCameraFrame(camera))
+            {
+                return;
+            }
+
+            var wasValid = HasValidFrame;
+            var prevWidth = _texture.width;
+            var prevHeight = _texture.height;
 
             if (published != null)
             {
@@ -56,33 +89,43 @@ namespace StreamVideo.Core.BackgroundFilters
                 }
 
                 LastSource = published;
+                MarkFrameRendered(wasValid, prevWidth, prevHeight);
                 return;
             }
 
-            RenderCamera(camera);
+            if (RenderCamera(camera))
+            {
+                MarkFrameRendered(wasValid, prevWidth, prevHeight);
+            }
         }
 
         public void Release()
         {
+            var wasValid = HasValidFrame;
+            HasValidFrame = false;
+            _awaitingFreshCameraFrame = false;
             LastSource = null;
             _rotator?.Dispose();
             _rotator = null;
             _cameraRotation = 0;
             _cameraVerticallyMirrored = false;
 
-            if (_texture == null)
+            if (_texture != null)
             {
-                return;
+                if (RenderTexture.active == _texture)
+                {
+                    RenderTexture.active = null;
+                }
+
+                _texture.Release();
+                _texture.SmartDestroy();
+                _texture = null;
             }
 
-            if (RenderTexture.active == _texture)
+            if (wasValid)
             {
-                RenderTexture.active = null;
+                FrameStateChanged?.Invoke();
             }
-
-            _texture.Release();
-            _texture.SmartDestroy();
-            _texture = null;
         }
 
         public void Dispose() => Release();
@@ -95,11 +138,39 @@ namespace StreamVideo.Core.BackgroundFilters
         // Last known camera orientation, kept while the camera is stopped
         private int _cameraRotation;
         private bool _cameraVerticallyMirrored;
+        private bool _awaitingFreshCameraFrame;
 
         private static bool IsReady(Texture camera)
-            => !(camera is WebCamTexture) || (camera.width > PlaceholderSize && camera.height > PlaceholderSize);
+        {
+            if (camera is WebCamTexture webCam)
+            {
+                return webCam.isPlaying && webCam.width > PlaceholderSize && webCam.height > PlaceholderSize;
+            }
 
-        private void RenderCamera(Texture camera)
+            return camera.width > 0 && camera.height > 0;
+        }
+
+        private static bool HasFreshCameraFrame(Texture camera)
+        {
+            if (camera is WebCamTexture webCam)
+            {
+                return webCam.isPlaying && webCam.didUpdateThisFrame;
+            }
+
+            return true;
+        }
+
+        private void MarkFrameRendered(bool wasValid, int prevWidth, int prevHeight)
+        {
+            _awaitingFreshCameraFrame = false;
+            HasValidFrame = true;
+            if (!wasValid || _texture.width != prevWidth || _texture.height != prevHeight)
+            {
+                FrameStateChanged?.Invoke();
+            }
+        }
+
+        private bool RenderCamera(Texture camera)
         {
             var webCam = camera as WebCamTexture;
             UpdateCameraOrientation(webCam);
@@ -109,7 +180,7 @@ namespace StreamVideo.Core.BackgroundFilters
 
             if (!resized && camera == LastSource && webCam != null && !webCam.didUpdateThisFrame)
             {
-                return;
+                return false;
             }
 
             if (_cameraRotation == 0 && !_cameraVerticallyMirrored)
@@ -122,7 +193,7 @@ namespace StreamVideo.Core.BackgroundFilters
                 var cameraSpace = _rotator.GetCameraSpaceTexture(_texture, _cameraRotation);
                 if (cameraSpace == null)
                 {
-                    return;
+                    return false;
                 }
 
                 Graphics.Blit(camera, cameraSpace);
@@ -130,6 +201,7 @@ namespace StreamVideo.Core.BackgroundFilters
             }
 
             LastSource = camera;
+            return true;
         }
 
         private void UpdateCameraOrientation(WebCamTexture webCam)

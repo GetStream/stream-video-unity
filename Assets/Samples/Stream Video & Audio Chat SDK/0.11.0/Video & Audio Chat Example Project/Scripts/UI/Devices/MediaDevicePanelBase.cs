@@ -51,7 +51,7 @@ namespace StreamVideo.ExampleProject.UI.Devices
         /// </summary>
         public void NotifyParentShow()
         {
-            _deviceButton.UpdateSprite(IsDeviceEnabled);
+            RefreshButtonState();
             OnParentShow();
         }
 
@@ -74,7 +74,7 @@ namespace StreamVideo.ExampleProject.UI.Devices
         // Called by Unity
         protected void Start()
         {
-            _deviceButton.UpdateSprite(IsDeviceEnabled);
+            RefreshButtonState();
         }
 
         // Called by Unity
@@ -101,6 +101,7 @@ namespace StreamVideo.ExampleProject.UI.Devices
         protected abstract IEnumerable<TDevice> GetDevices();
         protected abstract TDevice SelectedDevice { get; }
         protected abstract bool IsDeviceEnabled { get; set; }
+        protected virtual bool HasCapturePermission => true;
         protected UIManager UIManager { get; private set; }
 
         protected abstract string GetDeviceName(TDevice device);
@@ -119,9 +120,31 @@ namespace StreamVideo.ExampleProject.UI.Devices
         
         protected void UpdateDeviceState(bool isEnabled)
         {
-            // Update UI first to reflect the change immediately
-            _deviceButton.UpdateSprite(isEnabled);
+            if (isEnabled && !HasCapturePermission)
+            {
+                if (IsDeviceEnabled)
+                {
+                    IsDeviceEnabled = false;
+                }
+
+                RefreshButtonState();
+                return;
+            }
+
             IsDeviceEnabled = isEnabled;
+            RefreshButtonState();
+        }
+
+        protected void RefreshButtonState()
+        {
+            var hasPermission = Client != null && HasCapturePermission;
+            var isEnabled = hasPermission && IsDeviceEnabled;
+            _deviceButton.SetInteractable(hasPermission);
+            _deviceButton.UpdateSprite(isEnabled);
+            if (_dropdown != null)
+            {
+                _dropdown.interactable = hasPermission && _devices.Count > 0;
+            }
         }
 
         private readonly List<TDevice> _devices = new List<TDevice>();
@@ -166,8 +189,18 @@ namespace StreamVideo.ExampleProject.UI.Devices
 
         private void OnDeviceButtonClicked()
         {
-            var newState = !IsDeviceEnabled;
+            if (!HasCapturePermission)
+            {
+                if (IsDeviceEnabled)
+                {
+                    IsDeviceEnabled = false;
+                }
 
+                RefreshButtonState();
+                return;
+            }
+
+            var newState = !IsDeviceEnabled;
             UpdateDeviceState(newState);
         }
 
@@ -191,6 +224,8 @@ namespace StreamVideo.ExampleProject.UI.Devices
 
                     UpdateDevicesDropdown(availableDevices);
                 }
+
+                RefreshButtonState();
 
                 yield return _refreshDeviceInterval;
             }

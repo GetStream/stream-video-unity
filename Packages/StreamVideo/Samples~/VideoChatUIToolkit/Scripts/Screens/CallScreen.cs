@@ -67,8 +67,8 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             root.Q<Button>("meeting-live-toggle").clicked += ToggleMeetingLiveDetails;
             root.Q<Button>("copy-call-id-button").clicked += () => GUIUtility.systemCopyBuffer = _callIdLabel.text;
             _flipCameraButton.clicked += App.SwitchCamera;
-            _micButton.clicked += () => App.Client.AudioDeviceManager.SetEnabled(!App.Client.AudioDeviceManager.IsEnabled);
-            _cameraButton.clicked += () => App.Client.VideoDeviceManager.SetEnabled(!App.Client.VideoDeviceManager.IsEnabled);
+            _micButton.clicked += App.ToggleMicrophone;
+            _cameraButton.clicked += App.ToggleCamera;
             _shareButton.clicked += OnShareClicked;
             _sharingStopButton.clicked += OnStopSharingClicked;
             _effectsButton.clicked += ToggleEffectsMenu;
@@ -87,11 +87,13 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         {
             Unbind();
 
+            App.RefreshCapturePermissions();
             _callIdLabel.text = callId;
             _joiningLabel.RemoveFromClassList(HiddenClass);
             _meetingLive.AddToClassList(HiddenClass);
             SetMeetingLiveExpanded(false);
             _flipCameraButton.EnableInClassList(HiddenClass, !App.CanSwitchCamera());
+            _lastFlipCameraPermission = App.HasCameraCapturePermission;
 
             _callDuration.Restart();
             SubscribeAudioOutputRoute();
@@ -103,6 +105,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         {
             Unbind();
 
+            App.RefreshCapturePermissions();
             _call = call;
             _callIdLabel.text = call.Id;
             _joiningLabel.AddToClassList(HiddenClass);
@@ -131,10 +134,17 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _timerLabel.text = FormatDuration(_callDuration.Elapsed);
 
             var client = App.Client;
+            var hasCameraPermission = App.HasCameraCapturePermission;
+            var hasMicPermission = App.HasMicrophoneCapturePermission;
             CallControls.UpdateDeviceButton(_cameraButton, _cameraIcon, client.VideoDeviceManager.IsEnabled,
-                "icon--videocam", "icon--videocam-off");
+                "icon--videocam", "icon--videocam-off", isAvailable: hasCameraPermission);
             CallControls.UpdateDeviceButton(_micButton, _micIcon, client.AudioDeviceManager.IsEnabled,
-                "icon--mic", "icon--mic-off");
+                "icon--mic", "icon--mic-off", isAvailable: hasMicPermission);
+            if (_lastFlipCameraPermission != hasCameraPermission)
+            {
+                _lastFlipCameraPermission = hasCameraPermission;
+                _flipCameraButton.EnableInClassList(HiddenClass, !App.CanSwitchCamera());
+            }
 
             if (_call == null)
             {
@@ -222,6 +232,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private bool _audioRouteMenuOpen;
         private bool _isPresenting;
         private bool _shareActionInFlight;
+        private bool? _lastFlipCameraPermission;
         private Vector2 _lastStageSize;
         private Vector2 _lastCallStageSize;
 

@@ -22,6 +22,14 @@ namespace StreamVideo.ExampleProject.UI.Devices
             var sprite = isActive ? _onSprite : _offSprite;
             _image.sprite = sprite;
         }
+
+        public void SetInteractable(bool interactable)
+        {
+            if (_button != null)
+            {
+                _button.interactable = interactable;
+            }
+        }
         
         [SerializeField]
         private Button _button;

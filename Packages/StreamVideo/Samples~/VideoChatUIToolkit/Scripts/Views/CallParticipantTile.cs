@@ -39,10 +39,11 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
             if (Participant.IsLocalParticipant)
             {
                 var client = _app.Client;
+                var isVideoEnabled = _app.HasCameraCapturePermission && client.VideoDeviceManager.IsEnabled;
                 // Preview is already upright. It stays 16x16 until the camera delivers a frame.
                 var preview = client.VideoDeviceManager.GetLocalPreviewTexture();
                 var hasFrame = preview != null && preview.width > 16 && preview.height > 16;
-                _view.SetVideo(hasFrame ? preview : null, 0, client.VideoDeviceManager.IsEnabled);
+                _view.SetVideo(hasFrame ? preview : null, 0, isVideoEnabled);
             }
             else
             {
@@ -53,7 +54,10 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
             }
 
             _view.SetName(GetDisplayName(Participant));
-            _view.SetAudio(Participant.IsAudioEnabled, Participant.IsSpeaking);
+            var isAudioEnabled = Participant.IsLocalParticipant
+                ? _app.HasMicrophoneCapturePermission && Participant.IsAudioEnabled
+                : Participant.IsAudioEnabled;
+            _view.SetAudio(isAudioEnabled, isAudioEnabled && Participant.IsSpeaking);
             _view.SetConnectionQuality(Participant.ConnectionQuality);
             _view.SetHighlighted(highlightSpeaker && Participant.IsDominantSpeaker);
         }

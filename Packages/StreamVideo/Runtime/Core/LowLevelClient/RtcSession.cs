@@ -174,10 +174,16 @@ namespace StreamVideo.Core.LowLevelClient
             _publisherAudioSuspended = suspended;
             if (wasPublished != IsPublisherAudioPublished)
             {
-                ApplyPublisherAudioOutputState();
+                ApplyPublisherAudioOutputState(forceAudioRecording: suspended);
 
                 // A FAST reconnect during suspension skips the suspended track
                 TryCreateMissingPublisherTracks(audio: true, video: false);
+            }
+            else if (suspended && (_nativeAudioCaptureStarted || _nativeAudioCaptureSyncPending))
+            {
+                // Muting inside the native-capture cooldown defers StopLocalAudioCapture() until Update();
+                // force it synchronously on pause because Update() stops ticking while backgrounded.
+                UpdateAudioRecording(force: true);
             }
         }
 
@@ -424,6 +430,7 @@ namespace StreamVideo.Core.LowLevelClient
             _screenShareController?.Update();
             TryPublishScreenShareWhenCaptureIsReady();
             Publisher?.Update();
+            TryExecutePendingNativeAudioCaptureUpdate();
             _migratingFromPublisher?.UpdateDetached();
             Subscriber?.Update();
             UpdateLocalPreview();
@@ -1427,6 +1434,7 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             _stopRequestedDuringJoin = true;
+            ResetNativeAudioCaptureState();
             _fastSubscriber?.Dispose();
             _subscriberSignaling?.Cancel();
             _requiredRecovery = WebsocketReconnectStrategy.Unspecified;
@@ -1591,7 +1599,7 @@ namespace StreamVideo.Core.LowLevelClient
         internal void TryCreateMissingPublisherAudioTrack()
             => TryCreateMissingPublisherTracks(audio: true, video: false);
 
-        public void TryRestartAudioRecording() => UpdateAudioRecording();
+        public void TryRestartAudioRecording() => UpdateAudioRecording(force: true);
 
         public void TryRestartAudioPlayback()
         {
@@ -1674,9 +1682,18 @@ namespace StreamVideo.Core.LowLevelClient
                 _audioResumeSteps.Add(AudioDeviceResumeStep.ApplyPlaybackState);
             }
 
-            if (UseNativeAudioBindings && _audioResumeSteps.Count > 0)
+            if (UseNativeAudioBindings)
             {
-                ApplyAudioResumeSteps();
+                if (_audioResumeSteps.Count > 0)
+                {
+                    ApplyAudioResumeSteps();
+                }
+
+                NoteNativeAudioCaptureStateAfterResume(restartCapture);
+            }
+            else if (NativeAudioCaptureHandlerForTests != null)
+            {
+                NoteNativeAudioCaptureStateAfterResume(restartCapture);
             }
         }
 
@@ -2366,6 +2383,20 @@ namespace StreamVideo.Core.LowLevelClient
         private int _audioMuteGeneration;
         private int _videoMuteGeneration;
         private int _screenShareMuteGeneration;
+        private bool _audioMuteSyncInFlight;
+        private bool _videoMuteSyncInFlight;
+        private bool _screenShareMuteSyncInFlight;
+        private int _audioMuteSyncRunId;
+        private int _videoMuteSyncRunId;
+        private int _screenShareMuteSyncRunId;
+        private int _audioMuteLastAttemptedGeneration;
+        private int _videoMuteLastAttemptedGeneration;
+        private int _screenShareMuteLastAttemptedGeneration;
+        private Task _audioMuteSyncTask;
+        private Task _videoMuteSyncTask;
+        private Task _screenShareMuteSyncTask;
+        private bool _needsPostNegotiateAudioMuteSync;
+        private bool _needsPostNegotiateVideoMuteSync;
         private bool _audioMuteRetryPending;
         private bool _videoMuteRetryPending;
         private bool _screenShareMuteRetryPending;
@@ -2377,6 +2408,21 @@ namespace StreamVideo.Core.LowLevelClient
         private int _screenShareMuteRetryRunId;
         private CancellationTokenSource _muteRetryCts;
         private bool _wasApplicationFocused;
+
+        private AudioStreamTrack _nativeAudioCaptureTrack;
+        private bool _nativeAudioCaptureStarted;
+        private bool _nativeAudioCaptureSyncPending;
+        private float _nativeAudioCaptureSyncDueTime;
+        private float _lastNativeAudioCaptureTransitionTime = float.NegativeInfinity;
+        internal const float NativeAudioCaptureCooldownSeconds = 0.15f;
+
+        /// <summary>
+        /// Editor tests hook native capture transitions here because <see cref="UseNativeAudioBindings"/>
+        /// is false in the Editor. Leave null in production.
+        /// </summary>
+        internal Action<bool> NativeAudioCaptureHandlerForTests { get; set; }
+
+        private bool IsNativeAudioCaptureActive => UseNativeAudioBindings || NativeAudioCaptureHandlerForTests != null;
 
         private AudioSource _audioInput;
         private WebCamTexture _videoInput;
@@ -2490,6 +2536,7 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             CancelMuteStateRetry();
+            ResetNativeAudioCaptureState();
 
             _trackSubscriptionRequested = false;
             _trackSubscriptionRequestInProgress = false;
@@ -2821,47 +2868,185 @@ namespace StreamVideo.Core.LowLevelClient
             }
         }
 
-        private void UpdateAudioRecording()
+        private void UpdateAudioRecording(bool force = false)
         {
-            if (Publisher?.PublisherAudioTrack == null || !UseNativeAudioBindings)
+            var track = ResumeAudioTrack;
+            if (NativeAudioCaptureHandlerForTests != null)
             {
-                _logs.WarningIfDebug($"RtcSession.UpdateAudioRecording -> IGNORE because publisher ({Publisher == null}) or audio track ({Publisher?.PublisherAudioTrack == null}) are null");
+                var shouldRecordForTests = _activeAudioRecordingDevice.IsValid && IsPublisherAudioPublished;
+                TryApplyNativeAudioCaptureUpdate(
+                    nativeAudioInUse: true,
+                    track: track,
+                    shouldRecord: shouldRecordForTests,
+                    now: _timeService.Time,
+                    force: force,
+                    applyCapture: NativeAudioCaptureHandlerForTests);
+                return;
+            }
+
+            if (track == null || !UseNativeAudioBindings)
+            {
+                _logs.WarningIfDebug($"RtcSession.UpdateAudioRecording -> IGNORE because active audio track is null ({track == null}) or native audio bindings are disabled ({!UseNativeAudioBindings})");
                 return;
             }
 
 #if STREAM_NATIVE_AUDIO
             var shouldRecord = _activeAudioRecordingDevice.IsValid && IsPublisherAudioPublished;
+            TryApplyNativeAudioCaptureUpdate(
+                nativeAudioInUse: true,
+                track: track,
+                shouldRecord: shouldRecord,
+                now: _timeService.Time,
+                force: force,
+                applyCapture: start =>
+                {
+                    if (start)
+                    {
+                        //StreamTODO: implement proper passing deviceID -> for Android and IOS we're skipping the deviceID
+                        //because they operate on audio routing instead of actual devices. The underlying native implementation for Android let's OS pick the preferred device
 
-            if (shouldRecord)
-            {
-                //StreamTODO: implement proper passing deviceID -> for Android and IOS we're skipping the deviceID
-                //because they operate on audio routing instead of actual devices. The underlying native implementation for Android let's OS pick the preferred device
+                        // Configure session BEFORE capture so VPIO opens with HW AEC/NS/AGC from sample 0.
+                        EnsureIOSAudioSessionReadyForVPIO($"{nameof(UpdateAudioRecording)} StartLocalAudioCapture");
 
-                // Configure session BEFORE capture so VPIO opens with HW AEC/NS/AGC from sample 0.
-                EnsureIOSAudioSessionReadyForVPIO($"{nameof(UpdateAudioRecording)} StartLocalAudioCapture");
-
-                _logs.WarningIfDebug("RtcSession.UpdateAudioRecording -> START local audio capture");
-                Publisher.PublisherAudioTrack.StartLocalAudioCapture(-1, AudioInputSampleRate);
+                        _logs.WarningIfDebug("RtcSession.UpdateAudioRecording -> START local audio capture");
+                        track.StartLocalAudioCapture(-1, AudioInputSampleRate);
 
 #if UNITY_IOS && !UNITY_EDITOR
-                if (!Libs.iOSAudioManagers.IOSAudioManager.IsHardwareNoiseCancellationActive)
+                        if (!Libs.iOSAudioManagers.IOSAudioManager.IsHardwareNoiseCancellationActive)
+                        {
+                            _logs.Warning(
+                                "RtcSession.UpdateAudioRecording -> iOS hardware noise cancellation (VoiceProcessingIO) NOT active. "
+                                + "AEC/NS/AGC will not be applied. Check that no other plugin overrode AVAudioSession mode.");
+                        }
+#endif
+                    }
+                    else
+                    {
+                        _logs.WarningIfDebug("RtcSession.UpdateAudioRecording -> STOP local audio capture");
+                        StopNativeAudioCapture(track);
+
+                        // Do NOT deactivate the AVAudioSession on mute: the duplex VPIO unit is
+                        // shared with playback and would also stop, killing remote audio. The
+                        // session is deactivated in StopAsync after both directions are torn down.
+                    }
+                });
+#endif
+        }
+
+        /// <summary>
+        /// Coalesces rapid native audio capture start/stop transitions within
+        /// <see cref="NativeAudioCaptureCooldownSeconds"/> while applying normal single transitions immediately.
+        /// </summary>
+        private bool TryApplyNativeAudioCaptureUpdate(
+            bool nativeAudioInUse,
+            AudioStreamTrack track,
+            bool shouldRecord,
+            float now,
+            bool force,
+            Action<bool> applyCapture)
+        {
+            if (!nativeAudioInUse)
+            {
+                return false;
+            }
+
+            var sameTrack = ReferenceEquals(_nativeAudioCaptureTrack, track);
+            if (!force && sameTrack && _nativeAudioCaptureStarted == shouldRecord)
+            {
+                _nativeAudioCaptureSyncPending = false;
+                return false;
+            }
+
+            if (!force && sameTrack && (now - _lastNativeAudioCaptureTransitionTime) < NativeAudioCaptureCooldownSeconds)
+            {
+                _nativeAudioCaptureSyncPending = true;
+                _nativeAudioCaptureSyncDueTime = now + NativeAudioCaptureCooldownSeconds;
+                return false;
+            }
+
+            _nativeAudioCaptureSyncPending = false;
+            _nativeAudioCaptureTrack = track;
+            _nativeAudioCaptureStarted = shouldRecord;
+            _lastNativeAudioCaptureTransitionTime = now;
+            applyCapture?.Invoke(shouldRecord);
+            return true;
+        }
+
+        private void TryExecutePendingNativeAudioCaptureUpdate()
+        {
+            if (!_nativeAudioCaptureSyncPending || !IsNativeAudioCaptureActive ||
+                _timeService.Time < _nativeAudioCaptureSyncDueTime)
+            {
+                return;
+            }
+
+            _nativeAudioCaptureSyncPending = false;
+            UpdateAudioRecording();
+        }
+
+        /// <summary>
+        /// Flushes a cooldown-deferred native audio capture transition immediately before Unity pauses
+        /// <see cref="Update"/> in the background.
+        /// </summary>
+        internal void FlushPendingNativeAudioCaptureUpdate()
+        {
+            if (!_nativeAudioCaptureSyncPending || !IsNativeAudioCaptureActive)
+            {
+                return;
+            }
+
+            _nativeAudioCaptureSyncPending = false;
+            UpdateAudioRecording(force: true);
+        }
+
+        private void NoteNativeAudioCaptureStateAfterResume(bool restartedCapture)
+        {
+            _nativeAudioCaptureSyncPending = false;
+            if (restartedCapture)
+            {
+                _nativeAudioCaptureTrack = ResumeAudioTrack;
+                _nativeAudioCaptureStarted = true;
+                _lastNativeAudioCaptureTransitionTime = _timeService.Time;
+                return;
+            }
+
+            if (_nativeAudioCaptureStarted)
+            {
+                _nativeAudioCaptureTrack = ResumeAudioTrack;
+                _nativeAudioCaptureStarted = false;
+                _lastNativeAudioCaptureTransitionTime = _timeService.Time;
+                if (NativeAudioCaptureHandlerForTests != null)
                 {
-                    _logs.Warning(
-                        "RtcSession.UpdateAudioRecording -> iOS hardware noise cancellation (VoiceProcessingIO) NOT active. "
-                        + "AEC/NS/AGC will not be applied. Check that no other plugin overrode AVAudioSession mode.");
+                    NativeAudioCaptureHandlerForTests(false);
+                }
+#if STREAM_NATIVE_AUDIO
+                else if (UseNativeAudioBindings)
+                {
+                    StopNativeAudioCapture(ResumeAudioTrack);
                 }
 #endif
             }
-            else
-            {
-                _logs.WarningIfDebug("RtcSession.UpdateAudioRecording -> STOP local audio capture");
-                Publisher.PublisherAudioTrack.StopLocalAudioCapture();
+        }
 
-                // Do NOT deactivate the AVAudioSession on mute: the duplex VPIO unit is
-                // shared with playback and would also stop, killing remote audio. The
-                // session is deactivated in StopAsync after both directions are torn down.
+#if STREAM_NATIVE_AUDIO
+        private void StopNativeAudioCapture(AudioStreamTrack primaryTrack)
+        {
+            primaryTrack?.StopLocalAudioCapture();
+            if (_migratingFromPublisher?.PublisherAudioTrack != null &&
+                !ReferenceEquals(_migratingFromPublisher.PublisherAudioTrack, primaryTrack))
+            {
+                _migratingFromPublisher.PublisherAudioTrack.StopLocalAudioCapture();
             }
+        }
 #endif
+
+        private void ResetNativeAudioCaptureState()
+        {
+            _nativeAudioCaptureTrack = null;
+            _nativeAudioCaptureStarted = false;
+            _nativeAudioCaptureSyncPending = false;
+            _nativeAudioCaptureSyncDueTime = 0f;
+            _lastNativeAudioCaptureTransitionTime = float.NegativeInfinity;
         }
 
         /// <summary>
@@ -3359,7 +3544,7 @@ namespace StreamVideo.Core.LowLevelClient
                 if (Publisher != null && !_stopRequestedDuringJoin &&
                     CallState != CallingState.Leaving && CallState != CallingState.Left)
                 {
-                    UpdateAudioRecording();
+                    UpdateAudioRecording(force: true);
                 }
             }
         }
@@ -3468,66 +3653,101 @@ namespace StreamVideo.Core.LowLevelClient
             TryExecuteSubscribeToTracks();
         }
 
-        private void SendLatestMuteState(TrackType trackType, bool isEnabled)
+        internal void SendLatestMuteState(TrackType trackType, bool isEnabled)
         {
-            var generation = IncrementMuteGeneration(trackType);
-            SendMuteStateIfLatestAsync(trackType, isEnabled, generation, GetCurrentCancellationTokenOrDefault())
-                .LogIfFailed();
+            _ = isEnabled;
+            IncrementMuteGeneration(trackType);
+            // A newer local toggle supersedes any pending retry of an older failed send.
+            SetMuteRetryPending(trackType, false);
+            if (ActiveCall == null || IsMuteSyncInFlight(trackType))
+            {
+                return;
+            }
+
+            StartMuteSyncDrain(trackType, GetCurrentCancellationTokenOrDefault()).LogIfFailed();
+        }
+
+        private Task StartMuteSyncDrain(TrackType trackType, CancellationToken cancellationToken)
+        {
+            var runId = BeginMuteSyncRun(trackType);
+            var task = DrainMuteStateAsync(trackType, runId, cancellationToken);
+            SetMuteSyncTask(trackType, task);
+            return task;
         }
 
         /// <summary>
-        /// A background mute can complete after the foreground unmute. Only the newest
-        /// generation is sent, and a stale response re-sends the current state.
-        /// A transient failure is retried while the call is joining or joined, because the SFU
-        /// keeps the last mute it applied and SetPublisher does not clear it.
+        /// Serializes mute RPCs per track type (single-flight). Rapid toggles coalesce while one RPC
+        /// is in flight and immediately send the latest requested state once it completes, preventing
+        /// concurrent out-of-order SFU requests and resend storms.
+        /// A transient failure on the latest generation is retried while the call is joining or joined,
+        /// because the SFU keeps the last mute it applied and SetPublisher does not clear it.
         /// </summary>
-        private async Task SendMuteStateIfLatestAsync(TrackType trackType, bool isEnabled, int generation,
-            CancellationToken cancellationToken)
+        private async Task DrainMuteStateAsync(TrackType trackType, int runId, CancellationToken cancellationToken)
         {
-            if (ActiveCall == null || !IsLatestMuteGeneration(trackType, generation))
-            {
-                return;
-            }
-
-            // A pending timer must not duplicate a newer send while it is in flight.
-            SetMuteRetryPending(trackType, false);
-            _logs.InfoIfDebug("[Mute] Sending " + trackType + " muted=" + !isEnabled + " generation="
-                              + generation);
-            UpdateMuteStatesResponse response;
             try
             {
-                response = await UpdateMuteStateAsync(trackType, isEnabled, cancellationToken);
-            }
-            catch (Exception e) when (!cancellationToken.IsCancellationRequested)
-            {
-                if (IsLatestMuteGeneration(trackType, generation))
+                while (ActiveCall != null && IsCurrentMuteSyncRun(trackType, runId) &&
+                       !cancellationToken.IsCancellationRequested)
                 {
-                    SetMuteRetryPending(trackType, IsRetryableMuteFailure(e));
+                    var generation = CurrentMuteGeneration(trackType);
+                    var isEnabled = IsPublisherTrackPublished(trackType);
+                    SetMuteLastAttemptedGeneration(trackType, generation);
+
+                    // A pending timer must not duplicate a newer send while it is in flight.
+                    SetMuteRetryPending(trackType, false);
+                    _logs.InfoIfDebug("[Mute] Sending " + trackType + " muted=" + !isEnabled + " generation="
+                                      + generation);
+                    UpdateMuteStatesResponse response;
+                    try
+                    {
+                        response = await UpdateMuteStateAsync(trackType, isEnabled, generation, cancellationToken);
+                    }
+                    catch (Exception e) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        if (!IsCurrentMuteSyncRun(trackType, runId))
+                        {
+                            return;
+                        }
+
+                        if (!IsLatestMuteGeneration(trackType, generation))
+                        {
+                            _logs.InfoIfDebug("[Mute] Stale " + trackType + " mute failure for generation " + generation
+                                              + ", sending latest state.");
+                            continue;
+                        }
+
+                        SetMuteRetryPending(trackType, IsRetryableMuteFailure(e));
+                        throw;
+                    }
+
+                    if (!IsCurrentMuteSyncRun(trackType, runId))
+                    {
+                        return;
+                    }
+
+                    if (!IsLatestMuteGeneration(trackType, generation))
+                    {
+                        _logs.InfoIfDebug("[Mute] Stale " + trackType + " mute response for generation " + generation
+                                          + ", sending latest state.");
+                        continue;
+                    }
+
+                    SetMuteRetryPending(trackType, IsRetryableSfuError(response.Error));
+                    if (response.Error != null)
+                    {
+                        _logs.Warning("[Mute] " + trackType + " mute rejected: " + response.Error.Message);
+                        return;
+                    }
+
+                    _logs.InfoIfDebug("[Mute] Sent " + trackType + " muted=" + !isEnabled + " generation="
+                                      + generation);
+                    return;
                 }
-
-                throw;
             }
-
-            if (!IsLatestMuteGeneration(trackType, generation))
+            finally
             {
-                _logs.InfoIfDebug("[Mute] Stale " + trackType + " mute response for generation " + generation
-                                  + ", re-sending latest state.");
-
-                var latestEnabled = IsPublisherTrackPublished(trackType);
-                var latestGeneration = CurrentMuteGeneration(trackType);
-                await SendMuteStateIfLatestAsync(trackType, latestEnabled, latestGeneration, cancellationToken);
-                return;
+                EndMuteSyncRun(trackType, runId);
             }
-
-            SetMuteRetryPending(trackType, IsRetryableSfuError(response.Error));
-            if (response.Error != null)
-            {
-                _logs.Warning("[Mute] " + trackType + " mute rejected: " + response.Error.Message);
-                return;
-            }
-
-            _logs.InfoIfDebug("[Mute] Sent " + trackType + " muted=" + !isEnabled + " generation="
-                              + generation);
         }
 
         internal static bool IsLatestMuteGeneration(int requestGeneration, int latestGeneration)
@@ -3556,7 +3776,7 @@ namespace StreamVideo.Core.LowLevelClient
         }
 
         private Task<UpdateMuteStatesResponse> UpdateMuteStateAsync(TrackType trackType, bool isEnabled,
-            CancellationToken cancellationToken)
+            int generation, CancellationToken cancellationToken)
         {
             return RpcCallAsync(new UpdateMuteStatesRequest
                 {
@@ -3570,7 +3790,8 @@ namespace StreamVideo.Core.LowLevelClient
                         }
                     }
                 }, GeneratedAPI.UpdateMuteStates, nameof(GeneratedAPI.UpdateMuteStates), cancellationToken,
-                response => response.Error);
+                response => response.Error,
+                canContinueRetrying: () => IsLatestMuteGeneration(trackType, generation));
         }
 
         private async Task NotifyCurrentMuteStatesAsync(CancellationToken joinCallToken)
@@ -3581,31 +3802,79 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             //StreamTODO: combine into single API call
-            await TryResendMuteStateAsync(TrackType.Audio, IsPublisherAudioPublished, IncrementMuteGeneration(TrackType.Audio),
-                joinCallToken);
-            await TryResendMuteStateAsync(TrackType.Video, IsPublisherVideoPublished, IncrementMuteGeneration(TrackType.Video),
-                joinCallToken);
+            await TryResendMuteStateAsync(TrackType.Audio, joinCallToken);
+            await TryResendMuteStateAsync(TrackType.Video, joinCallToken);
             if (_publisherScreenShareTrackIsEnabled || Publisher?.PublisherScreenShareTrack != null)
             {
-                await TryResendMuteStateAsync(TrackType.ScreenShare, _publisherScreenShareTrackIsEnabled,
-                    IncrementMuteGeneration(TrackType.ScreenShare), joinCallToken);
+                await TryResendMuteStateAsync(TrackType.ScreenShare, joinCallToken);
             }
         }
 
         /// <summary>
         /// A failed resend must not fail the join or skip the other track. Only a cancelled join propagates.
-        /// SendMuteStateIfLatestAsync owns the retry decision for the current generation.
+        /// DrainMuteStateAsync owns the retry decision for the current generation.
         /// </summary>
-        private async Task TryResendMuteStateAsync(TrackType trackType, bool isEnabled, int generation,
-            CancellationToken joinCallToken)
+        private async Task TryResendMuteStateAsync(TrackType trackType, CancellationToken joinCallToken)
         {
+            if (ActiveCall == null)
+            {
+                return;
+            }
+
+            var targetGeneration = IncrementMuteGeneration(trackType);
+            SetMuteRetryPending(trackType, false);
             try
             {
-                await SendMuteStateIfLatestAsync(trackType, isEnabled, generation, joinCallToken);
+                if (IsMuteSyncInFlight(trackType))
+                {
+                    var activeTask = GetMuteSyncTask(trackType);
+                    if (activeTask != null)
+                    {
+                        await AwaitWithCancellationAsync(activeTask, joinCallToken);
+                    }
+
+                    if (ActiveCall == null || joinCallToken.IsCancellationRequested)
+                    {
+                        joinCallToken.ThrowIfCancellationRequested();
+                        return;
+                    }
+
+                    if (GetMuteLastAttemptedGeneration(trackType) >= targetGeneration)
+                    {
+                        return;
+                    }
+                }
+
+                if (ActiveCall != null && !IsMuteSyncInFlight(trackType))
+                {
+                    await StartMuteSyncDrain(trackType, joinCallToken);
+                }
             }
             catch (Exception e) when (!joinCallToken.IsCancellationRequested)
             {
                 _logs.Warning("[Mute] Resending " + trackType + " mute state failed: " + e.Message);
+            }
+        }
+
+        private static async Task AwaitWithCancellationAsync(Task task, CancellationToken cancellationToken)
+        {
+            if (task.IsCompleted)
+            {
+                await task;
+                return;
+            }
+
+            if (!cancellationToken.CanBeCanceled)
+            {
+                await task;
+                return;
+            }
+
+            var cancelTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using (cancellationToken.Register(() => cancelTcs.TrySetCanceled(cancellationToken)))
+            {
+                var completed = await Task.WhenAny(task, cancelTcs.Task);
+                await completed;
             }
         }
 
@@ -3707,13 +3976,18 @@ namespace StreamVideo.Core.LowLevelClient
                         return;
                     }
 
+                    if (IsMuteSyncInFlight(trackType))
+                    {
+                        return;
+                    }
+
                     var enabled = IsPublisherTrackPublished(trackType);
                     var generation = CurrentMuteGeneration(trackType);
                     _logs.Warning("[Mute] Retrying " + trackType + " muted=" + !enabled + " generation="
                                   + generation);
                     try
                     {
-                        await SendMuteStateIfLatestAsync(trackType, enabled, generation, retryToken);
+                        await StartMuteSyncDrain(trackType, retryToken);
                     }
                     catch (Exception e) when (!retryToken.IsCancellationRequested)
                     {
@@ -3772,6 +4046,17 @@ namespace StreamVideo.Core.LowLevelClient
 
         private void CancelMuteStateRetry()
         {
+            _audioMuteSyncInFlight = false;
+            _videoMuteSyncInFlight = false;
+            _screenShareMuteSyncInFlight = false;
+            _audioMuteSyncRunId++;
+            _videoMuteSyncRunId++;
+            _screenShareMuteSyncRunId++;
+            _audioMuteSyncTask = null;
+            _videoMuteSyncTask = null;
+            _screenShareMuteSyncTask = null;
+            _needsPostNegotiateAudioMuteSync = false;
+            _needsPostNegotiateVideoMuteSync = false;
             _audioMuteRetryPending = false;
             _videoMuteRetryPending = false;
             _screenShareMuteRetryPending = false;
@@ -3813,26 +4098,29 @@ namespace StreamVideo.Core.LowLevelClient
             }
         }
 
-        private void ApplyPublisherAudioOutputState()
+        private void ApplyPublisherAudioOutputState(bool forceAudioRecording = false)
         {
+            var published = IsPublisherAudioPublished;
+
             // The old SFU still receives this track until the migration completes
             if (_migratingFromPublisher?.PublisherAudioTrack != null)
             {
-                _migratingFromPublisher.PublisherAudioTrack.Enabled = IsPublisherAudioPublished;
+                _migratingFromPublisher.PublisherAudioTrack.Enabled = published;
             }
 
             if (Publisher?.PublisherAudioTrack == null)
             {
+                // During SFU migration the migrating publisher's track may still be capturing.
+                UpdateAudioRecording(force: forceAudioRecording);
                 _logs.WarningIfDebug("[Audio] ApplyPublisherAudioOutputState -> track not available yet");
                 return;
             }
 
-            var published = IsPublisherAudioPublished;
             _logs.WarningIfDebug("[Audio] ApplyPublisherAudioOutputState published: " + published);
 
             Publisher.PublisherAudioTrack.Enabled = published;
             SendLatestMuteState(TrackType.Audio, published);
-            UpdateAudioRecording();
+            UpdateAudioRecording(force: forceAudioRecording);
         }
 
         private void ApplyPublisherVideoOutputState()
@@ -4131,14 +4419,21 @@ namespace StreamVideo.Core.LowLevelClient
         private Task<TResponse> RpcCallAsync<TRequest, TResponse>(TRequest request,
             Func<HttpClient, TRequest, CancellationToken, Task<TResponse>> rpcCallAsync, string debugRequestName,
             CancellationToken cancellationToken, Func<TResponse, StreamVideo.v1.Sfu.Models.Error> getError,
-            bool preLog = false, bool postLog = true)
-            => ((ISfuClient)this).RpcCallAsync(request, rpcCallAsync, debugRequestName, cancellationToken, getError,
-                preLog, postLog);
+            bool preLog = false, bool postLog = true, Func<bool> canContinueRetrying = null)
+            => RpcCallInternalAsync(request, rpcCallAsync, debugRequestName, cancellationToken, getError,
+                preLog, postLog, canContinueRetrying);
 
-        async Task<TResponse> ISfuClient.RpcCallAsync<TRequest, TResponse>(TRequest request,
+        Task<TResponse> ISfuClient.RpcCallAsync<TRequest, TResponse>(TRequest request,
             Func<HttpClient, TRequest, CancellationToken, Task<TResponse>> rpcCallAsync, string debugRequestName,
             CancellationToken cancellationToken, Func<TResponse, StreamVideo.v1.Sfu.Models.Error> getError,
             bool preLog, bool postLog)
+            => RpcCallInternalAsync(request, rpcCallAsync, debugRequestName, cancellationToken, getError,
+                preLog, postLog, canContinueRetrying: null);
+
+        private async Task<TResponse> RpcCallInternalAsync<TRequest, TResponse>(TRequest request,
+            Func<HttpClient, TRequest, CancellationToken, Task<TResponse>> rpcCallAsync, string debugRequestName,
+            CancellationToken cancellationToken, Func<TResponse, StreamVideo.v1.Sfu.Models.Error> getError,
+            bool preLog, bool postLog, Func<bool> canContinueRetrying)
         {
             //StreamTodo: use rpcCallAsync.GetMethodInfo().Name; instead debugRequestName
 
@@ -4173,7 +4468,8 @@ namespace StreamVideo.Core.LowLevelClient
                 ct => ExecuteSfuRpcAttemptWithTimeoutAsync(httpClient, request, rpcCallAsync, debugRequestName, ct),
                 getError,
                 allowRetry: debugRequestName != nameof(GeneratedAPI.SendStats),
-                isSameSession: () => SessionVersion == sessionVersion && _httpClient == httpClient,
+                isSameSession: () => SessionVersion == sessionVersion && _httpClient == httpClient
+                                     && (canContinueRetrying == null || canContinueRetrying()),
                 delayAsync: DelayAsync, fastFailureLimit: SfuRpcFastFailureLimit, logs: _logs,
                 debugRequestName: debugRequestName, cancellationToken: cancellationToken);
 
@@ -4693,6 +4989,7 @@ namespace StreamVideo.Core.LowLevelClient
             Publisher.IceTrickled += OnIceTrickled;
             Publisher.PublisherAudioTrackChanged += OnPublisherAudioTrackChanged;
             Publisher.PublisherVideoTrackChanged += OnPublisherVideoTrackChanged;
+            Publisher.NegotiationCompleted += OnPublisherNegotiationCompleted;
             Publisher.ReconnectionNeeded += OnReconnectionNeeded;
             Publisher.IceFailed += OnIceFailed;
             Publisher.Disconnected += PublisherOnDisconnected;
@@ -4748,6 +5045,7 @@ namespace StreamVideo.Core.LowLevelClient
             publisher.IceTrickled -= OnIceTrickled;
             publisher.PublisherAudioTrackChanged -= OnPublisherAudioTrackChanged;
             publisher.PublisherVideoTrackChanged -= OnPublisherVideoTrackChanged;
+            publisher.NegotiationCompleted -= OnPublisherNegotiationCompleted;
             publisher.ReconnectionNeeded -= OnReconnectionNeeded;
             publisher.IceFailed -= OnIceFailed;
             publisher.Disconnected -= PublisherOnDisconnected;
@@ -4844,6 +5142,11 @@ namespace StreamVideo.Core.LowLevelClient
             {
                 var published = IsPublisherAudioPublished;
                 audioTrack.Enabled = published;
+                if (CallState == CallingState.Joined)
+                {
+                    _needsPostNegotiateAudioMuteSync = true;
+                }
+
                 SendLatestMuteState(TrackType.Audio, published);
             }
 
@@ -4857,10 +5160,41 @@ namespace StreamVideo.Core.LowLevelClient
             {
                 var published = IsPublisherVideoPublished;
                 videoTrack.Enabled = published;
+                if (CallState == CallingState.Joined)
+                {
+                    _needsPostNegotiateVideoMuteSync = true;
+                }
+
                 SendLatestMuteState(TrackType.Video, published);
             }
 
             PublisherVideoTrackChanged?.Invoke();
+        }
+
+        private void OnPublisherNegotiationCompleted()
+        {
+            if (CallState != CallingState.Joined || ActiveCall == null)
+            {
+                return;
+            }
+
+            if (_needsPostNegotiateAudioMuteSync)
+            {
+                _needsPostNegotiateAudioMuteSync = false;
+                if (Publisher?.PublisherAudioTrack != null)
+                {
+                    SendLatestMuteState(TrackType.Audio, IsPublisherAudioPublished);
+                }
+            }
+
+            if (_needsPostNegotiateVideoMuteSync)
+            {
+                _needsPostNegotiateVideoMuteSync = false;
+                if (Publisher?.PublisherVideoTrack != null)
+                {
+                    SendLatestMuteState(TrackType.Video, IsPublisherVideoPublished);
+                }
+            }
         }
 
         void PublisherOnDisconnected()
@@ -5291,6 +5625,118 @@ namespace StreamVideo.Core.LowLevelClient
                 case TrackType.Video: return runId == _videoMuteRetryRunId;
                 case TrackType.ScreenShare: return runId == _screenShareMuteRetryRunId;
                 default: return runId == _audioMuteRetryRunId;
+            }
+        }
+
+        private bool IsMuteSyncInFlight(TrackType trackType)
+        {
+            switch (trackType)
+            {
+                case TrackType.Video: return _videoMuteSyncInFlight;
+                case TrackType.ScreenShare: return _screenShareMuteSyncInFlight;
+                default: return _audioMuteSyncInFlight;
+            }
+        }
+
+        private int BeginMuteSyncRun(TrackType trackType)
+        {
+            switch (trackType)
+            {
+                case TrackType.Video:
+                    _videoMuteSyncInFlight = true;
+                    return ++_videoMuteSyncRunId;
+                case TrackType.ScreenShare:
+                    _screenShareMuteSyncInFlight = true;
+                    return ++_screenShareMuteSyncRunId;
+                default:
+                    _audioMuteSyncInFlight = true;
+                    return ++_audioMuteSyncRunId;
+            }
+        }
+
+        private void EndMuteSyncRun(TrackType trackType, int runId)
+        {
+            if (!IsCurrentMuteSyncRun(trackType, runId))
+            {
+                return;
+            }
+
+            switch (trackType)
+            {
+                case TrackType.Video:
+                    _videoMuteSyncInFlight = false;
+                    _videoMuteSyncTask = null;
+                    break;
+                case TrackType.ScreenShare:
+                    _screenShareMuteSyncInFlight = false;
+                    _screenShareMuteSyncTask = null;
+                    break;
+                default:
+                    _audioMuteSyncInFlight = false;
+                    _audioMuteSyncTask = null;
+                    break;
+            }
+        }
+
+        private bool IsCurrentMuteSyncRun(TrackType trackType, int runId)
+        {
+            switch (trackType)
+            {
+                case TrackType.Video: return runId == _videoMuteSyncRunId;
+                case TrackType.ScreenShare: return runId == _screenShareMuteSyncRunId;
+                default: return runId == _audioMuteSyncRunId;
+            }
+        }
+
+        private Task GetMuteSyncTask(TrackType trackType)
+        {
+            switch (trackType)
+            {
+                case TrackType.Video: return _videoMuteSyncTask;
+                case TrackType.ScreenShare: return _screenShareMuteSyncTask;
+                default: return _audioMuteSyncTask;
+            }
+        }
+
+        private void SetMuteSyncTask(TrackType trackType, Task task)
+        {
+            switch (trackType)
+            {
+                case TrackType.Video:
+                    _videoMuteSyncTask = task;
+                    break;
+                case TrackType.ScreenShare:
+                    _screenShareMuteSyncTask = task;
+                    break;
+                default:
+                    _audioMuteSyncTask = task;
+                    break;
+            }
+        }
+
+        private int GetMuteLastAttemptedGeneration(TrackType trackType)
+        {
+            switch (trackType)
+            {
+                case TrackType.Video: return _videoMuteLastAttemptedGeneration;
+                case TrackType.ScreenShare: return _screenShareMuteLastAttemptedGeneration;
+                default: return _audioMuteLastAttemptedGeneration;
+            }
+        }
+
+        private void SetMuteLastAttemptedGeneration(TrackType trackType, int generation)
+        {
+            switch (trackType)
+            {
+                case TrackType.Video:
+                    _videoMuteLastAttemptedGeneration = generation;
+                    break;
+                case TrackType.ScreenShare:
+                    _screenShareMuteLastAttemptedGeneration = generation;
+                    break;
+                default:
+                    _audioMuteLastAttemptedGeneration = generation;
+                    break;
             }
         }
 

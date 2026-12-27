@@ -91,7 +91,7 @@ namespace StreamVideo.Core.DeviceManagers
         }
 
         /// <inheritdoc />
-        public bool HasCapturePermission => CapturePermissionRequests.HasPermission(CapturePermissionKind.Microphone);
+        public bool HasCapturePermission => _hasCapturePermission();
 
         /// <inheritdoc />
         public Task<CapturePermissionStatus> RequestCapturePermissionAsync(CancellationToken cancellationToken = default)
@@ -198,8 +198,10 @@ namespace StreamVideo.Core.DeviceManagers
                 throw new ArgumentException($"{nameof(device)} argument is not valid. The device name is empty.");
             }
 
+            var effectiveEnable = enable && CanEnable();
+
             var isAlreadyRecordingOrWaiting = _isWaitingForMicrophoneStart || _isRecordingActive || !_hasActiveAudioTrack() || RtcSession.UseNativeAudioBindings;
-            if (SelectedDevice == device && IsEnabled == enable && (!enable || isAlreadyRecordingOrWaiting))
+            if (SelectedDevice == device && IsEnabled == effectiveEnable && (!effectiveEnable || isAlreadyRecordingOrWaiting))
             {
                 Logs.WarningIfDebug(
                     $"{nameof(SelectedDevice)} call ignored. Nothing changed. SelectedDevice: {SelectedDevice}, IsEnabled: {IsEnabled}, New Device: {device}, Enable: {enable}");
@@ -211,7 +213,7 @@ namespace StreamVideo.Core.DeviceManagers
             SelectedDevice = device;
 
 #if STREAM_DEBUG_ENABLED
-            Logs.Info($"Changed microphone device to: {SelectedDevice}, Enable: {enable}");
+            Logs.Info($"Changed microphone device to: {SelectedDevice}, Enable: {effectiveEnable}");
 #endif
 
             //StreamTodo: in some cases starting the mic recording before the call was causing the recorded audio being played in speakers with Unity Audio API
@@ -219,9 +221,9 @@ namespace StreamVideo.Core.DeviceManagers
             //Check if we can have this AudioSource to be ignored by AudioListener's or otherwise mute it when there is not active call session
 
             var wasEnabled = IsEnabled;
-            IsEnabled = enable;
+            IsEnabled = effectiveEnable;
 
-            if (wasEnabled == enable)
+            if (wasEnabled == effectiveEnable)
             {
                 UpdateAudioHandling();
             }
@@ -320,6 +322,18 @@ namespace StreamVideo.Core.DeviceManagers
             CancelPendingAndroidRouteRestart();
         }
 
+        /// <summary>
+        /// Disables the microphone if it is currently enabled without capture permission.
+        /// </summary>
+        internal void SyncCapturePermissionState()
+        {
+            if (IsEnabled && !HasCapturePermission)
+            {
+                Logs.Warning("[Audio] Disabling microphone because capture permission is not granted.");
+                IsEnabled = false;
+            }
+        }
+
         internal StreamAudioDeviceManager(RtcSession rtcSession, IInternalStreamVideoClient client, ILogs logs)
             : this(rtcSession, client, logs, UnityMicrophoneAdapter.Instance, null, null)
         {
@@ -334,13 +348,16 @@ namespace StreamVideo.Core.DeviceManagers
             Func<bool> hasActiveAudioTrack = null,
             IAudioOutputRouteBackend outputRouteBackend = null,
             Func<bool> shouldRestartAndroidAudioAfterRouteChange = null,
-            Func<CancellationToken, Task> androidRouteRestartDelay = null)
+            Func<CancellationToken, Task> androidRouteRestartDelay = null,
+            Func<bool> hasCapturePermission = null)
             : base(rtcSession, client, logs)
         {
             _microphone = microphone ?? throw new ArgumentNullException(nameof(microphone));
             _getTime = getTime ?? (() => Time.realtimeSinceStartup);
             _hasActiveAudioTrack = hasActiveAudioTrack ?? (() => RtcSession.HasPublisherAudioTrack);
             _outputRouteBackend = outputRouteBackend ?? AudioOutputRouteBackendFactory.CreateDefault();
+            _hasCapturePermission = hasCapturePermission
+                ?? (() => CapturePermissionRequests.HasPermission(CapturePermissionKind.Microphone));
             _shouldRestartAndroidAudioAfterRouteChange = shouldRestartAndroidAudioAfterRouteChange
                 ?? (() =>
                 {
@@ -388,6 +405,17 @@ namespace StreamVideo.Core.DeviceManagers
 #endif
         }
 
+        protected override bool CanEnable()
+        {
+            if (HasCapturePermission)
+            {
+                return true;
+            }
+
+            Logs.Warning("[Audio] Cannot enable microphone: capture permission is not granted.");
+            return false;
+        }
+
         protected override void OnEnableRequestedWhileEnabled() => RtcSession.TryCreateMissingPublisherAudioTrack();
 
         protected override void OnDisposing()
@@ -433,6 +461,7 @@ namespace StreamVideo.Core.DeviceManagers
         private readonly IMicrophoneAdapter _microphone;
         private readonly Func<float> _getTime;
         private readonly Func<bool> _hasActiveAudioTrack;
+        private readonly Func<bool> _hasCapturePermission;
         private readonly IAudioOutputRouteBackend _outputRouteBackend;
         private readonly Func<bool> _shouldRestartAndroidAudioAfterRouteChange;
         private readonly Func<CancellationToken, Task> _androidRouteRestartDelay;

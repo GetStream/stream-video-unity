@@ -21,7 +21,7 @@ namespace StreamVideo.Core.Models
 
        public override bool Equals(object obj) => obj is TranscriptionSettingsMode other && Equals(other);
 
-       public override int GetHashCode() => _value.GetHashCode();
+       public override int GetHashCode() => _value?.GetHashCode() ?? 0;
 
        public static bool operator ==(TranscriptionSettingsMode left, TranscriptionSettingsMode right) => left.Equals(right);
 

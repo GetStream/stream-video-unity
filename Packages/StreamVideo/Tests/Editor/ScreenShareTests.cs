@@ -216,6 +216,24 @@ namespace StreamVideo.Tests.Editor
         }
 
         [UnityTest]
+        public IEnumerator When_starting_screenshare_with_options_expect_include_audio_false()
+            => When_starting_screenshare_with_options_expect_include_audio_false_Async().RunAsIEnumerator();
+
+        private async Task When_starting_screenshare_with_options_expect_include_audio_false_Async()
+        {
+            _capturer.IsSupported = true;
+            JoinCall(screenShareCapability: true, screensharingEnabled: true);
+
+            await _session.StartScreenShareAsync(new ScreenShareOptions(), default);
+
+            Assert.That(_capturer.LastRequest, Is.Not.Null,
+                "Starting screen share must pass a capture request to the platform capturer.");
+            Assert.That(_capturer.LastRequest.IncludeAudio, Is.False,
+                "Screen-share audio publishing is unsupported in 1.0, so capture requests must always pass IncludeAudio = false.");
+            await DrainSfuRpcsAsync();
+        }
+
+        [UnityTest]
         public IEnumerator When_stop_while_idle_expect_success()
             => When_stop_while_idle_expect_success_Async().RunAsIEnumerator();
 
@@ -628,11 +646,13 @@ namespace StreamVideo.Tests.Editor
             public bool CompleteStoppedStart { get; set; }
             public int StartCount { get; private set; }
             public int StopCount { get; private set; }
+            public ScreenShareCaptureRequest LastRequest { get; private set; }
             public event Action Stopped;
 
             public async Task StartAsync(ScreenShareCaptureRequest request, CancellationToken cancellationToken)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                LastRequest = request;
                 var pending = new PendingStart();
                 _pendingStarts.Add(pending);
                 StartCount++;

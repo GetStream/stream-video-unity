@@ -35,7 +35,7 @@ namespace StreamVideo.Core.Models.Sfu
                 case SfuConnectionQuality.Good: return ConnectionQuality.Good;
                 case SfuConnectionQuality.Excellent: return ConnectionQuality.Excellent;
                 default:
-                    throw new ArgumentOutOfRangeException(nameof(connectionQuality), connectionQuality, null);
+                    return ConnectionQuality.Unspecified;
             }
         }
     }

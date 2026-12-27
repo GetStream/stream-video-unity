@@ -6,7 +6,7 @@ namespace StreamVideo.Core
     /// Call type defines permission settings. You can set permissions for each type in <a href="https://dashboard.getstream.io/">Stream Dashboard</a>.
     /// Read more about the call types in the <a href="https://getstream.io/video/docs/unity/guides/call-types/">Call Types Docs</a>
     /// </summary>
-    public readonly struct StreamCallType
+    public readonly struct StreamCallType : IEquatable<StreamCallType>
     {
         public bool IsValid => !string.IsNullOrEmpty(_callTypeKey);
 
@@ -37,12 +37,23 @@ namespace StreamVideo.Core
             if (string.IsNullOrEmpty(callTypeKey))
             {
                 throw new ArgumentException(
-                    $"{callTypeKey} cannot be null or empty. Use predefined channel types: {nameof(Default)}, " +
-                    $"{nameof(Livestream)}, {nameof(AudioRoom)}, {nameof(Development)}, or create custom one in your Dashboard and use {nameof(Custom)}");
+                    $"{nameof(callTypeKey)} cannot be null or empty. Use predefined call types: {nameof(Default)}, " +
+                    $"{nameof(Livestream)}, {nameof(AudioRoom)}, {nameof(Development)}, or create custom one in your Dashboard and use {nameof(Custom)}",
+                    nameof(callTypeKey));
             }
 
             _callTypeKey = callTypeKey;
         }
+
+        public bool Equals(StreamCallType other) => string.Equals(_callTypeKey, other._callTypeKey, StringComparison.Ordinal);
+
+        public override bool Equals(object obj) => obj is StreamCallType other && Equals(other);
+
+        public override int GetHashCode() => _callTypeKey != null ? StringComparer.Ordinal.GetHashCode(_callTypeKey) : 0;
+
+        public static bool operator ==(StreamCallType left, StreamCallType right) => left.Equals(right);
+
+        public static bool operator !=(StreamCallType left, StreamCallType right) => !left.Equals(right);
 
         public static implicit operator string(StreamCallType callType) => callType._callTypeKey;
 

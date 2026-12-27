@@ -1,13 +1,16 @@
 #if STREAM_TESTS_ENABLED
 using System;
 using System.Collections;
+using System.Threading;
 using System.Threading.Tasks;
+using NSubstitute;
 using NUnit.Framework;
 using StreamVideo.Core;
 using StreamVideo.Core.Exceptions;
 using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Libs.Auth;
+using StreamVideo.Libs.Http;
 using StreamVideo.Tests.Shared;
 using UnityEngine.TestTools;
 
@@ -68,6 +71,21 @@ namespace StreamVideo.Tests.Editor
         [UnityTest]
         public IEnumerator When_connecting_with_credentials_while_already_connected_with_token_provider_expect_invalid_operation_and_token_provider_kept()
             => When_connecting_with_credentials_while_already_connected_with_token_provider_expect_invalid_operation_and_token_provider_kept_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_token_provider_called_with_cancelled_token_expect_operation_canceled_and_http_not_called()
+            => When_token_provider_called_with_cancelled_token_expect_operation_canceled_and_http_not_called_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_token_provider_cancelled_mid_request_expect_cancellation_token_forwarded_and_operation_canceled()
+            => When_token_provider_cancelled_mid_request_expect_cancellation_token_forwarded_and_operation_canceled_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_unity_web_request_http_client_called_with_cancelled_token_expect_operation_canceled()
+            => When_unity_web_request_http_client_called_with_cancelled_token_expect_operation_canceled_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         private async Task When_connecting_with_token_provider_expect_provider_token_used_and_connected_raised_Async()
@@ -242,6 +260,92 @@ namespace StreamVideo.Tests.Editor
                 "The live session's token provider must still be called when the token expires.");
             Assert.That(_harness.Coordinator.LastAuthToken, Is.EqualTo("token-2"),
                 "The retried request must use the refreshed token from the original provider.");
+        }
+
+        private async Task When_token_provider_called_with_cancelled_token_expect_operation_canceled_and_http_not_called_Async()
+        {
+            var httpClient = Substitute.For<IHttpClient>();
+            var urlFactoryCalled = false;
+            var provider = new TokenProvider(httpClient, userId =>
+            {
+                urlFactoryCalled = true;
+                return new Uri("https://example.com/token?user=" + userId);
+            });
+
+            using (var cts = new CancellationTokenSource())
+            {
+                cts.Cancel();
+
+                try
+                {
+                    await provider.GetTokenAsync("user-1", cts.Token);
+                    Assert.Fail("GetTokenAsync must throw OperationCanceledException when the token is already cancelled.");
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }
+
+            Assert.That(urlFactoryCalled, Is.False,
+                "An already-cancelled token must short-circuit before invoking the URI factory.");
+            await httpClient.DidNotReceive().GetAsync(Arg.Any<Uri>(), Arg.Any<CancellationToken>());
+        }
+
+        private async Task When_token_provider_cancelled_mid_request_expect_cancellation_token_forwarded_and_operation_canceled_Async()
+        {
+            var httpClient = Substitute.For<IHttpClient>();
+            var receivedToken = CancellationToken.None;
+            var requestStarted = new TaskCompletionSource<bool>();
+            var pendingResponse = new TaskCompletionSource<HttpResponse>();
+
+            httpClient.GetAsync(Arg.Any<Uri>(), Arg.Any<CancellationToken>())
+                .Returns(callInfo =>
+                {
+                    receivedToken = callInfo.Arg<CancellationToken>();
+                    requestStarted.TrySetResult(true);
+                    receivedToken.Register(() => pendingResponse.TrySetCanceled(receivedToken));
+                    return pendingResponse.Task;
+                });
+
+            var provider = new TokenProvider(httpClient, userId => new Uri("https://example.com/token?user=" + userId));
+
+            using (var cts = new CancellationTokenSource())
+            {
+                var tokenTask = provider.GetTokenAsync("user-1", cts.Token);
+                await requestStarted.Task;
+
+                Assert.That(receivedToken, Is.EqualTo(cts.Token),
+                    "TokenProvider must forward the caller's CancellationToken to IHttpClient.GetAsync.");
+
+                cts.Cancel();
+
+                try
+                {
+                    await tokenTask;
+                    Assert.Fail("Cancelling mid-request must propagate OperationCanceledException.");
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }
+        }
+
+        private async Task When_unity_web_request_http_client_called_with_cancelled_token_expect_operation_canceled_Async()
+        {
+            var client = new UnityWebRequestHttpClient();
+            using (var cts = new CancellationTokenSource())
+            {
+                cts.Cancel();
+
+                try
+                {
+                    await client.GetAsync(new Uri("https://example.com/token"), cts.Token);
+                    Assert.Fail("UnityWebRequestHttpClient.GetAsync must honor an already-cancelled CancellationToken.");
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }
         }
 
         private bool _savedIgnoreFailingMessages;

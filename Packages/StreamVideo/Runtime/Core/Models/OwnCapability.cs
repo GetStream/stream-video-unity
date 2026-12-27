@@ -51,7 +51,7 @@ namespace StreamVideo.Core.Models
 
         public override bool Equals(object obj) => obj is OwnCapability other && Equals(other);
 
-        public override int GetHashCode() => _value.GetHashCode();
+        public override int GetHashCode() => _value?.GetHashCode() ?? 0;
 
         public static bool operator ==(OwnCapability left, OwnCapability right) => left.Equals(right);
 

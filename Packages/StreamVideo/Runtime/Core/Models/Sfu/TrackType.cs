@@ -53,12 +53,20 @@ namespace StreamVideo.Core.Models.Sfu
                 case SfuTrackType.ScreenShare: return TrackType.ScreenShare;
                 case SfuTrackType.ScreenShareAudio: return TrackType.ScreenShareAudio;
                 default:
-                    throw new ArgumentOutOfRangeException(nameof(trackType), trackType, null);
+                    return TrackType.Unspecified;
             }
         }
 
         public static bool TryGetTrackType(string trackTypeStr, out TrackType trackType)
-            => TrackTypeMapping.TryGetValue(trackTypeStr.ToLower(), out trackType);
+        {
+            if (string.IsNullOrEmpty(trackTypeStr))
+            {
+                trackType = TrackType.Unspecified;
+                return false;
+            }
+
+            return TrackTypeMapping.TryGetValue(trackTypeStr, out trackType);
+        }
 
         static TrackTypeExt()
         {
@@ -70,10 +78,11 @@ namespace StreamVideo.Core.Models.Sfu
                 var valueMemberInfo = memberInfos.First(m => m.DeclaringType == type);
                 var valueAttributes = valueMemberInfo.GetCustomAttributes(typeof(OriginalNameAttr), false);
                 var name = ((OriginalNameAttr)valueAttributes[0]).Name;
-                TrackTypeMapping.Add(name.ToLower(), value.ToPublicEnum());
+                TrackTypeMapping.Add(name, value.ToPublicEnum());
             }
         }
 
-        private static readonly Dictionary<string, TrackType> TrackTypeMapping = new Dictionary<string, TrackType>();
+        private static readonly Dictionary<string, TrackType> TrackTypeMapping =
+            new Dictionary<string, TrackType>(StringComparer.OrdinalIgnoreCase);
     }
 }

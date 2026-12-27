@@ -40,7 +40,10 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
             }
 
             _view.SetName(GetDisplayName(Participant));
-            _view.SetAudio(Participant.IsAudioEnabled, Participant.IsSpeaking);
+            var isAudioEnabled = Participant.IsLocalParticipant
+                ? _app.HasMicrophoneCapturePermission && Participant.IsAudioEnabled
+                : Participant.IsAudioEnabled;
+            _view.SetAudio(isAudioEnabled, isAudioEnabled && Participant.IsSpeaking);
             _view.SetConnectionQuality(Participant.ConnectionQuality);
             _view.SetHighlighted(highlightSpeaker && Participant.IsDominantSpeaker);
         }

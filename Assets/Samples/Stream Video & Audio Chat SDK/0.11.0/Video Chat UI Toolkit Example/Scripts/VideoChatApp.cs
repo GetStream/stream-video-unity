@@ -8,6 +8,7 @@ using StreamVideo.Core.DeviceManagers;
 using StreamVideo.Core.Exceptions;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.ExampleProject.UIToolkit.Screens;
+using StreamVideo.ExampleProject.UIToolkit.Views;
 using StreamVideo.Libs;
 using StreamVideo.Libs.Auth;
 using StreamVideo.Libs.Utils;
@@ -56,6 +57,71 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
         public float UIScale => _screenAdapter?.Scale ?? 1f;
 
+        internal bool HasCameraCapturePermission { get; private set; }
+        internal bool HasMicrophoneCapturePermission { get; private set; }
+
+        internal void RefreshCapturePermissions()
+        {
+            if (Client == null)
+            {
+                HasCameraCapturePermission = false;
+                HasMicrophoneCapturePermission = false;
+                return;
+            }
+
+            var previousCamera = HasCameraCapturePermission;
+            var previousMicrophone = HasMicrophoneCapturePermission;
+
+            var hasCamera = Client.VideoDeviceManager.HasCapturePermission;
+            var hasMicrophone = Client.AudioDeviceManager.HasCapturePermission;
+            HasCameraCapturePermission = hasCamera;
+            HasMicrophoneCapturePermission = hasMicrophone;
+            _nextCapturePermissionPollTime = Time.unscaledTime + CapturePermissionPollIntervalSeconds;
+
+            if (!hasCamera && Client.VideoDeviceManager.IsEnabled)
+            {
+                Client.VideoDeviceManager.SetEnabled(false);
+            }
+
+            if (!hasMicrophone && Client.AudioDeviceManager.IsEnabled)
+            {
+                Client.AudioDeviceManager.SetEnabled(false);
+            }
+
+            if ((hasCamera && !previousCamera) || (hasMicrophone && !previousMicrophone))
+            {
+                _deviceSelector?.EnsureSelectedDevices();
+            }
+        }
+
+        internal void ToggleMicrophone()
+        {
+            if (Client == null)
+            {
+                return;
+            }
+
+            RefreshCapturePermissions();
+            CallControls.TryToggleDevice(
+                HasMicrophoneCapturePermission,
+                Client.AudioDeviceManager.IsEnabled,
+                Client.AudioDeviceManager.SetEnabled);
+        }
+
+        internal void ToggleCamera()
+        {
+            if (Client == null)
+            {
+                return;
+            }
+
+            RefreshCapturePermissions();
+            CallControls.TryToggleDevice(
+                HasCameraCapturePermission,
+                Client.VideoDeviceManager.IsEnabled,
+                Client.VideoDeviceManager.SetEnabled);
+        }
+
         public void ShowStartCall()
         {
             _lobbyScreen.Hide();
@@ -65,11 +131,13 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
         public void ShowLobby(string callId, bool isNewCall, string error = null)
         {
+            RefreshCapturePermissions();
+
             if (!_devicesDefaultStateApplied)
             {
                 _devicesDefaultStateApplied = true;
-                Client.VideoDeviceManager.SetEnabled(_enableCameraByDefault);
-                Client.AudioDeviceManager.SetEnabled(_enableMicrophoneByDefault);
+                Client.VideoDeviceManager.SetEnabled(_enableCameraByDefault && HasCameraCapturePermission);
+                Client.AudioDeviceManager.SetEnabled(_enableMicrophoneByDefault && HasMicrophoneCapturePermission);
             }
 
             _startCallScreen.Hide();
@@ -218,7 +286,8 @@ namespace StreamVideo.ExampleProject.UIToolkit
                 _senderVideoFps);
         }
 
-        public bool CanSwitchCamera() => Client.VideoDeviceManager.EnumerateDevices().Skip(1).Any();
+        public bool CanSwitchCamera()
+            => HasCameraCapturePermission && Client.VideoDeviceManager.EnumerateDevices().Skip(1).Any();
 
         protected void Awake()
         {
@@ -245,7 +314,9 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
             ShowStartCall();
 
-            new DeviceSelector(this, Client, _senderVideoFps).RequestPermissionsAndSelectDevices();
+            _deviceSelector = new DeviceSelector(this, Client, _senderVideoFps);
+            RefreshCapturePermissions();
+            _deviceSelector.RequestPermissionsAndSelectDevices();
 
             try
             {
@@ -260,11 +331,32 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
         protected void Update()
         {
+            if (Time.unscaledTime >= _nextCapturePermissionPollTime)
+            {
+                RefreshCapturePermissions();
+            }
+
             _screenAdapter?.Update();
 
             _startCallScreen?.Update();
             _lobbyScreen?.Update();
             _callScreen?.Update();
+        }
+
+        protected void OnApplicationFocus(bool hasFocus)
+        {
+            if (hasFocus)
+            {
+                RefreshCapturePermissions();
+            }
+        }
+
+        protected void OnApplicationPause(bool pauseStatus)
+        {
+            if (!pauseStatus)
+            {
+                RefreshCapturePermissions();
+            }
         }
 
         protected async void OnDestroy()
@@ -352,12 +444,16 @@ namespace StreamVideo.ExampleProject.UIToolkit
         internal void SetBuildNumber(string buildNumber) => _buildNumber = buildNumber ?? "";
 #endif
 
+        private const float CapturePermissionPollIntervalSeconds = 1f;
+
         private ScreenAdapter _screenAdapter;
         private StartCallScreen _startCallScreen;
         private LobbyScreen _lobbyScreen;
         private CallScreen _callScreen;
+        private DeviceSelector _deviceSelector;
         private CancellationTokenSource _joinCancellation;
         private bool _devicesDefaultStateApplied;
+        private float _nextCapturePermissionPollTime;
 
         private StreamCallType CallType => _environment == StreamEnvironment.Pronto
             ? StreamCallType.Custom("default-no-recording")

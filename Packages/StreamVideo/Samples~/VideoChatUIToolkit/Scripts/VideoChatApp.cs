@@ -281,7 +281,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
             Client.VideoDeviceManager.SetEnabled(false);
             Client.AudioDeviceManager.SetEnabled(false);
             _devicesForcedOffForViewer = true;
-            ApplyAndroidAudioUsageMode(SelectedAndroidAudioUsageMode);
+            SetAndroidAudioUsageMode(AndroidAudioUsageMode.Media);
 
             await Client.JoinCallAsync(StreamCallType.Livestream, watchedCall.Id, create: false, ring: false,
                 notify: false, options: null, cancellationToken);
@@ -632,7 +632,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
                 _callScreen.ShowWatching(
                     watchedCall,
-                    autoJoinIfAlreadyLive: false,
+                    autoJoinIfAlreadyLive: true,
                     notice: "Host stopped the livestream. Waiting for host to go live...");
             }
             catch (OperationCanceledException)

@@ -40,7 +40,6 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _micButton = root.Q<Button>("mic-button");
             _micIcon = root.Q("mic-icon");
             _viewerAudioMuteButton = root.Q<Button>("viewer-audio-mute-button");
-            _viewerAudioModeButton = root.Q<Button>("viewer-audio-mode-button");
             _cameraButton = root.Q<Button>("camera-button");
             _cameraIcon = root.Q("camera-icon");
             _shareButton = root.Q<Button>("share-button");
@@ -137,7 +136,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
                         return;
                     }
 
-                    if (_autoJoinOnLiveStarted && !_watchedCall.Backstage && _allowAutoJoinOnUpdated)
+                    if (_autoJoinOnLiveStarted && !_watchedCall.Backstage)
                     {
                         TryJoinWatchedCallAsync();
                     }
@@ -145,7 +144,6 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             });
             _waitingAutoWatchToggle.RegisterValueChangedCallback(evt => App.AutoWatchOnStopLive = evt.newValue);
             _viewerAudioMuteButton.clicked += ToggleViewerAudioMute;
-            _viewerAudioModeButton.clicked += ToggleViewerAudioMode;
             _flipCameraButton.clicked += App.SwitchCamera;
             _micButton.clicked += () => App.Client.AudioDeviceManager.SetEnabled(!App.Client.AudioDeviceManager.IsEnabled);
             _cameraButton.clicked += () => App.Client.VideoDeviceManager.SetEnabled(!App.Client.VideoDeviceManager.IsEnabled);
@@ -241,7 +239,6 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             Unbind(preserveViewerAudioMute: IsVisible && App.IsLivestreamViewer);
 
             _watchedCall = watchedCall;
-            _allowAutoJoinOnUpdated = watchedCall != null && watchedCall.Backstage;
             _callIdLabel.text = watchedCall != null ? watchedCall.Id : string.Empty;
             _joiningLabel.AddToClassList(HiddenClass);
             _meetingLive.AddToClassList(HiddenClass);
@@ -397,7 +394,6 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private readonly Button _micButton;
         private readonly VisualElement _micIcon;
         private readonly Button _viewerAudioMuteButton;
-        private readonly Button _viewerAudioModeButton;
         private readonly Button _cameraButton;
         private readonly VisualElement _cameraIcon;
         private readonly Button _shareButton;
@@ -478,7 +474,6 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private bool _livestreamDrawerOpen;
         private bool _isEnded;
         private bool _autoJoinOnLiveStarted = true;
-        private bool _allowAutoJoinOnUpdated;
         private bool _viewerJoinInFlight;
         private bool _viewerAudioMuted;
         private bool _livestreamActionInFlight;
@@ -506,7 +501,6 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
             UnsubscribeLivestreamEvents();
             _watchedCall = null;
-            _allowAutoJoinOnUpdated = false;
             _viewerJoinInFlight = false;
             _livestreamActionInFlight = false;
 
@@ -946,6 +940,12 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         private void SubscribeAudioOutputRoute()
         {
+            if (App.IsLivestreamViewer)
+            {
+                UnsubscribeAudioOutputRoute();
+                return;
+            }
+
             var audioDeviceManager = App.Client?.AudioDeviceManager;
             if (audioDeviceManager == null || ReferenceEquals(_audioDeviceManager, audioDeviceManager))
             {
@@ -980,7 +980,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         private void ToggleAudioRouteMenu()
         {
-            if (App.Client?.AudioDeviceManager == null)
+            if (App.IsLivestreamViewer || _isEnded || App.Client?.AudioDeviceManager == null)
             {
                 return;
             }
@@ -999,6 +999,11 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
 
         private void SelectAudioOutputRoute(AudioOutputRoute route)
         {
+            if (App.IsLivestreamViewer || _isEnded)
+            {
+                return;
+            }
+
             var audioDeviceManager = App.Client?.AudioDeviceManager;
             if (audioDeviceManager == null)
             {
@@ -1027,6 +1032,11 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         // and has no accessory attach/detach event, so poll at a low interval only while the menu is open or Headset is active.
         private void UpdateAudioRouteControlsOnFrame()
         {
+            if (App.IsLivestreamViewer || _isEnded)
+            {
+                return;
+            }
+
             if (_audioRouteMenuOpen)
             {
                 PlaceFloatingMenu(_audioRouteMenu);
@@ -1044,15 +1054,18 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private void UpdateAudioRouteControls()
         {
             var audioDeviceManager = App.Client?.AudioDeviceManager;
-            if (audioDeviceManager == null)
+            var available = !App.IsLivestreamViewer && !_isEnded && audioDeviceManager != null;
+            if (!available)
             {
                 _audioRouteMenuOpen = false;
                 _selectedOutputRoute = AudioOutputRoute.Speaker;
+                _audioRouteButton.AddToClassList(HiddenClass);
                 _audioRouteButton.EnableInClassList(SelectedClass, false);
                 _audioRouteMenu.AddToClassList(HiddenClass);
                 return;
             }
 
+            _audioRouteButton.RemoveFromClassList(HiddenClass);
             _isUpdatingAudioRouteControls = true;
             try
             {
@@ -1180,22 +1193,14 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private void UpdateRoleControls()
         {
             var isViewer = App.IsLivestreamViewer;
-            var showAndroidAudioMode = isViewer && App.IsAndroidAudioModeSupported && !_isEnded;
             _flipCameraButton.EnableInClassList(HiddenClass, isViewer || _isEnded || !App.CanSwitchCamera());
             _micButton.EnableInClassList(HiddenClass, isViewer || _isEnded);
             _cameraButton.EnableInClassList(HiddenClass, isViewer || _isEnded);
             _viewerAudioMuteButton.EnableInClassList(HiddenClass, !isViewer || _isEnded);
-            _viewerAudioModeButton.EnableInClassList(HiddenClass, !showAndroidAudioMode);
 
             if (isViewer && !_isEnded)
             {
                 _viewerAudioMuteButton.EnableInClassList(OffClass, _viewerAudioMuted);
-                if (showAndroidAudioMode)
-                {
-                    _viewerAudioModeButton.text = App.SelectedAndroidAudioUsageMode == AndroidAudioUsageMode.Media
-                        ? "Media"
-                        : "Voice";
-                }
             }
         }
 
@@ -1266,11 +1271,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
                     return;
                 }
 
-                if (_watchedCall.Backstage)
-                {
-                    _allowAutoJoinOnUpdated = true;
-                }
-                else if (_autoJoinOnLiveStarted && _allowAutoJoinOnUpdated)
+                if (!_watchedCall.Backstage && _autoJoinOnLiveStarted)
                 {
                     TryJoinWatchedCallAsync();
                 }
@@ -1427,16 +1428,6 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             {
                 tile.SetAudioMuted(muted);
             }
-        }
-
-        private void ToggleViewerAudioMode()
-        {
-            var next = App.SelectedAndroidAudioUsageMode == AndroidAudioUsageMode.Media
-                ? AndroidAudioUsageMode.VoiceCommunication
-                : AndroidAudioUsageMode.Media;
-            App.SetAndroidAudioUsageMode(next);
-            UpdateRoleControls();
-            SetDrawerFeedback("Android audio mode set to " + next + ".");
         }
 
         private void ToggleLivestreamDrawer()

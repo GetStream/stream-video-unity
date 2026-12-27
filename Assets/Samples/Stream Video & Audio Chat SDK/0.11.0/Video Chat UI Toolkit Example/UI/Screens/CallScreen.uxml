@@ -92,7 +92,6 @@
                 <ui:Button name="audio-route-button" tooltip="Audio output" text="" class="btn btn-circle">
                     <ui:VisualElement name="audio-route-icon" class="icon icon--speaker" />
                 </ui:Button>
-                <ui:Button name="viewer-audio-mode-button" tooltip="Android audio usage mode" text="Media" class="btn call__pill-btn hidden" />
                 <ui:Button name="camera-button" text="" class="btn btn-circle">
                     <ui:VisualElement name="camera-icon" class="icon icon--videocam" />
                 </ui:Button>

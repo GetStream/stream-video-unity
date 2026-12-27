@@ -21,9 +21,28 @@ namespace StreamVideo.Core.StatefulModels
         event ParticipantTrackChangedHandler TrackAdded;
         
         /// <summary>
-        /// A track <see cref="IStreamTrack.IsEnabled"/> state changed for this participant.
+        /// A received track's effective <see cref="IStreamTrack.IsEnabled"/> state changed for this participant
+        /// (for example, publisher enabled/disabled a subscribed track or the Stream Server (SFU) paused/resumed it).
         /// </summary>
+        /// <remarks>
+        /// This event only fires for received tracks currently attached to this participant. To observe publisher-side
+        /// media state independently of subscription or SFU bandwidth pauses (including when <see cref="VideoTrack"/>
+        /// is <c>null</c>), subscribe to <see cref="PublishedMediaStateChanged"/>.
+        /// </remarks>
         event ParticipantTrackChangedHandler TrackIsEnabledChanged;
+
+        /// <summary>
+        /// A participant's publisher-side media state changed for a given <see cref="ParticipantMediaTrackKind"/>.
+        /// </summary>
+        /// <remarks>
+        /// Reflects whether the participant is publishing audio, camera video, screen share, or screen-share audio,
+        /// independently of whether this device is subscribed to the track or whether the Stream Server (SFU) paused
+        /// delivery due to bandwidth constraints. Fires even when <see cref="VideoTrack"/> is <c>null</c> (for example,
+        /// a sixth remote camera publisher in <see cref="IncomingVideoPreference.Auto"/> mode or a participant with
+        /// <see cref="IncomingVideoPreference.Disabled"/>). Mobile background suspension does not change the local
+        /// participant's published flags or raise this event.
+        /// </remarks>
+        event ParticipantPublishedMediaStateChangedHandler PublishedMediaStateChanged;
         
         /// <summary>
         /// Event notifying that the value of <see cref="AudioLevel"/> changed for this participant. The event callback contains the current value of <see cref="AudioLevel"/>
@@ -41,20 +60,26 @@ namespace StreamVideo.Core.StatefulModels
         bool IsPinned { get; }
         
         /// <summary>
-        /// Is this participant currently streaming a screen share track
+        /// Whether this participant is currently publishing a screen share track.
+        /// For remote participants, this reflects publisher state independently of received track arrival or
+        /// Stream Server (SFU) bandwidth pauses.
         /// </summary>
         bool IsScreenSharing { get; }
         
         /// <summary>
-        /// Whether this participant's video is enabled.
-        /// Remote participants use the received video track. The local participant uses the publisher camera and does not need a received video track.
+        /// Whether this participant is currently publishing camera video.
+        /// For remote participants, this reflects publisher state independently of whether this device is subscribed
+        /// to <see cref="VideoTrack"/> or whether the Stream Server (SFU) paused delivery due to bandwidth constraints.
+        /// The local participant uses the publisher camera state and does not need a received video track.
         /// Background suspension does not change this value.
         /// </summary>
         bool IsVideoEnabled { get; }
         
         /// <summary>
-        /// Whether this participant is currently sending microphone audio.
-        /// Remote participants use the received audio track. The local participant uses the publisher microphone and does not need a received audio track.
+        /// Whether this participant is currently publishing microphone audio.
+        /// For remote participants, this reflects publisher state independently of received track arrival or
+        /// Stream Server (SFU) pauses. The local participant uses the publisher microphone state and does not need
+        /// a received audio track. Background suspension does not change this value.
         /// </summary>
         bool IsAudioEnabled { get; }
         
@@ -112,17 +137,28 @@ namespace StreamVideo.Core.StatefulModels
         void UpdateRequestedVideoResolution(VideoResolution videoResolution);
 
         /// <summary>
-        /// Explicitly enables or disables receiving this participant's camera video track.
+        /// Gets the current incoming camera video subscription preference for this participant.
+        /// Defaults to <see cref="IncomingVideoPreference.Auto"/>.
+        /// </summary>
+        IncomingVideoPreference IncomingVideoPreference { get; }
+
+        /// <summary>
+        /// Sets whether the SDK should request this remote participant's camera video stream.
         /// </summary>
         /// <remarks>
-        /// By default, the SDK automatically subscribes to up to five publishing remote cameras.
-        /// Calling this with <c>false</c> opts the participant out and releases any auto-subscription slot.
-        /// Calling this with <c>true</c> subscribes whenever the participant publishes camera video without
-        /// consuming an auto-subscription slot, allowing more than five subscribed cameras.
+        /// <list type="bullet">
+        /// <item><description><see cref="IncomingVideoPreference.Auto"/> returns the participant to the SDK's sticky
+        /// automatic camera subscription selector (up to five publishing remote cameras) and reconciles immediately.</description></item>
+        /// <item><description><see cref="IncomingVideoPreference.Enabled"/> always subscribes whenever the participant
+        /// publishes camera video without consuming an automatic slot, allowing more than five subscribed cameras.</description></item>
+        /// <item><description><see cref="IncomingVideoPreference.Disabled"/> never subscribes to camera video, releases
+        /// any automatic slot, and disposes any currently received <see cref="VideoTrack"/> (clearing SDK-owned render
+        /// target textures while preserving application fallback textures).</description></item>
+        /// </list>
         /// Screen share subscriptions are independent of this setting.
         /// </remarks>
-        /// <param name="enabled">If enabled, the camera video stream will be requested whenever the participant publishes video.</param>
-        void SetIncomingVideoEnabled(bool enabled);
+        /// <param name="preference">The incoming camera video preference to apply.</param>
+        void SetIncomingVideoPreference(IncomingVideoPreference preference);
 
         /// <summary>
         /// Should audio track of this participant be received

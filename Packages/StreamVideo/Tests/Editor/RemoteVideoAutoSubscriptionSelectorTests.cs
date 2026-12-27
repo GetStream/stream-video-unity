@@ -1,7 +1,9 @@
 #if STREAM_TESTS_ENABLED
 using System;
+using System.Collections.Generic;
 using NUnit.Framework;
 using StreamVideo.Core.LowLevelClient;
+using StreamVideo.Core.StatefulModels;
 
 namespace StreamVideo.Tests.Editor
 {
@@ -290,6 +292,91 @@ namespace StreamVideo.Tests.Editor
             Assert.That(_selector.ShouldSubscribe("p2", true), Is.True, "p2 must be selected.");
             Assert.That(_selector.ShouldSubscribe(string.Empty, true), Is.False,
                 "Empty session ID must never subscribe.");
+        }
+
+        [Test]
+        public void When_preference_is_unset_expect_get_preference_returns_auto()
+        {
+            Assert.That(_selector.GetPreference("p1"), Is.EqualTo(IncomingVideoPreference.Auto),
+                "Unset participants must default to IncomingVideoPreference.Auto.");
+        }
+
+        [Test]
+        public void When_set_preference_called_expect_get_preference_and_subscription_match()
+        {
+            var publishers = new[] { "p1", "p2", "p3", "p4", "p5", "p6" };
+            _selector.Reconcile(publishers);
+
+            _selector.SetPreference("p1", IncomingVideoPreference.Disabled);
+            _selector.Reconcile(publishers);
+            Assert.That(_selector.GetPreference("p1"), Is.EqualTo(IncomingVideoPreference.Disabled),
+                "Disabled preference must be reported by GetPreference.");
+            Assert.That(_selector.ShouldSubscribe("p1", true), Is.False,
+                "Disabled preference must suppress subscription.");
+            Assert.That(_selector.ShouldSubscribe("p6", true), Is.True,
+                "Disabling an auto-selected publisher must free its slot for p6.");
+
+            _selector.SetPreference("p1", IncomingVideoPreference.Enabled);
+            _selector.Reconcile(publishers);
+            Assert.That(_selector.GetPreference("p1"), Is.EqualTo(IncomingVideoPreference.Enabled),
+                "Enabled preference must be reported by GetPreference.");
+            Assert.That(_selector.ShouldSubscribe("p1", true), Is.True,
+                "Enabled preference must subscribe without consuming an auto slot.");
+            Assert.That(_selector.AutoSelectedCount, Is.EqualTo(5),
+                "All five auto slots must stay with p2..p6.");
+
+            _selector.SetPreference("p1", IncomingVideoPreference.Auto);
+            _selector.Reconcile(publishers);
+            Assert.That(_selector.GetPreference("p1"), Is.EqualTo(IncomingVideoPreference.Auto),
+                "Returning to Auto must clear explicit preference.");
+            Assert.That(_selector.TryGetExplicit("p1", out _), Is.False,
+                "Auto preference must not leave an explicit override.");
+            Assert.That(_selector.ShouldSubscribe("p1", true), Is.False,
+                "Returning to Auto while five sticky slots are full must not evict sticky auto selections.");
+        }
+
+        [Test]
+        public void When_clear_explicit_called_with_open_slot_expect_participant_auto_selected_on_reconcile()
+        {
+            var publishers = new[] { "p1", "p2", "p3" };
+            _selector.SetPreference("p1", IncomingVideoPreference.Disabled);
+            _selector.Reconcile(publishers);
+            Assert.That(_selector.ShouldSubscribe("p1", true), Is.False,
+                "Precondition: disabled participant must not subscribe.");
+
+            _selector.ClearExplicit("p1");
+            _selector.Reconcile(publishers);
+
+            Assert.That(_selector.GetPreference("p1"), Is.EqualTo(IncomingVideoPreference.Auto),
+                "ClearExplicit must restore Auto preference.");
+            Assert.That(_selector.IsAutoSelected("p1"), Is.True,
+                "Cleared participant must claim an open auto slot on Reconcile.");
+            Assert.That(_selector.ShouldSubscribe("p1", true), Is.True,
+                "Cleared participant must be subscribed once it claims an auto slot.");
+        }
+
+        [Test]
+        public void When_reconcile_prunes_auto_selected_participants_expect_removed_sessions_reported()
+        {
+            _selector.Reconcile(new[] { "p1", "p2", "p3" });
+
+            var removed = new List<string>();
+            _selector.Reconcile(new[] { "p1", "p3" }, removed);
+            Assert.That(removed, Is.EquivalentTo(new[] { "p2" }),
+                "Reconcile must report auto-selected participants that stopped publishing.");
+
+            removed.Clear();
+            _selector.Reconcile(Array.Empty<string>(), removed);
+            Assert.That(removed, Is.EquivalentTo(new[] { "p1", "p3" }),
+                "Reconcile with no publishers must report all cleared auto-selected participants.");
+        }
+
+        [Test]
+        public void When_invalid_incoming_video_preference_passed_expect_argument_out_of_range()
+        {
+            Assert.That(() => _selector.SetPreference("p1", (IncomingVideoPreference)99),
+                Throws.TypeOf<ArgumentOutOfRangeException>(),
+                "Unsupported IncomingVideoPreference values must be rejected.");
         }
 
         private RemoteVideoAutoSubscriptionSelector _selector;

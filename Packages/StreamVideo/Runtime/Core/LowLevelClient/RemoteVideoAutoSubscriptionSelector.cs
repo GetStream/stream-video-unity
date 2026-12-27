@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using StreamVideo.Core.StatefulModels;
 
 namespace StreamVideo.Core.LowLevelClient
 {
@@ -42,6 +43,53 @@ namespace StreamVideo.Core.LowLevelClient
             return _explicitVideoBySessionId.TryGetValue(sessionId, out enabled);
         }
 
+        internal IncomingVideoPreference GetPreference(string sessionId)
+        {
+            if (TryGetExplicit(sessionId, out var enabled))
+            {
+                return enabled ? IncomingVideoPreference.Enabled : IncomingVideoPreference.Disabled;
+            }
+
+            return IncomingVideoPreference.Auto;
+        }
+
+        internal void SetPreference(string sessionId, IncomingVideoPreference preference)
+        {
+            if (string.IsNullOrEmpty(sessionId))
+            {
+                return;
+            }
+
+            switch (preference)
+            {
+                case IncomingVideoPreference.Auto:
+                    ClearExplicit(sessionId);
+                    break;
+                case IncomingVideoPreference.Enabled:
+                    SetExplicit(sessionId, true);
+                    break;
+                case IncomingVideoPreference.Disabled:
+                    SetExplicit(sessionId, false);
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(preference), preference,
+                        $"Unsupported {nameof(IncomingVideoPreference)} value.");
+            }
+        }
+
+        /// <summary>
+        /// Clears any explicit override for a participant so it returns to automatic slot selection.
+        /// </summary>
+        internal void ClearExplicit(string sessionId)
+        {
+            if (string.IsNullOrEmpty(sessionId))
+            {
+                return;
+            }
+
+            _explicitVideoBySessionId.Remove(sessionId);
+        }
+
         /// <summary>
         /// Records explicit caller intent for a participant. Explicit <c>false</c> vetoes subscription
         /// and never holds an auto slot; explicit <c>true</c> subscribes whenever publishing without
@@ -74,10 +122,19 @@ namespace StreamVideo.Core.LowLevelClient
         /// explicit override, then fills any open auto slots from <paramref name="publishingRemoteSessionIds"/>
         /// in order without evicting still-publishing sticky selections.
         /// </summary>
-        internal void Reconcile(IReadOnlyList<string> publishingRemoteSessionIds)
+        internal void Reconcile(IReadOnlyList<string> publishingRemoteSessionIds,
+            List<string> removedAutoSelectedSessionIds = null)
         {
             if (publishingRemoteSessionIds == null || publishingRemoteSessionIds.Count == 0)
             {
+                if (removedAutoSelectedSessionIds != null && _autoSelectedSessionIds.Count > 0)
+                {
+                    foreach (var sessionId in _autoSelectedSessionIds)
+                    {
+                        removedAutoSelectedSessionIds.Add(sessionId);
+                    }
+                }
+
                 _autoSelectedSessionIds.Clear();
                 return;
             }
@@ -105,7 +162,9 @@ namespace StreamVideo.Core.LowLevelClient
 
                 for (var i = 0; i < _tempToRemove.Count; i++)
                 {
-                    _autoSelectedSessionIds.Remove(_tempToRemove[i]);
+                    var removedSessionId = _tempToRemove[i];
+                    _autoSelectedSessionIds.Remove(removedSessionId);
+                    removedAutoSelectedSessionIds?.Add(removedSessionId);
                 }
 
                 _tempPublishingSet.Clear();

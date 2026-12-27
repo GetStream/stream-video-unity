@@ -6,12 +6,14 @@ using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.Models.Sfu;
 using StreamVideo.Core.State;
 using StreamVideo.Core.State.Caches;
+using StreamVideo.Core.StatefulModels.MediaBinding;
 using StreamVideo.Core.StatefulModels.Tracks;
 using StreamVideo.Core.Utils;
 using StreamVideo.Libs.Serialization;
 using StreamVideo.v1.Sfu.Events;
 using Unity.WebRTC;
 using UnityEngine;
+using UnityEngine.UI;
 using Participant = StreamVideo.v1.Sfu.Models.Participant;
 
 namespace StreamVideo.Core.StatefulModels
@@ -195,14 +197,84 @@ namespace StreamVideo.Core.StatefulModels
         public void UpdateRequestedVideoResolution(VideoResolution videoResolution)
             => LowLevelClient.RtcSession.UpdateRequestedVideoResolution(SessionId, videoResolution);
 
+        public IDisposable SetVideoRenderTarget(RawImage targetImage)
+        {
+            if (targetImage == null)
+            {
+                throw new ArgumentNullException(nameof(targetImage));
+            }
+
+            ThrowIfDisposed();
+            return GetOrCreateMediaBindingCoordinator().BindVideo(targetImage, GetCurrentVideoBindingSource());
+        }
+
+        public IDisposable SetVideoRenderTarget(UnityEngine.UIElements.Image targetImage)
+        {
+            if (targetImage == null)
+            {
+                throw new ArgumentNullException(nameof(targetImage));
+            }
+
+            ThrowIfDisposed();
+            return GetOrCreateMediaBindingCoordinator().BindVideo(targetImage, GetCurrentVideoBindingSource());
+        }
+
+        public IDisposable SetScreenShareRenderTarget(RawImage targetImage)
+        {
+            if (targetImage == null)
+            {
+                throw new ArgumentNullException(nameof(targetImage));
+            }
+
+            ThrowIfDisposed();
+            return GetOrCreateMediaBindingCoordinator().BindScreenShare(targetImage, GetCurrentScreenShareBindingSource());
+        }
+
+        public IDisposable SetScreenShareRenderTarget(UnityEngine.UIElements.Image targetImage)
+        {
+            if (targetImage == null)
+            {
+                throw new ArgumentNullException(nameof(targetImage));
+            }
+
+            ThrowIfDisposed();
+            return GetOrCreateMediaBindingCoordinator().BindScreenShare(targetImage, GetCurrentScreenShareBindingSource());
+        }
+
+        public IDisposable SetAudioSourceTarget(AudioSource targetAudioSource)
+        {
+            if (targetAudioSource == null)
+            {
+                throw new ArgumentNullException(nameof(targetAudioSource));
+            }
+
+            ThrowIfDisposed();
+            return GetOrCreateMediaBindingCoordinator().BindAudio(targetAudioSource, _audioTrack, IsLocalParticipant);
+        }
+
         public override string ToString()
             => $"{nameof(StreamVideoCallParticipant)} with User ID: {UserId} & Session ID: {SessionId}";
 
+        internal void ReleaseMediaBindings()
+        {
+            _mediaBindingCoordinator?.ReleaseAll();
+        }
+
         void IDisposable.Dispose()
         {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            _isDisposed = true;
 #if STREAM_DEBUG_ENABLED
             Logs.Warning("[Participant] Disposing participant with Session ID: " + SessionId);
 #endif
+
+            _mediaBindingCoordinator?.ReleaseAll();
+            _mediaBindingCoordinator = null;
+            _localVideoSource = null;
 
             _audioTrack?.Dispose();
             _videoTrack?.Dispose();
@@ -286,6 +358,7 @@ namespace StreamVideo.Core.StatefulModels
             _videoTrack?.Update();
             _screenShareTrack?.Update();
             _screenShareAudioTrack?.Update();
+            _mediaBindingCoordinator?.Update();
         }
 
         //StreamTodo: solve this better. IL2CPP fails to generate C++ code for TryConvertTo and fails with
@@ -297,71 +370,82 @@ namespace StreamVideo.Core.StatefulModels
             serializer.TryConvertTo<int>("aa");
         }
 
-        internal void SetTrack(TrackType type, MediaStreamTrack mediaStreamTrack, out IStreamTrack streamTrack)
+        internal void SetTrack(TrackType type, MediaStreamTrack mediaStreamTrack, out IStreamTrack streamTrack,
+            IRemoteVideoFrameReadinessProbe videoFrameReadinessProbe = null)
         {
 #if STREAM_DEBUG_ENABLED
             Logs.Warning(
                 $"[Participant] Local: {IsLocalParticipant} Session ID: {SessionId} set track of type {type}");
 #endif
 
+            BaseStreamTrack previousTrack = null;
+
             switch (type)
             {
                 case TrackType.Unspecified:
                     throw new NotSupportedException();
                 case TrackType.Audio:
-
                     if (_audioTrack != null)
                     {
                         Logs.WarningIfDebug("Audio track was already here");
-                        //StreamTODO: trigger TrackRemoved event? Or should we handle this internally? 
-                        _audioTrack.Dispose();
-                        _audioTrack = null;
+                        previousTrack = _audioTrack;
                     }
-                    
+
                     streamTrack = _audioTrack = new StreamAudioTrack((AudioStreamTrack)mediaStreamTrack);
                     break;
                 case TrackType.Video:
-
                     if (_videoTrack != null)
                     {
                         Logs.WarningIfDebug("Video track was already here");
-                        //StreamTODO: trigger TrackRemoved event? Or should we handle this internally? 
-                        _videoTrack.Dispose();
-                        _videoTrack = null;
+                        previousTrack = _videoTrack;
                     }
-                    
-                    streamTrack = _videoTrack = new StreamVideoTrack((VideoStreamTrack)mediaStreamTrack);
+
+                    var videoTrack = new StreamVideoTrack((VideoStreamTrack)mediaStreamTrack);
+                    if (videoFrameReadinessProbe != null)
+                    {
+                        videoTrack.SetFrameReadinessProbe(videoFrameReadinessProbe);
+                    }
+
+                    streamTrack = _videoTrack = videoTrack;
                     break;
                 case TrackType.ScreenShare:
-
                     if (_screenShareTrack != null)
                     {
-                        _screenShareTrack.Dispose();
-                        _screenShareTrack = null;
+                        previousTrack = _screenShareTrack;
                     }
-                    
-                    streamTrack = _screenShareTrack = new StreamScreenShareTrack((VideoStreamTrack)mediaStreamTrack);
+
+                    var screenShareTrack = new StreamScreenShareTrack((VideoStreamTrack)mediaStreamTrack);
+                    if (videoFrameReadinessProbe != null)
+                    {
+                        screenShareTrack.SetFrameReadinessProbe(videoFrameReadinessProbe);
+                    }
+
+                    streamTrack = _screenShareTrack = screenShareTrack;
                     break;
                 case TrackType.ScreenShareAudio:
-                    
                     if (_screenShareAudioTrack != null)
                     {
-                        _screenShareAudioTrack.Dispose();
-                        _screenShareAudioTrack = null;
+                        previousTrack = _screenShareAudioTrack;
                     }
-                    
+
                     streamTrack = _screenShareAudioTrack = new StreamScreenShareAudioTrack((AudioStreamTrack)mediaStreamTrack);
                     break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(type), type, null);
             }
 
-            ((BaseStreamTrack)streamTrack).Logs = Logs;
+            var newBaseTrack = (BaseStreamTrack)streamTrack;
+            newBaseTrack.Logs = Logs;
 
             if (_pausedTracks.Contains(type))
             {
-                ((BaseStreamTrack)streamTrack).SetServerPaused(true);
+                newBaseTrack.SetServerPaused(true);
             }
+
+            // Rebind managed targets before disposing the replaced track and before raising TrackAdded so
+            // stale cleanup cannot touch the new track and TrackAdded handlers can override managed bindings.
+            NotifyCoordinatorTrackReplaced(type);
+            previousTrack?.Dispose();
 
             TrackAdded.SafeInvoke(this, streamTrack, Logs);
         }
@@ -386,10 +470,12 @@ namespace StreamVideo.Core.StatefulModels
             // Join call by host and watcher
             // Disable track on host -> this causes watcher to disable the track as well
             // Leave the call as host and re-join -> the track is re-enabled on host side but watcher still has it disabled
-            streamTrack.SetPublisherEnabled(enabled);
+            var effectiveChanged = streamTrack.SetPublisherEnabled(enabled);
 
-            //StreamTodo: we should trigger some event that track status changed
-            TrackIsEnabledChanged.SafeInvoke(this, streamTrack, Logs);
+            if (effectiveChanged)
+            {
+                TrackIsEnabledChanged.SafeInvoke(this, streamTrack, Logs);
+            }
         }
 
         internal void SetTrackPausedByServer(TrackType trackType, bool paused)
@@ -406,7 +492,11 @@ namespace StreamVideo.Core.StatefulModels
 
             if (changed)
             {
-                GetStreamTrack(trackType)?.SetServerPaused(paused);
+                var streamTrack = GetStreamTrack(trackType);
+                if (streamTrack != null && streamTrack.SetServerPaused(paused))
+                {
+                    TrackIsEnabledChanged.SafeInvoke(this, streamTrack, Logs);
+                }
             }
         }
 
@@ -414,7 +504,11 @@ namespace StreamVideo.Core.StatefulModels
         {
             if (_pausedTracks.Remove(trackType))
             {
-                GetStreamTrack(trackType)?.SetServerPaused(false);
+                var streamTrack = GetStreamTrack(trackType);
+                if (streamTrack != null && streamTrack.SetServerPaused(false))
+                {
+                    TrackIsEnabledChanged.SafeInvoke(this, streamTrack, Logs);
+                }
             }
         }
 
@@ -437,6 +531,9 @@ namespace StreamVideo.Core.StatefulModels
         private StreamVideoTrack _videoTrack;
         private StreamScreenShareTrack _screenShareTrack;
         private StreamScreenShareAudioTrack _screenShareAudioTrack;
+        private ParticipantMediaBindingCoordinator _mediaBindingCoordinator;
+        private LocalPreviewVideoBindingSource _localVideoSource;
+        private bool _isDisposed;
 
         #endregion
 
@@ -462,6 +559,51 @@ namespace StreamVideo.Core.StatefulModels
                 case TrackType.ScreenShareAudio: return _screenShareAudioTrack;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(type), type, null);
+            }
+        }
+
+        private void ThrowIfDisposed()
+        {
+            if (_isDisposed)
+            {
+                throw new ObjectDisposedException(nameof(IStreamVideoCallParticipant));
+            }
+        }
+
+        private ParticipantMediaBindingCoordinator GetOrCreateMediaBindingCoordinator()
+            => _mediaBindingCoordinator ?? (_mediaBindingCoordinator = new ParticipantMediaBindingCoordinator());
+
+        private IVideoMediaBindingSource GetCurrentVideoBindingSource()
+        {
+            if (IsLocalParticipant)
+            {
+                return _localVideoSource ?? (_localVideoSource = new LocalPreviewVideoBindingSource(LowLevelClient.RtcSession));
+            }
+
+            return _videoTrack;
+        }
+
+        private IVideoMediaBindingSource GetCurrentScreenShareBindingSource()
+            => IsLocalParticipant ? null : _screenShareTrack;
+
+        private void NotifyCoordinatorTrackReplaced(TrackType type)
+        {
+            if (_mediaBindingCoordinator == null || IsLocalParticipant)
+            {
+                return;
+            }
+
+            switch (type)
+            {
+                case TrackType.Video:
+                    _mediaBindingCoordinator.OnVideoSourceReplaced(_videoTrack);
+                    break;
+                case TrackType.ScreenShare:
+                    _mediaBindingCoordinator.OnScreenShareSourceReplaced(_screenShareTrack);
+                    break;
+                case TrackType.Audio:
+                    _mediaBindingCoordinator.OnAudioTrackReplaced(_audioTrack);
+                    break;
             }
         }
 

@@ -16,24 +16,29 @@ namespace StreamVideo.ExampleProject.UI
         public void Init(IStreamVideoCallParticipant participant, StreamVideoManager videoManager)
         {
             _videoManager = videoManager ?? throw new ArgumentNullException(nameof(videoManager));
-            
+
             if (Participant != null)
             {
                 throw new NotSupportedException("reusing participant view for new participant is not supported yet");
             }
 
             Participant = participant ?? throw new ArgumentNullException(nameof(participant));
-            
+
             OnIsSpeakingChanged(Participant.IsSpeaking);
             OnAudioLevelChanged(Participant.AudioLevel);
 
-            // Tracks can be received before this view is created (e.g. during joining the call)
+            // Bind camera (local preview or remote), screen share, and remote audio through the same participant API.
+            _videoBinding = Participant.SetVideoRenderTarget(_video);
+            _screenShareBinding = Participant.SetScreenShareRenderTarget(GetOrCreateScreenShareTarget());
+            _audioSource = gameObject.AddComponent<AudioSource>();
+            _audioBinding = Participant.SetAudioSourceTarget(_audioSource);
+
+            // TrackAdded is still used here for app-specific local mute state re-application and screen-share audio.
             foreach (var track in Participant.GetTracks())
             {
-                Debug.Log($"[ParticipantView] Existing track from GetTracks for `{Participant.UserId}` ({Participant.SessionId}), type: {track.GetType().Name}");
                 HandleTrack(Participant, track, source: "GetTracks");
             }
-            
+
             Participant.TrackAdded += OnParticipantTrackAdded;
             Participant.AudioLevelChanged += OnAudioLevelChanged;
             Participant.IsSpeakingChanged += OnIsSpeakingChanged;
@@ -47,15 +52,6 @@ namespace StreamVideo.ExampleProject.UI
             _videoFrame.color = frameColor;
         }
 
-        /// <summary>
-        /// Call this for local participant only. We will not receive the `Participant.TrackAdded` event for the local participant.
-        /// So in order to show the stream from a local camera we hook it up separately
-        /// </summary>
-        public void SetLocalCameraSource(Texture localCameraTexture)
-        {
-            _video.texture = localCameraTexture;
-        }
-        
         // Called by Unity Engine
         protected void Awake()
         {
@@ -66,26 +62,18 @@ namespace StreamVideo.ExampleProject.UI
         // Called by Unity Engine
         protected void Update()
         {
-            _video.enabled = Participant != null && _video.texture != null &&
-                             (!Participant.IsLocalParticipant || Participant.IsVideoEnabled);
-
-            if (_screenShareTarget != null)
-            {
-                _screenShareTarget.enabled = Participant != null && _screenShareTarget.texture != null;
-            }
-
             CropVideoToFillRect();
 
             var rect = _videoRectTransform.rect;
             var videoRenderedSize = new Vector2(rect.width, rect.height);
             var forcedRequestedSize = new Vector2(_forceRequestedResolutionWidth, _forceRequestedResolutionHeight);
             var finalRequestedSize = _forceRequestedResolution ? forcedRequestedSize : videoRenderedSize;
-            
+
             if (_lastRequestedResolution != finalRequestedSize)
             {
                 _lastRequestedResolution = finalRequestedSize;
                 var videoResolution = new VideoResolution((int)finalRequestedSize.x, (int)finalRequestedSize.y);
-                
+
                 // To optimize bandwidth we always request the video resolution that matches what we're actually rendering
                 Participant.UpdateRequestedVideoResolution(videoResolution);
                 Debug.Log($"Rendered resolution changed for participant `{Participant.UserId}`. Requested video resolution update to: {videoResolution}");
@@ -95,6 +83,13 @@ namespace StreamVideo.ExampleProject.UI
         // Called by Unity Engine
         protected void OnDestroy()
         {
+            _videoBinding?.Dispose();
+            _screenShareBinding?.Dispose();
+            _audioBinding?.Dispose();
+            _videoBinding = null;
+            _screenShareBinding = null;
+            _audioBinding = null;
+
             if (Participant != null)
             {
                 Participant.TrackAdded -= OnParticipantTrackAdded;
@@ -108,22 +103,22 @@ namespace StreamVideo.ExampleProject.UI
 
         [SerializeField]
         private RawImage _video;
-        
+
         [SerializeField]
         private RawImage _videoFrame;
-        
+
         [SerializeField]
         private Color32 _dominantSpeakerFrameColor;
-        
+
         [SerializeField]
         private Color32 _defaultSpeakerFrameColor;
 
         [SerializeField]
         private bool _forceRequestedResolution = false;
-        
+
         [SerializeField]
         private int _forceRequestedResolutionWidth = 300;
-        
+
         [SerializeField]
         private int _forceRequestedResolutionHeight = 300;
 
@@ -132,13 +127,16 @@ namespace StreamVideo.ExampleProject.UI
 
         [SerializeField]
         private Button _muteLocallyToggleButton;
-        
+
         [SerializeField]
         private TMP_Text _audioLevel;
-        
+
         [SerializeField]
         private GameObject _isSpeakingIcon;
-        
+
+        private IDisposable _videoBinding;
+        private IDisposable _screenShareBinding;
+        private IDisposable _audioBinding;
         private AudioSource _audioSource;
         private AudioSource _screenShareAudioSource;
         private RawImage _screenShareTarget;
@@ -196,56 +194,32 @@ namespace StreamVideo.ExampleProject.UI
         {
             if (!_processedTracks.Add(track))
             {
-                Debug.LogWarning($"[ParticipantView] Skipping already processed track from `{participant.UserId}` ({participant.SessionId}), source: {source}, type: {track.GetType().Name}");
                 return;
             }
 
-            Debug.Log($"Track received from `{participant.UserId}`, type: {track.GetType()}, source: {source}");
             switch (track)
             {
                 case StreamAudioTrack streamAudioTrack:
-                    if (_audioSource != null)
-                    {
-                        // A new track for the same participant can be received after reconnecting
-                        Destroy(_audioSource);
-                        _audioSource = null;
-                    }
-
-                    _audioSource = gameObject.AddComponent<AudioSource>();
-                    streamAudioTrack.SetAudioSourceTarget(_audioSource);
-
                     // Apply cached local mute state in case participant rejoined
                     if (_videoManager.IsParticipantMutedLocally(participant))
                     {
                         streamAudioTrack.MuteLocally();
                         UpdateMuteIcon();
                     }
-                    
-                    break;
 
-                case StreamVideoTrack streamVideoTrack:
-                    streamVideoTrack.SetRenderTarget(_video);
-                    break;
-
-                case StreamScreenShareTrack screenShareTrack:
-                    screenShareTrack.SetRenderTarget(GetOrCreateScreenShareTarget());
                     break;
 
                 case StreamScreenShareAudioTrack screenShareAudioTrack:
-                    if (_screenShareAudioSource != null)
+                    if (_screenShareAudioSource == null)
                     {
-                        Destroy(_screenShareAudioSource);
+                        _screenShareAudioSource = gameObject.AddComponent<AudioSource>();
                     }
 
-                    _screenShareAudioSource = gameObject.AddComponent<AudioSource>();
                     screenShareAudioTrack.SetAudioSourceTarget(_screenShareAudioSource);
                     break;
-
-                default:
-                    throw new ArgumentOutOfRangeException(nameof(track));
             }
         }
-        
+
         private void OnMuteLocallyToggleClicked()
         {
             if (Participant == null)
@@ -276,7 +250,7 @@ namespace StreamVideo.ExampleProject.UI
             var isMuted = _videoManager.IsParticipantMutedLocally(Participant);
             _isMutedIcon.SetActive(isMuted);
         }
-        
+
         private void OnIsSpeakingChanged(bool isSpeaking)
         {
             _isSpeakingIcon.SetActive(isSpeaking);

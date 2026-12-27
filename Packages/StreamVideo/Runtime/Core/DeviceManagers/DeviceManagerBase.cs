@@ -43,6 +43,16 @@ namespace StreamVideo.Core.DeviceManagers
 
         public void SetEnabled(bool isEnabled)
         {
+            if (isEnabled && !CanEnable())
+            {
+                if (IsEnabled)
+                {
+                    IsEnabled = false;
+                }
+
+                return;
+            }
+
             if (IsEnabled == isEnabled)
             {
                 if (isEnabled)
@@ -120,6 +130,11 @@ namespace StreamVideo.Core.DeviceManagers
         protected virtual void OnDeviceChanging(TDeviceInfo prev, TDeviceInfo current)
         {
         }
+
+        /// <summary>
+        /// Returns whether enabling this device is currently allowed (for example, capture permission is granted).
+        /// </summary>
+        protected virtual bool CanEnable() => true;
 
         /// <summary>
         /// Called when <see cref="SetEnabled"/> enables a device that is already enabled.

@@ -13,6 +13,8 @@ namespace StreamVideo.ExampleProject.UI.Devices
             set => Client.AudioDeviceManager.SetEnabled(value);
         }
 
+        protected override bool HasCapturePermission => Client.AudioDeviceManager.HasCapturePermission;
+
         protected override IEnumerable<MicrophoneDeviceInfo> GetDevices() => Client.AudioDeviceManager.EnumerateDevices();
 
         protected override string GetDeviceName(MicrophoneDeviceInfo device) => device.Name;
@@ -53,6 +55,6 @@ namespace StreamVideo.ExampleProject.UI.Devices
         private void OnSelectedDeviceChanged(MicrophoneDeviceInfo previousDevice, MicrophoneDeviceInfo currentDevice) 
             => SelectDeviceWithoutNotify(currentDevice);
         
-        private void OnIsEnabledChanged(bool isEnabled) => UpdateDeviceState(isEnabled);
+        private void OnIsEnabledChanged(bool isEnabled) => RefreshButtonState();
     }
 }

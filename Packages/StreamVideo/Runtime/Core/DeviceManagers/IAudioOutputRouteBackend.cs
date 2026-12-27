@@ -17,6 +17,8 @@ namespace StreamVideo.Core.DeviceManagers
 
         bool IsHeadsetAttached { get; }
 
+        bool IsMediaHeadsetAttached { get; }
+
         bool Apply(AudioOutputRoute route);
 
         bool IsRouteReady(AudioOutputRoute route);
@@ -48,6 +50,8 @@ namespace StreamVideo.Core.DeviceManagers
 
         public bool IsHeadsetAttached => false;
 
+        public bool IsMediaHeadsetAttached => false;
+
         public bool Apply(AudioOutputRoute route) => false;
 
         public bool IsRouteReady(AudioOutputRoute route) => true;
@@ -70,6 +74,8 @@ namespace StreamVideo.Core.DeviceManagers
         public bool SupportsEarpiece => NativeAudioDeviceManager.SupportsEarpieceOutput();
 
         public bool IsHeadsetAttached => NativeAudioDeviceManager.IsHeadsetOutputAttached();
+
+        public bool IsMediaHeadsetAttached => NativeAudioDeviceManager.IsMediaHeadsetOutputAttached();
 
         public bool Apply(AudioOutputRoute route)
             => NativeAudioDeviceManager.ApplyOutputRoute((int)route);

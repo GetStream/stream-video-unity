@@ -124,6 +124,15 @@ namespace StreamVideo.Libs.DeviceManagers
 #endif
         }
 
+        public static bool IsMediaHeadsetOutputAttached()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            return AndroidAudioDeviceManager.IsMediaHeadsetOutputAttached();
+#else
+            return IsHeadsetOutputAttached();
+#endif
+        }
+
         public static bool IsOutputRouteReady(int route)
         {
 #if UNITY_ANDROID && !UNITY_EDITOR

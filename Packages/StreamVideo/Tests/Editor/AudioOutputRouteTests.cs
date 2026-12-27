@@ -769,6 +769,125 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_android_media_usage_mode_with_headset_connect_and_disconnect_expect_no_communication_route_and_playback_restarts()
+        {
+            var now = 0f;
+            _androidManager = CreateAndroidTimedManager(_backend, () => now, _ => Task.CompletedTask);
+            _androidManager.SetAndroidAudioUsageMode(AndroidAudioUsageMode.Media);
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+
+            _androidManager.Update();
+            Assert.That(_backend.ApplyCount, Is.EqualTo(0),
+                "Media mode must not apply communication output routing when playback starts.");
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(0),
+                "Media mode must not restart playback before any headset connection change.");
+
+            _backend.HeadsetAttached = true;
+            _backend.MediaHeadsetAttached = true;
+            now += StreamAudioDeviceManager.AndroidHeadsetPollIntervalSeconds;
+            _androidManager.Update();
+
+            Assert.That(_backend.ApplyCount, Is.EqualTo(0),
+                "Connecting a headset in Media mode must not enter MODE_IN_COMMUNICATION or setCommunicationDevice.");
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(1),
+                "Connecting a media headset in Media mode must reopen native playback onto the new OS route.");
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "Media mode must not switch call-route state to Headset.");
+
+            _backend.HeadsetAttached = false;
+            _backend.MediaHeadsetAttached = false;
+            now += StreamAudioDeviceManager.AndroidHeadsetPollIntervalSeconds;
+            _androidManager.Update();
+
+            Assert.That(_backend.ApplyCount, Is.EqualTo(0),
+                "Disconnecting a headset in Media mode must not apply communication speaker routing.");
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(2),
+                "Disconnecting a media headset in Media mode must reopen native playback onto speaker.");
+        }
+
+        [Test]
+        public void When_android_media_usage_mode_and_headset_already_attached_on_join_expect_no_communication_route_or_restart()
+        {
+            var now = 0f;
+            _backend.HeadsetAttached = true;
+            _backend.MediaHeadsetAttached = true;
+            _androidManager = CreateAndroidTimedManager(_backend, () => now, _ => Task.CompletedTask);
+            _androidManager.SetAndroidAudioUsageMode(AndroidAudioUsageMode.Media);
+
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+            _androidManager.Update();
+
+            Assert.That(_backend.ApplyCount, Is.EqualTo(0),
+                "Joining in Media mode with an already-connected headset must not apply communication routing.");
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(0),
+                "Joining in Media mode with an already-connected headset must not trigger an immediate restart.");
+        }
+
+        [Test]
+        public void When_android_media_usage_mode_tracks_a2dp_separately_from_sco_expect_sco_drop_does_not_restart_early()
+        {
+            var now = 0f;
+            _backend.HeadsetAttached = true;
+            _backend.MediaHeadsetAttached = true;
+            _androidManager = CreateAndroidTimedManager(_backend, () => now, _ => Task.CompletedTask);
+            _androidManager.SetAndroidAudioUsageMode(AndroidAudioUsageMode.Media);
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+            _androidManager.Update();
+
+            // HFP SCO drops before A2DP on dual-profile Bluetooth headsets (e.g. AirPods).
+            _backend.HeadsetAttached = false;
+            now += StreamAudioDeviceManager.AndroidHeadsetPollIntervalSeconds;
+            _androidManager.Update();
+
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(0),
+                "Dropping HFP SCO while A2DP is still attached must not restart Media playback prematurely.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(0),
+                "Media mode must never apply communication routing when SCO drops.");
+
+            _backend.MediaHeadsetAttached = false;
+            now += StreamAudioDeviceManager.AndroidHeadsetPollIntervalSeconds;
+            _androidManager.Update();
+
+            Assert.That(_rtcSession.RestartCount, Is.EqualTo(1),
+                "Dropping A2DP in Media mode must trigger the Media playback reopen.");
+            Assert.That(_backend.ApplyCount, Is.EqualTo(0),
+                "Media mode must not apply communication routing when A2DP drops.");
+        }
+
+        [Test]
+        public void When_switching_to_android_media_usage_mode_after_voice_route_expect_backend_reset_and_select_ignored()
+        {
+            _androidManager = CreateAndroidTimedManager(_backend, () => 0f, _ => Task.CompletedTask);
+            var changes = new List<(AudioOutputRoute previous, AudioOutputRoute current)>();
+            _androidManager.SelectedOutputRouteChanged += (prev, curr) => changes.Add((prev, curr));
+
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            Assert.That(_backend.ApplyCount, Is.EqualTo(1));
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Earpiece));
+            changes.Clear();
+
+            _androidManager.SetAndroidAudioUsageMode(AndroidAudioUsageMode.Media);
+
+            Assert.That(_backend.ResetCount, Is.EqualTo(1),
+                "Switching to Media mode must reset previously applied communication routing.");
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "Switching to Media mode must reset stored route state back to Speaker.");
+            Assert.That(changes, Has.Count.EqualTo(1));
+            Assert.That(changes[0], Is.EqualTo((AudioOutputRoute.Earpiece, AudioOutputRoute.Speaker)));
+
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            _androidManager.ReapplySelectedOutputRoute();
+            Assert.That(_backend.ApplyCount, Is.EqualTo(1),
+                "SelectOutputRoute and ReapplySelectedOutputRoute must be no-ops while Media usage mode is active.");
+
+            _androidManager.SetAndroidAudioUsageMode(AndroidAudioUsageMode.VoiceCommunication);
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            Assert.That(_backend.ApplyCount, Is.EqualTo(2),
+                "Returning to VoiceCommunication mode must restore communication output route selection.");
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Earpiece));
+        }
+
+        [Test]
         public void When_external_route_change_to_headset_arrives_expect_update_syncs_and_raises_event()
         {
             _backend.HeadsetAttached = true;
@@ -945,6 +1064,8 @@ namespace StreamVideo.Tests.Editor
         {
             public bool HeadsetAttached { get; set; }
 
+            public bool? MediaHeadsetAttached { get; set; }
+
             public bool EarpieceSupported { get; set; } = true;
 
             public bool ApplyReturnsChanged { get; set; } = true;
@@ -962,6 +1083,8 @@ namespace StreamVideo.Tests.Editor
             public bool SupportsEarpiece => EarpieceSupported;
 
             public bool IsHeadsetAttached => HeadsetAttached;
+
+            public bool IsMediaHeadsetAttached => MediaHeadsetAttached ?? HeadsetAttached;
 
             public bool Apply(AudioOutputRoute route)
             {

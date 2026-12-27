@@ -200,6 +200,44 @@ namespace StreamVideo.Libs.DeviceManagers
         }
 
         /// <summary>
+        /// Returns true when an external media playback device (wired/USB headset or headphones,
+        /// Bluetooth A2DP, BLE audio, or hearing aid) is attached. Excludes HFP SCO so dual-profile
+        /// Bluetooth headsets track the actual A2DP media route transition.
+        /// </summary>
+        public static bool IsMediaHeadsetOutputAttached()
+        {
+            try
+            {
+                using (var audioManager = GetAudioManager())
+                {
+                    if (audioManager == null || !TryGetOutputDeviceTypes(audioManager, out var types))
+                    {
+                        return false;
+                    }
+
+                    foreach (var type in types)
+                    {
+                        if (IsWiredOrUsbDeviceType(type)
+                            || type == TypeBluetoothA2dp
+                            || type == TypeBleHeadset
+                            || type == TypeBleSpeaker
+                            || type == TypeHearingAid)
+                        {
+                            return true;
+                        }
+                    }
+
+                    return false;
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                return false;
+            }
+        }
+
+        /// <summary>
         /// Gets the current audio route and prints it to Unity console.
         /// </summary>
         public static void GetAudioRoute()

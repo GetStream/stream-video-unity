@@ -69,6 +69,11 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
         internal static bool IsCallEnded(IStreamCall call) => call != null && call.EndedAt != default;
 
+        internal void SetKeepScreenAwake(bool keepAwake)
+        {
+            Screen.sleepTimeout = keepAwake ? SleepTimeout.NeverSleep : SleepTimeout.SystemSetting;
+        }
+
         public void SetAndroidAudioUsageMode(AndroidAudioUsageMode usageMode)
         {
             SelectedAndroidAudioUsageMode = usageMode;
@@ -100,6 +105,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
 
         public void ShowStartCall()
         {
+            SetKeepScreenAwake(false);
             _lobbyScreen.Hide();
             _callScreen.Hide();
             _startCallScreen.Show();
@@ -410,6 +416,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
             _isLeavingManually = true;
             _joinCancellation?.Cancel();
             _watchCancellation?.Cancel();
+            SetKeepScreenAwake(false);
 
             _startCallScreen?.Hide();
             _startCallScreen?.Dispose();
@@ -563,13 +570,13 @@ namespace StreamVideo.ExampleProject.UIToolkit
                 return;
             }
 
-            Screen.sleepTimeout = SleepTimeout.NeverSleep;
+            SetKeepScreenAwake(true);
             _callScreen.Bind(call);
         }
 
         private void OnCallEnded(IStreamCall call)
         {
-            Screen.sleepTimeout = SleepTimeout.SystemSetting;
+            SetKeepScreenAwake(false);
 
             if (!_isLeavingManually && IsLivestreamViewer && _callScreen.IsVisible)
             {

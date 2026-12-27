@@ -205,6 +205,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         public void ShowEnded(string callId)
         {
             Unbind();
+            App.SetKeepScreenAwake(false);
 
             _isEnded = true;
             _callDuration.Stop();
@@ -237,6 +238,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             }
 
             Unbind(preserveViewerAudioMute: IsVisible && App.IsLivestreamViewer);
+            App.SetKeepScreenAwake(true);
 
             _watchedCall = watchedCall;
             _callIdLabel.text = watchedCall != null ? watchedCall.Id : string.Empty;

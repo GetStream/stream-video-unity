@@ -246,6 +246,16 @@ namespace StreamVideo.Tests.Editor
             => When_coordinator_created_participant_receives_first_participant_updated_expect_sort_and_video_subscription_reconciled_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
+        [UnityTest]
+        public IEnumerator When_coordinator_created_participant_receives_participant_joined_expect_sort_and_video_subscription_reconciled()
+            => When_coordinator_created_participant_receives_participant_joined_expect_sort_and_video_subscription_reconciled_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_fast_reconnect_snapshot_changes_published_tracks_expect_sorted_participants_reordered()
+            => When_fast_reconnect_snapshot_changes_published_tracks_expect_sorted_participants_reordered_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
         private async Task When_server_pauses_video_and_screenshare_expect_publisher_flags_true_and_last_frame_held_Async()
         {
             await _harness.ConnectAndJoinAsync();
@@ -2444,6 +2454,153 @@ namespace StreamVideo.Tests.Editor
                     t.SessionId == coordinatorParticipant.SessionId && t.TrackType == SfuTrackType.Video),
                 Is.True,
                 "Reconciled UpdateSubscriptions RPC must subscribe to the coordinator-created participant's Video track.");
+        }
+
+        private async Task
+            When_coordinator_created_participant_receives_participant_joined_expect_sort_and_video_subscription_reconciled_Async()
+        {
+            var call = await _harness.ConnectAndJoinAsync();
+            var audioOnlyRemote = await AddRemoteParticipantAsync("remote-coord-join-audio", "user-coord-join-audio",
+                SfuTrackType.Audio);
+
+            var streamCall = (StreamCall)call;
+            streamCall.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "remote-coord-join-first",
+                    Role = "user",
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "user-coord-join-first",
+                        Custom = new Dictionary<string, object>()
+                    }
+                }
+            }, streamCall.Cache);
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            // Execute a fresh UpdateSubscriptions at the current fake clock time so the next SettleAsync
+            // stays inside the debounce window and proves OnSfuParticipantJoined reconciles synchronously.
+            audioOnlyRemote.SetIncomingAudioEnabled(true);
+            await _harness.SettleAsync();
+
+            var coordinatorParticipant =
+                (StreamVideoCallParticipant)call.Participants.Single(p => p.SessionId == "remote-coord-join-first");
+            Assert.That(coordinatorParticipant.IsVideoEnabled, Is.False,
+                "Precondition: coordinator-created participant has no published tracks before SFU ParticipantJoined.");
+            Assert.That(_harness.Session.ShouldSubscribeToRemoteVideo(coordinatorParticipant), Is.False,
+                "Precondition: coordinator-created participant must not hold a video subscription slot before publishing.");
+            var initialOrder = call.SortedParticipants.Select(p => p.SessionId).ToList();
+            Assert.That(initialOrder.IndexOf(audioOnlyRemote.SessionId),
+                Is.LessThan(initialOrder.IndexOf(coordinatorParticipant.SessionId)),
+                "Precondition: existing audio-only participant sorts ahead of coordinator-created participant without published media.");
+
+            var sortUpdatedCount = 0;
+            var participantJoinedCount = 0;
+            call.SortedParticipantsUpdated += () => sortUpdatedCount++;
+            call.ParticipantJoined += _ => participantJoinedCount++;
+            var requestsBeforeJoined = _harness.Sfu.UpdateSubscriptionsRequests.Count;
+
+            _harness.Sfu.EnqueueEvent(new SfuEvent
+            {
+                ParticipantJoined = new ParticipantJoined
+                {
+                    CallCid = call.Cid,
+                    Participant = new SfuParticipant
+                    {
+                        SessionId = coordinatorParticipant.SessionId,
+                        UserId = coordinatorParticipant.UserId,
+                        TrackLookupPrefix = "prefix-remote-coord-join-first",
+                        PublishedTracks = { SfuTrackType.Audio, SfuTrackType.Video }
+                    }
+                }
+            });
+            await _harness.SettleAsync();
+
+            Assert.That(_harness.Sfu.UpdateSubscriptionsRequests.Count, Is.EqualTo(requestsBeforeJoined),
+                "Precondition: UpdateSubscriptions must still be debounced before advancing fake time.");
+            Assert.That(participantJoinedCount, Is.EqualTo(0),
+                "SFU ParticipantJoined for a coordinator-created participant must not raise ParticipantJoined a second time.");
+            Assert.That(coordinatorParticipant.IsVideoEnabled, Is.True,
+                "SFU ParticipantJoined must apply PublishedTracks on a coordinator-created participant.");
+            Assert.That(_harness.Session.ShouldSubscribeToRemoteVideo(coordinatorParticipant), Is.True,
+                "SFU ParticipantJoined must reconcile RemoteVideoAutoSubscriptionSelector synchronously.");
+            Assert.That(sortUpdatedCount, Is.EqualTo(1),
+                "SFU ParticipantJoined adding published media on a coordinator-created participant must refresh sorted participants.");
+            var updatedOrder = call.SortedParticipants.Select(p => p.SessionId).ToList();
+            Assert.That(updatedOrder.IndexOf(coordinatorParticipant.SessionId),
+                Is.LessThan(updatedOrder.IndexOf(audioOnlyRemote.SessionId)),
+                "Coordinator-created participant publishing video via ParticipantJoined must sort ahead of audio-only participant.");
+
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            Assert.That(_harness.Sfu.UpdateSubscriptionsRequests.Count, Is.GreaterThan(requestsBeforeJoined),
+                "SFU ParticipantJoined must queue an UpdateSubscriptions RPC.");
+            Assert.That(
+                _harness.Sfu.UpdateSubscriptionsRequests.Last().Tracks.Any(t =>
+                    t.SessionId == coordinatorParticipant.SessionId && t.TrackType == SfuTrackType.Video),
+                Is.True,
+                "Queued UpdateSubscriptions RPC must subscribe to the coordinator-created participant's Video track.");
+        }
+
+        private async Task
+            When_fast_reconnect_snapshot_changes_published_tracks_expect_sorted_participants_reordered_Async()
+        {
+            var call = await _harness.ConnectAndJoinAsync();
+            var remoteA = await AddRemoteParticipantAsync("remote-fast-sort-a", "user-fast-sort-a",
+                SfuTrackType.Audio, SfuTrackType.Video);
+            var remoteB = await AddRemoteParticipantAsync("remote-fast-sort-b", "user-fast-sort-b",
+                SfuTrackType.Audio);
+
+            var initialOrder = call.SortedParticipants.Select(p => p.SessionId).ToList();
+            Assert.That(initialOrder.IndexOf(remoteA.SessionId), Is.LessThan(initialOrder.IndexOf(remoteB.SessionId)),
+                "Precondition: video-publishing remote-a sorts ahead of audio-only remote-b.");
+
+            var sortUpdatedCount = 0;
+            call.SortedParticipantsUpdated += () => sortUpdatedCount++;
+
+            var localSessionId = _harness.Session.SessionId.ToString();
+            var reconnectState = new SfuCallState
+            {
+                ParticipantCount = new SfuParticipantCount { Total = 3 },
+                Participants =
+                {
+                    new SfuParticipant
+                    {
+                        SessionId = localSessionId,
+                        UserId = "local-user",
+                        TrackLookupPrefix = "prefix-local",
+                        PublishedTracks = { SfuTrackType.Audio }
+                    },
+                    new SfuParticipant
+                    {
+                        SessionId = remoteA.SessionId,
+                        UserId = remoteA.UserId,
+                        TrackLookupPrefix = remoteA.TrackLookupPrefix,
+                        PublishedTracks = { SfuTrackType.Audio }
+                    },
+                    new SfuParticipant
+                    {
+                        SessionId = remoteB.SessionId,
+                        UserId = remoteB.UserId,
+                        TrackLookupPrefix = remoteB.TrackLookupPrefix,
+                        PublishedTracks = { SfuTrackType.Audio, SfuTrackType.Video }
+                    }
+                }
+            };
+
+            ((StreamCall)call).UpdateFromSfu(new JoinResponse { CallState = reconnectState });
+
+            Assert.That(remoteA.IsVideoEnabled, Is.False,
+                "Reconnect snapshot dropping Video must set remote-a IsVideoEnabled to false.");
+            Assert.That(remoteB.IsVideoEnabled, Is.True,
+                "Reconnect snapshot adding Video must set remote-b IsVideoEnabled to true.");
+            Assert.That(sortUpdatedCount, Is.EqualTo(1),
+                "Reconnect JoinResponse changing retained participants' published media must raise SortedParticipantsUpdated.");
+            var updatedOrder = call.SortedParticipants.Select(p => p.SessionId).ToList();
+            Assert.That(updatedOrder.IndexOf(remoteB.SessionId), Is.LessThan(updatedOrder.IndexOf(remoteA.SessionId)),
+                "After reconnect snapshot swaps video publishers, remote-b must sort ahead of remote-a.");
         }
 
         private int GetPendingTrackCount()

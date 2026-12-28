@@ -306,7 +306,7 @@ namespace StreamVideo.Core.StatefulModels
         }
 
         //StreamTodo: solve with a generic interface and best to be handled by cache layer
-        internal void UpdateFromSfu(Participant dto)
+        internal bool UpdateFromSfu(Participant dto)
             => ApplySfuParticipant(dto, includeRealtimeMediaState: true);
 
         // Identity and published tracks only. Speaking, audio level, and connection quality stay on

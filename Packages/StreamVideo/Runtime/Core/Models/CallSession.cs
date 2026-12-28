@@ -205,15 +205,33 @@ namespace StreamVideo.Core.Models
             }
         }
 
-        internal void UpdateFromSfu(ParticipantJoined participantJoined, ICache cache)
+        internal bool UpdateFromSfu(ParticipantJoined participantJoined, ICache cache)
         {
-            var participant = cache.TryCreateOrUpdate(participantJoined.Participant);
+            var dto = participantJoined?.Participant;
+            if (dto == null)
+            {
+                return false;
+            }
+
+            StreamVideoCallParticipant participant;
+            var publishedMediaChanged = false;
+            if (!string.IsNullOrEmpty(dto.SessionId) && cache.CallParticipants.TryGet(dto.SessionId, out participant))
+            {
+                publishedMediaChanged = participant.UpdateFromSfu(dto);
+            }
+            else
+            {
+                participant = cache.TryCreateOrUpdate(dto);
+            }
 
             if (!_participants.Contains(participant))
             {
                 _participants.Add(participant);
                 ParticipantAdded?.Invoke(participant);
+                return false;
             }
+
+            return publishedMediaChanged;
         }
 
         /// <summary>

@@ -4524,13 +4524,21 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
+            if (participantJoined.Participant == null)
+            {
+                return;
+            }
+
             ActiveCall.UpdateFromSfu(participantJoined, _cache);
 
             //StreamTodo: optimize with StringBuilder
             var id = $"{participantJoined.Participant.UserId}({participantJoined.Participant.SessionId})";
             _logs.Info($"Participant: {id} joined");
 
-            TryAssignPendingTracks(participantJoined.Participant?.TrackLookupPrefix);
+            ReconcileRemoteVideoSubscriptions();
+            TryReattachDetachedVideoTracks();
+
+            TryAssignPendingTracks(participantJoined.Participant.TrackLookupPrefix);
 
             QueueTracksSubscriptionRequest();
         }

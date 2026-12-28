@@ -3088,7 +3088,14 @@ namespace StreamVideo.Core.LowLevelClient
             }
         }
 
-        private static bool IsLiveVideoTrack(VideoStreamTrack track)
+        /// <summary>
+        /// Editor tests override <see cref="MediaStreamTrack.ReadyState"/> here because sending
+        /// <see cref="VideoStreamTrack"/> instances do not transition to <see cref="TrackState.Ended"/> on
+        /// <see cref="MediaStreamTrack.Stop"/> in <c>com.unity.webrtc</c>. Leave null in production.
+        /// </summary>
+        internal Func<VideoStreamTrack, TrackState> VideoTrackReadyStateProviderForTests { get; set; }
+
+        private bool IsLiveVideoTrack(VideoStreamTrack track)
         {
             if (track == null)
             {
@@ -3097,7 +3104,10 @@ namespace StreamVideo.Core.LowLevelClient
 
             try
             {
-                return track.ReadyState == TrackState.Live;
+                var readyState = VideoTrackReadyStateProviderForTests != null
+                    ? VideoTrackReadyStateProviderForTests(track)
+                    : track.ReadyState;
+                return readyState == TrackState.Live;
             }
             catch (ObjectDisposedException)
             {
@@ -4538,13 +4548,13 @@ namespace StreamVideo.Core.LowLevelClient
 
             RemovePendingTracks(participantLeft.Participant?.TrackLookupPrefix);
 
-            ActiveCall.UpdateFromSfu(participantLeft, _cache);
-
             //StreamTodo: optimize with StringBuilder
-            var id = $"{participantLeft.Participant.UserId}({participantLeft.Participant.SessionId})";
+            var id = $"{participantLeft.Participant?.UserId}({participantLeft.Participant?.SessionId})";
             _logs.Info($"Participant: {id} left");
 
-            NotifyParticipantLeft(participantLeft.Participant?.SessionId);
+            // ActiveCall.UpdateFromSfu removes the participant and triggers StreamCall.OnSessionParticipantRemoved,
+            // which calls NotifyParticipantLeft(sessionId) after updating roster state and firing ParticipantLeft.
+            ActiveCall.UpdateFromSfu(participantLeft, _cache);
         }
 
         private void OnSfuDominantSpeakerChanged(DominantSpeakerChanged dominantSpeakerChanged)

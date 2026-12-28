@@ -1,7 +1,6 @@
 #if STREAM_TESTS_ENABLED
 using System;
 using System.Collections;
-using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -406,14 +405,15 @@ namespace StreamVideo.Tests.Runtime
             ulong minimumFramesDecoded,
             int timeoutMs)
         {
-            var stopwatch = Stopwatch.StartNew();
-            var latest = await GetInboundVideoFramesDecodedAsync(subscriberClient);
-            while (latest < minimumFramesDecoded && stopwatch.ElapsedMilliseconds < timeoutMs)
-            {
-                await Task.Delay(StatsPollIntervalMs);
-                latest = await GetInboundVideoFramesDecodedAsync(subscriberClient);
-            }
-
+            ulong latest = 0;
+            await TestUtils.WaitForConditionAsync(
+                async () =>
+                {
+                    latest = await GetInboundVideoFramesDecodedAsync(subscriberClient);
+                    return latest >= minimumFramesDecoded;
+                },
+                timeoutMs: timeoutMs,
+                pollIntervalMs: StatsPollIntervalMs);
             return latest;
         }
 

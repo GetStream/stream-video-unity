@@ -1,6 +1,7 @@
 ﻿#if STREAM_TESTS_ENABLED
 using System;
 using System.Collections;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using NUnit.Framework;
@@ -20,18 +21,63 @@ namespace StreamVideo.Tests.Shared
         public const string StreamVideoPackageName = "io.getstream.video";
 
         /// <summary>
+        /// Polls <paramref name="condition"/> until it returns true or <paramref name="timeoutMs"/> elapses.
+        /// </summary>
+        public static async Task<(bool Met, TimeSpan Elapsed)> WaitForConditionAsync(
+            Func<bool> condition, int timeoutMs = 2000, int pollIntervalMs = 10)
+        {
+            if (condition())
+            {
+                return (true, TimeSpan.Zero);
+            }
+
+            var stopwatch = Stopwatch.StartNew();
+            while (stopwatch.ElapsedMilliseconds < timeoutMs)
+            {
+                await Task.Delay(pollIntervalMs);
+
+                if (condition())
+                {
+                    return (true, stopwatch.Elapsed);
+                }
+            }
+
+            return (false, stopwatch.Elapsed);
+        }
+
+        /// <summary>
+        /// Polls an async <paramref name="condition"/> until it returns true or <paramref name="timeoutMs"/> elapses.
+        /// </summary>
+        public static async Task<(bool Met, TimeSpan Elapsed)> WaitForConditionAsync(
+            Func<Task<bool>> condition, int timeoutMs = 2000, int pollIntervalMs = 10)
+        {
+            if (await condition())
+            {
+                return (true, TimeSpan.Zero);
+            }
+
+            var stopwatch = Stopwatch.StartNew();
+            while (stopwatch.ElapsedMilliseconds < timeoutMs)
+            {
+                await Task.Delay(pollIntervalMs);
+
+                if (await condition())
+                {
+                    return (true, stopwatch.Elapsed);
+                }
+            }
+
+            return (false, stopwatch.Elapsed);
+        }
+
+        /// <summary>
         /// Polls <paramref name="condition"/> until it returns true or the timeout elapses,
         /// then asserts it is true with <paramref name="timeoutMessage"/>.
         /// </summary>
         public static async Task WaitUntilAsync(Func<bool> condition, string timeoutMessage, int timeoutMs = 5000)
         {
-            var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-            while (!condition() && DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(10);
-            }
-
-            Assert.That(condition(), Is.True, timeoutMessage);
+            var (met, _) = await WaitForConditionAsync(condition, timeoutMs, pollIntervalMs: 10);
+            Assert.That(met, Is.True, timeoutMessage);
         }
         
         public static IEnumerator RunAsIEnumerator(this Task task,
@@ -90,15 +136,13 @@ namespace StreamVideo.Tests.Shared
                 {
                     manager.SelectDevice(device, resolution, enable: true);
                     var texture = manager.GetSelectedDeviceWebCamTexture();
-                    var deadline = DateTime.UtcNow.AddMilliseconds(2000);
-                    while (DateTime.UtcNow < deadline)
+                    var (delivering, _) = await WaitForConditionAsync(
+                        () => texture != null && texture.width > 16 && texture.height > 16,
+                        timeoutMs: 2000,
+                        pollIntervalMs: 10);
+                    if (delivering)
                     {
-                        if (texture != null && texture.width > 16 && texture.height > 16)
-                        {
-                            return;
-                        }
-
-                        await Task.Delay(10);
+                        return;
                     }
                 }
             }

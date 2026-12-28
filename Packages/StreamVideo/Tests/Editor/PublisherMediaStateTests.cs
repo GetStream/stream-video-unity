@@ -7,6 +7,8 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
+using StreamVideo.Core.InternalDTO.Events;
+using StreamVideo.Core.InternalDTO.Responses;
 using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.StatefulModels.Tracks;
@@ -162,6 +164,11 @@ namespace StreamVideo.Tests.Editor
         [UnityTest]
         public IEnumerator When_reconnect_join_response_stops_multiple_videos_with_reentrant_preference_call_expect_all_track_events_fired()
             => When_reconnect_join_response_stops_multiple_videos_with_reentrant_preference_call_expect_all_track_events_fired_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_auto_slot_freed_by_coordinator_participant_left_expect_waiting_detached_track_reattached()
+            => When_auto_slot_freed_by_coordinator_participant_left_expect_waiting_detached_track_reattached_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         private async Task When_server_pauses_video_and_screenshare_expect_publisher_flags_true_and_last_frame_held_Async()
@@ -1121,6 +1128,9 @@ namespace StreamVideo.Tests.Editor
                 remote0Events.Add(track.IsEnabled);
                 // Re-entrant reconcile while remote-1 is still awaiting CompleteSfuSnapshotSync.
                 remote0.SetIncomingVideoPreference(IncomingVideoPreference.Auto);
+                // Calling SetIncomingVideoPreference directly on still-pending remote-1 must also defer clearing
+                // until CompleteSfuSnapshotSync fires TrackIsEnabledChanged(false) and marks requireFreshFrame=true.
+                remote1.SetIncomingVideoPreference(IncomingVideoPreference.Disabled);
                 // remote-2 is still publishing Video, so explicitly disabling it must still clear its track.
                 remote2.SetIncomingVideoPreference(IncomingVideoPreference.Disabled);
             };
@@ -1167,13 +1177,97 @@ namespace StreamVideo.Tests.Editor
             Assert.That(remote0Events, Is.EqualTo(new[] { false }),
                 "remote-0 must fire TrackIsEnabledChanged(false) when reconnect snapshot drops Video.");
             Assert.That(remote1Events, Is.EqualTo(new[] { false }),
-                "Re-entrant reconcile from remote-0's callback must not swallow remote-1's TrackIsEnabledChanged(false).");
+                "Re-entrant preference calls from remote-0's callback must not swallow remote-1's TrackIsEnabledChanged(false).");
             Assert.That(remote0.VideoTrack, Is.Null,
                 "remote-0 VideoTrack must be cleared after reconnect snapshot drops Video.");
             Assert.That(remote1.VideoTrack, Is.Null,
                 "remote-1 VideoTrack must be cleared after its TrackIsEnabledChanged(false) completes.");
             Assert.That(remote2.VideoTrack, Is.Null,
                 "remote-2 VideoTrack must still be cleared when remote-0's callback explicitly disables it.");
+            Assert.That(GetDetachedVideoTrackRequireFreshFrame(remote1.SessionId), Is.True,
+                "remote-1 detached VideoTrack must require a fresh frame on reattach because reconnect dropped its Video.");
+            Assert.That(GetDetachedVideoTrackRequireFreshFrame(remote2.SessionId), Is.False,
+                "remote-2 detached VideoTrack must not require a fresh frame because it is still publishing Video.");
+        }
+
+        private async Task
+            When_auto_slot_freed_by_coordinator_participant_left_expect_waiting_detached_track_reattached_Async()
+        {
+            for (var i = 0; i < 6; i++)
+            {
+                _harness.Sfu.InitialParticipants.Add(new SfuParticipant
+                {
+                    SessionId = $"remote-{i}",
+                    UserId = $"user-{i}",
+                    TrackLookupPrefix = $"prefix-{i}",
+                    PublishedTracks = { SfuTrackType.Audio, SfuTrackType.Video }
+                });
+            }
+
+            var call = await _harness.ConnectAndJoinAsync();
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            var first = (StreamVideoCallParticipant)call.Participants.Single(p => p.SessionId == "remote-0");
+            var sixth = (StreamVideoCallParticipant)call.Participants.Single(p => p.SessionId == "remote-5");
+
+            // Give the 6th publisher a live track via Enabled, then return to Auto before UpdateSubscriptions runs
+            // so its live native track is stashed in the pre-unsubscribe detached cache.
+            sixth.SetIncomingVideoPreference(IncomingVideoPreference.Enabled);
+            var sixthMedia = TryCreateSendingVideoTrack(160, 90);
+            sixth.SetTrack(PublicTrackType.Video, sixthMedia, out _);
+
+            sixth.SetIncomingVideoPreference(IncomingVideoPreference.Auto);
+            Assert.That(sixth.VideoTrack, Is.Null,
+                "Precondition: returning 6th publisher to Auto while 5 slots are full detaches VideoTrack.");
+
+            var eventOrder = new List<string>();
+            var firstStillInSortedDuringTrackAdded = false;
+            call.ParticipantLeft += (_, _) => eventOrder.Add("ParticipantLeft");
+            sixth.TrackAdded += (_, _) =>
+            {
+                eventOrder.Add("TrackAdded");
+                firstStillInSortedDuringTrackAdded = call.SortedParticipants.Any(p => p.SessionId == first.SessionId);
+            };
+
+            var streamCall = (StreamCall)call;
+            streamCall.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = first.SessionId,
+                    Role = "user",
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = first.UserId,
+                        Custom = new Dictionary<string, object>()
+                    }
+                }
+            }, streamCall.Cache);
+
+            Assert.That(sixth.VideoTrack, Is.Not.Null,
+                "Freeing an auto slot on coordinator ParticipantLeft must promote the waiting participant and reattach its detached VideoTrack.");
+            Assert.That(eventOrder, Is.EqualTo(new[] { "ParticipantLeft", "TrackAdded" }),
+                "ParticipantLeft must fire before the promoted participant's TrackAdded.");
+            Assert.That(firstStillInSortedDuringTrackAdded, Is.False,
+                "SortedParticipants must already exclude the departed participant when TrackAdded fires for the promoted participant.");
+        }
+
+        private bool GetDetachedVideoTrackRequireFreshFrame(string sessionId)
+        {
+            var field = typeof(RtcSession).GetField(
+                "_detachedLiveVideoBySessionId",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(field, Is.Not.Null, "Expected RtcSession._detachedLiveVideoBySessionId field.");
+
+            var dict = (IDictionary)field.GetValue(_harness.Session);
+            Assert.That(dict.Contains(sessionId), Is.True,
+                $"Expected detached live video entry for session '{sessionId}'.");
+
+            var entry = dict[sessionId];
+            var requireFreshFrameProp = entry.GetType().GetProperty("RequireFreshFrame");
+            Assert.That(requireFreshFrameProp, Is.Not.Null, "Expected DetachedVideoTrackEntry.RequireFreshFrame property.");
+            return (bool)requireFreshFrameProp.GetValue(entry);
         }
 
         private async Task<StreamVideoCallParticipant> AddRemoteParticipantAsync(

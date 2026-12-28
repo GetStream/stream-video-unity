@@ -189,10 +189,10 @@ namespace StreamVideo.Core.StatefulModels
         public void SetIncomingVideoPreference(IncomingVideoPreference preference)
         {
             LowLevelClient.RtcSession.UpdateIncomingVideoPreference(SessionId, preference);
-            if (!IsLocalParticipant && _videoTrack != null &&
+            if (!IsLocalParticipant && !HasPendingVideoUnpublishSync && _videoTrack != null &&
                 !LowLevelClient.RtcSession.ShouldSubscribeToRemoteVideo(this))
             {
-                ClearVideoTrack();
+                ClearVideoTrack(requireFreshFrameOnReattach: !IsPublishingTrack(TrackType.Video));
             }
         }
         

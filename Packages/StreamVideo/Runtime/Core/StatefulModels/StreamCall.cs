@@ -1258,11 +1258,6 @@ namespace StreamVideo.Core.StatefulModels
                 DominantSpeaker = null;
             }
 
-            if (IsActiveCall)
-            {
-                LowLevelClient?.RtcSession?.NotifyParticipantLeft(sessionId);
-            }
-
             _localPinsSessionIds.RemoveAll(sessionId);
             _serverPinsSessionIds.RemoveAll(pin => pin == sessionId);
 
@@ -1275,6 +1270,11 @@ namespace StreamVideo.Core.StatefulModels
             Cache.CallParticipants.TryRemove(sessionId);
 
             ParticipantLeft.SafeInvoke(sessionId, userId, Logs);
+
+            if (IsActiveCall)
+            {
+                LowLevelClient?.RtcSession?.NotifyParticipantLeft(sessionId);
+            }
         }
 
         private StreamVideoCallParticipant FindParticipant(string sessionId)

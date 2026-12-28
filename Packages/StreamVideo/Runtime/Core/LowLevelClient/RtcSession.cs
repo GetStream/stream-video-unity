@@ -1617,10 +1617,16 @@ namespace StreamVideo.Core.LowLevelClient
 
         public void NotifyParticipantLeft(string participantSessionId)
         {
-            _videoResolutionByParticipantSessionId.Remove(participantSessionId);
-            _remoteVideoSubscriptionSelector.RemoveParticipant(participantSessionId);
-            _detachedLiveVideoBySessionId.Remove(participantSessionId);
-            _incomingAudioRequestedByParticipantSessionId.Remove(participantSessionId);
+            if (!string.IsNullOrEmpty(participantSessionId))
+            {
+                _videoResolutionByParticipantSessionId.Remove(participantSessionId);
+                _remoteVideoSubscriptionSelector.RemoveParticipant(participantSessionId);
+                _detachedLiveVideoBySessionId.Remove(participantSessionId);
+                _incomingAudioRequestedByParticipantSessionId.Remove(participantSessionId);
+            }
+
+            ReconcileRemoteVideoSubscriptions();
+            TryReattachDetachedVideoTracks();
             QueueTracksSubscriptionRequest();
         }
 
@@ -4474,13 +4480,7 @@ namespace StreamVideo.Core.LowLevelClient
             var id = $"{participantLeft.Participant.UserId}({participantLeft.Participant.SessionId})";
             _logs.Info($"Participant: {id} left");
 
-            _videoResolutionByParticipantSessionId.Remove(participantLeft.Participant.SessionId);
-            _remoteVideoSubscriptionSelector.RemoveParticipant(participantLeft.Participant.SessionId);
-            _detachedLiveVideoBySessionId.Remove(participantLeft.Participant.SessionId);
-            ReconcileRemoteVideoSubscriptions();
-            TryReattachDetachedVideoTracks();
-
-            QueueTracksSubscriptionRequest();
+            NotifyParticipantLeft(participantLeft.Participant?.SessionId);
         }
 
         private void OnSfuDominantSpeakerChanged(DominantSpeakerChanged dominantSpeakerChanged)

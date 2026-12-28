@@ -872,8 +872,10 @@ namespace StreamVideo.Core.StatefulModels
         {
             try
             {
-                var p = cache.TryCreateOrUpdate(participantLeft.Participant);
-                if (p.IsLocalParticipant)
+                var sessionId = participantLeft?.Participant?.SessionId;
+                if (!string.IsNullOrEmpty(sessionId)
+                    && cache.CallParticipants.TryGet(sessionId, out var p)
+                    && p.IsLocalParticipant)
                 {
                     _tempLogs.Add(
                         "`UpdateFromSfu(ParticipantLeft participantLeft)` -  ERROR - local participant is leaving the call.");
@@ -1154,6 +1156,9 @@ namespace StreamVideo.Core.StatefulModels
 
         internal void NotifyTrackStateChanged(StreamVideoCallParticipant participant, TrackType trackType,
             bool isEnabled)
+            => UpdateSortedParticipants();
+
+        internal void RefreshSortedParticipants()
             => UpdateSortedParticipants();
 
         protected override string InternalUniqueId

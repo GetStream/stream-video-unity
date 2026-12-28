@@ -201,13 +201,21 @@ namespace StreamVideo.Core.Models
 
         internal void UpdateFromSfu(ParticipantLeft participantLeft, ICache cache)
         {
-            var participant = cache.TryCreateOrUpdate(participantLeft.Participant);
-
-            if (!participant.IsLocalParticipant && _participants.Remove(participant))
+            var sessionId = participantLeft?.Participant?.SessionId;
+            if (string.IsNullOrEmpty(sessionId))
             {
-                ParticipantRemoved?.Invoke(participantLeft.Participant.SessionId,
-                    participantLeft.Participant.UserId);
-                cache.CallParticipants.TryRemove(participantLeft.Participant.SessionId);
+                return;
+            }
+
+            if (!cache.CallParticipants.TryGet(sessionId, out var participant))
+            {
+                participant = _participants.Find(p => p.SessionId == sessionId);
+            }
+
+            if (participant != null && !participant.IsLocalParticipant && _participants.Remove(participant))
+            {
+                ParticipantRemoved?.Invoke(sessionId, participantLeft.Participant.UserId);
+                cache.CallParticipants.TryRemove(sessionId);
             }
         }
 

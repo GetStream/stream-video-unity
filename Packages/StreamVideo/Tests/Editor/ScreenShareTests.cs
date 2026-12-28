@@ -226,6 +226,43 @@ namespace StreamVideo.Tests.Editor
         }
 
         [UnityTest]
+        public IEnumerator When_local_screenshare_starts_and_stops_expect_published_media_state_changed_for_both_stop_paths()
+            => When_local_screenshare_starts_and_stops_expect_published_media_state_changed_for_both_stop_paths_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_local_screenshare_starts_and_stops_expect_published_media_state_changed_for_both_stop_paths_Async()
+        {
+            _capturer.IsSupported = true;
+            var call = JoinCall(screenShareCapability: true, screensharingEnabled: true);
+            var local = call.Participants.Single(p => p.IsLocalParticipant);
+            var events = new List<(ParticipantMediaTrackKind Kind, bool Enabled, bool IsScreenSharingAtCallback)>();
+            local.PublishedMediaStateChanged += (participant, kind, enabled) =>
+                events.Add((kind, enabled, participant.IsScreenSharing));
+
+            await _session.StartScreenShareAsync(null, default);
+            await _session.StopScreenShareAsync();
+
+            await _session.StartScreenShareAsync(null, default);
+            _capturer.Stop();
+
+            // Stopping again while already idle must not emit a duplicate event.
+            await _session.StopScreenShareAsync();
+            await DrainSfuRpcsAsync();
+
+            Assert.That(local.IsScreenSharing, Is.False,
+                "Local participant must not report IsScreenSharing after stopping.");
+            Assert.That(events,
+                Is.EqualTo(new[]
+                {
+                    (ParticipantMediaTrackKind.ScreenShare, true, true),
+                    (ParticipantMediaTrackKind.ScreenShare, false, false),
+                    (ParticipantMediaTrackKind.ScreenShare, true, true),
+                    (ParticipantMediaTrackKind.ScreenShare, false, false)
+                }),
+                "PublishedMediaStateChanged must fire for local screen-share start, explicit stop, and external capturer stop without duplicates.");
+        }
+
+        [UnityTest]
         public IEnumerator When_server_mute_expect_local_share_stops_and_camera_stays()
             => When_server_mute_expect_local_share_stops_and_camera_stays_Async().RunAsIEnumerator();
 

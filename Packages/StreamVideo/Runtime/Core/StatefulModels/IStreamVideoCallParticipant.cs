@@ -146,6 +146,7 @@ namespace StreamVideo.Core.StatefulModels
         /// Sets whether the SDK should request this remote participant's camera video stream.
         /// </summary>
         /// <remarks>
+        /// Call from the Unity main thread.
         /// <list type="bullet">
         /// <item><description><see cref="IncomingVideoPreference.Auto"/> returns the participant to the SDK's sticky
         /// automatic camera subscription selector (up to five publishing remote cameras) and reconciles immediately.</description></item>
@@ -158,6 +159,8 @@ namespace StreamVideo.Core.StatefulModels
         /// Screen share subscriptions are independent of this setting.
         /// </remarks>
         /// <param name="preference">The incoming camera video preference to apply.</param>
+        /// <exception cref="InvalidOperationException">Called from a thread other than the Unity main thread.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="preference"/> is not a valid <see cref="IncomingVideoPreference"/> value.</exception>
         void SetIncomingVideoPreference(IncomingVideoPreference preference);
 
         /// <summary>

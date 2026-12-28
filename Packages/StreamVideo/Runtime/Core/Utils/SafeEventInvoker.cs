@@ -173,6 +173,28 @@ namespace StreamVideo.Core.Utils
             }
         }
 
+        public static void SafeInvoke(this ParticipantPublishedMediaStateChangedHandler handler,
+            IStreamVideoCallParticipant participant, ParticipantMediaTrackKind trackKind, bool isEnabled, ILogs logs)
+        {
+            if (handler == null)
+            {
+                return;
+            }
+
+            foreach (var subscriber in handler.GetInvocationList())
+            {
+                try
+                {
+                    ((ParticipantPublishedMediaStateChangedHandler)subscriber).Invoke(participant, trackKind,
+                        isEnabled);
+                }
+                catch (Exception e)
+                {
+                    LogHandlerException(logs, e);
+                }
+            }
+        }
+
         public static void SafeInvoke(this DominantSpeakerChangedHandler handler,
             IStreamVideoCallParticipant currentDominantSpeaker, IStreamVideoCallParticipant previousDominantSpeaker,
             ILogs logs)

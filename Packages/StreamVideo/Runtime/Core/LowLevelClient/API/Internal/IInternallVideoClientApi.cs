@@ -72,7 +72,8 @@ namespace StreamVideo.Core.LowLevelClient.API.Internal
 
         Task<QueryCallMembersResponseInternalDTO> QueryMembersAsync(QueryCallMembersRequestInternalDTO queryMembersRequest);
 
-        Task<QueryCallsResponseInternalDTO> QueryCallsAsync(QueryCallsRequestInternalDTO queryCallsRequest);
+        Task<QueryCallsResponseInternalDTO> QueryCallsAsync(QueryCallsRequestInternalDTO queryCallsRequest,
+            CancellationToken cancellationToken = default);
 
         Task<ResponseInternalDTO> DeleteDeviceAsync(string deviceId, string userId);
 

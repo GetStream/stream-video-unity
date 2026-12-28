@@ -495,7 +495,8 @@ namespace StreamVideo.Core.StatefulModels
             var response = await LowLevelClient.InternalVideoClientApi.QueryMembersAsync(request);
             if (!IsHandleValid)
             {
-                return new QueryMembersResult();
+                throw new OperationCanceledException(
+                    "The operation was canceled because the client session ended, switched users, or was disposed.");
             }
 
             if (response == null || response.Members == null || response.Members.Count == 0)

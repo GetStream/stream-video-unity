@@ -79,6 +79,8 @@ namespace StreamVideo.Core.LowLevelClient.API.Internal
         private async Task<TResponse> HttpRequest<TResponse>(HttpMethodType httpMethod, string endpoint,
             object requestBody = default, QueryParameters queryParameters = null, CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             // //StreamTodo: perhaps remove this requirement, sometimes we send empty body without any properties
             // if (requestBody == null && IsRequestBodyRequiredByHttpMethod(httpMethod))
             // {
@@ -100,6 +102,7 @@ namespace StreamVideo.Core.LowLevelClient.API.Internal
 
             var sentToken = _lowLevelClient.UserToken;
             var httpResponse = await _httpClient.SendHttpRequestAsync(httpMethod, uri, httpContent, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             var responseContent = httpResponse.Result;
 
             if (!httpResponse.IsSuccessStatusCode)
@@ -117,6 +120,7 @@ namespace StreamVideo.Core.LowLevelClient.API.Internal
                 {
                     uri = _requestUriFactory.CreateEndpointUri(endpoint, queryParameters);
                     httpResponse = await _httpClient.SendHttpRequestAsync(httpMethod, uri, httpContent, cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
                     responseContent = httpResponse.Result;
                     if (!httpResponse.IsSuccessStatusCode)
                     {
@@ -164,6 +168,7 @@ namespace StreamVideo.Core.LowLevelClient.API.Internal
                     uri = _requestUriFactory.CreateEndpointUri(endpoint, queryParameters);
 
                     httpResponse = await _httpClient.SendHttpRequestAsync(httpMethod, uri, httpContent, cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
                     responseContent = httpResponse.Result;
                 }
             }

@@ -244,7 +244,10 @@ namespace StreamVideo.Core.StatefulModels
         /// <summary>
         /// Leave the call without ending it. Other participants will remain connected.
         /// Performs best-effort local cleanup and teardown without throwing on network or teardown errors;
-        /// safe to call when this call is not currently active (no-op).
+        /// safe to call (no-op) on a valid handle when this call is not currently active.
+        /// Throws <see cref="InvalidOperationException"/> if this handle belongs to a previous client session
+        /// (for example after <see cref="IStreamVideoClient.DisconnectAsync"/> or switching users),
+        /// or <see cref="ObjectDisposedException"/> if the client has been disposed.
         /// If you wish to end the call for all participants you can use <see cref="EndAsync"/>.
         /// </summary>
         Task LeaveAsync();

@@ -1148,9 +1148,11 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         {
             var liveCall = CurrentLivestreamCall;
             if (App.IsLivestream && liveCall != null && !liveCall.Backstage &&
-                liveCall.Session != null && liveCall.Session.LiveStartedAt.Year > 1970)
+                liveCall.Session != null &&
+                liveCall.Session.LiveStartedAt is DateTimeOffset liveStartedAt &&
+                liveStartedAt.Year > 1970)
             {
-                var elapsed = DateTimeOffset.UtcNow - liveCall.Session.LiveStartedAt;
+                var elapsed = DateTimeOffset.UtcNow - liveStartedAt;
                 if (elapsed < TimeSpan.Zero)
                 {
                     elapsed = TimeSpan.Zero;
@@ -1502,9 +1504,10 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             {
                 _waitingTitleLabel.text = "Livestream is live!";
             }
-            else if (watchedCall.StartsAt.Year > 1970 && watchedCall.StartsAt > DateTimeOffset.UtcNow)
+            else if (watchedCall.StartsAt is DateTimeOffset startsAt &&
+                startsAt.Year > 1970 && startsAt > DateTimeOffset.UtcNow)
             {
-                var remaining = watchedCall.StartsAt - DateTimeOffset.UtcNow;
+                var remaining = startsAt - DateTimeOffset.UtcNow;
                 _waitingTitleLabel.text = "Starts in " + FormatDuration(remaining);
             }
             else
@@ -1543,9 +1546,11 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
                 ? $"Participants: {total} ({anonymous} anon)"
                 : $"Participants: {total}";
 
-            if (call.Session != null && call.Session.LiveStartedAt.Year > 1970)
+            if (call.Session != null &&
+                call.Session.LiveStartedAt is DateTimeOffset liveStartedAt &&
+                liveStartedAt.Year > 1970)
             {
-                _drawerLiveStartedLabel.text = "Live started: " + call.Session.LiveStartedAt.ToLocalTime().ToString("HH:mm:ss");
+                _drawerLiveStartedLabel.text = "Live started: " + liveStartedAt.ToLocalTime().ToString("HH:mm:ss");
             }
             else
             {

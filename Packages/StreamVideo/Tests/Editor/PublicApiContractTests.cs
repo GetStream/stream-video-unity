@@ -332,26 +332,24 @@ namespace StreamVideo.Tests.Editor
                 Session = new CallSessionResponseInternalDTO
                 {
                     Id = "sess-ended-cleanup",
-                    Participants = new List<CallParticipantResponseInternalDTO>
-                    {
-                        new CallParticipantResponseInternalDTO
-                        {
-                            UserSessionId = "p-sess-1",
-                            Role = "user",
-                            User = new UserResponseInternalDTO
-                            {
-                                Id = "remote-1",
-                                Name = "Remote One",
-                                Custom = new Dictionary<string, object>(),
-                            },
-                        },
-                    },
+                    Participants = new List<CallParticipantResponseInternalDTO>(),
                 },
             });
 
             env.RtcSession.ActiveCall = activeCall;
             env.RtcSession.CallState = CallingState.Joined;
 
+            activeCall.Session.UpdateFromSfu(new StreamVideo.v1.Sfu.Events.ParticipantJoined
+            {
+                Participant = new SfuParticipant
+                {
+                    SessionId = "p-sess-1",
+                    UserId = "remote-1",
+                },
+            }, env.Cache);
+
+            Assert.That(activeCall.Participants.Count, Is.EqualTo(1),
+                "Precondition: SFU ParticipantJoined must populate activeCall.Participants.");
             var participant = (StreamVideoCallParticipant)activeCall.Participants[0];
             participant.SetIsPinned(true);
             participant.IsDominantSpeaker = true;

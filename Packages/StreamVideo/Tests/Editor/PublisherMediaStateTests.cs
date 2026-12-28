@@ -216,6 +216,31 @@ namespace StreamVideo.Tests.Editor
             => When_fast_reconnect_join_response_republishes_unsubscribed_video_expect_video_track_recovered_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
+        [UnityTest]
+        public IEnumerator When_fast_reconnect_snapshot_drops_video_expect_retained_remote_disabled_and_both_events_fired()
+            => When_fast_reconnect_snapshot_drops_video_expect_retained_remote_disabled_and_both_events_fired_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_track_unpublished_before_set_track_expect_track_disabled_inside_track_added()
+            => When_track_unpublished_before_set_track_expect_track_disabled_inside_track_added_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_remote_track_published_or_unpublished_expect_event_handlers_see_committed_published_tracks()
+            => When_remote_track_published_or_unpublished_expect_event_handlers_see_committed_published_tracks_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_server_pause_toggles_expect_track_is_enabled_changed_only_on_effective_transitions()
+            => When_server_pause_toggles_expect_track_is_enabled_changed_only_on_effective_transitions_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_pending_track_buffered_expect_fast_reconnect_preserves_and_rejoin_purges()
+            => When_pending_track_buffered_expect_fast_reconnect_preserves_and_rejoin_purges_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
         private async Task When_server_pauses_video_and_screenshare_expect_publisher_flags_true_and_last_frame_held_Async()
         {
             await _harness.ConnectAndJoinAsync();
@@ -1982,6 +2007,396 @@ namespace StreamVideo.Tests.Editor
                 "Recovering the detached VideoTrack after FAST reconnect must raise TrackAdded once.");
         }
 
+        private async Task
+            When_fast_reconnect_snapshot_drops_video_expect_retained_remote_disabled_and_both_events_fired_Async()
+        {
+            var remoteSfu = new SfuParticipant
+            {
+                SessionId = "remote-fast-drop",
+                UserId = "user-fast-drop",
+                TrackLookupPrefix = "prefix-remote-fast-drop",
+                PublishedTracks = { SfuTrackType.Audio, SfuTrackType.Video, SfuTrackType.ScreenShare }
+            };
+            _harness.Sfu.InitialParticipants.Add(remoteSfu);
+
+            var call = await _harness.ConnectAndJoinAsync();
+            _harness.Client.VideoDeviceManager.SetEnabled(true);
+            await _harness.SettleAsync();
+
+            var local = (StreamVideoCallParticipant)call.GetLocalParticipant();
+            var remote = (StreamVideoCallParticipant)call.Participants.Single(p => p.SessionId == "remote-fast-drop");
+            var videoMedia = TryCreateSendingVideoTrack(160, 90);
+            var shareMedia = TryCreateSendingVideoTrack(320, 180);
+            remote.SetTrack(PublicTrackType.Video, videoMedia, out var videoTrack);
+            remote.SetTrack(PublicTrackType.ScreenShare, shareMedia, out var shareTrack);
+
+            var videoTrackEvents = new List<(bool TrackEnabled, bool ParticipantVideoEnabled, bool ContainsVideo)>();
+            videoTrack.EnabledChanged += enabled => videoTrackEvents.Add((
+                enabled,
+                remote.IsVideoEnabled,
+                remote.PublishedTracks.Contains(PublicTrackType.Video)));
+
+            var shareTrackEvents = new List<bool>();
+            shareTrack.EnabledChanged += enabled => shareTrackEvents.Add(enabled);
+
+            var participantTrackEvents =
+                new List<(IStreamTrack Track, bool TrackEnabled, bool ParticipantVideoEnabled, bool ContainsVideo)>();
+            remote.TrackIsEnabledChanged += (_, track) => participantTrackEvents.Add((
+                track,
+                track.IsEnabled,
+                remote.IsVideoEnabled,
+                remote.PublishedTracks.Contains(PublicTrackType.Video)));
+
+            var localTrackEvents = 0;
+            local.TrackIsEnabledChanged += (_, _) => localTrackEvents++;
+
+            // Simulate remote disabling Video and ScreenShare while this client was offline, then FAST reconnect.
+            remoteSfu.PublishedTracks.Clear();
+            remoteSfu.PublishedTracks.Add(SfuTrackType.Audio);
+
+            _harness.Sfu.SendError(ErrorCode.ParticipantSignalLost, WebsocketReconnectStrategy.Fast);
+            await _harness.SettleAsync();
+
+            Assert.That(_harness.Sfu.JoinRequests.Last().ReconnectDetails.Strategy,
+                Is.EqualTo(WebsocketReconnectStrategy.Fast),
+                "Precondition: reconnect should have used FAST strategy.");
+            Assert.That(call.Participants.Single(p => p.SessionId == "remote-fast-drop"), Is.SameAs(remote),
+                "FAST reconnect must retain the remote participant instance.");
+            Assert.That(remote.IsVideoEnabled, Is.False,
+                "FAST snapshot without Video must flip retained remote IsVideoEnabled to false.");
+            Assert.That(remote.IsScreenSharing, Is.False,
+                "FAST snapshot without ScreenShare must flip retained remote IsScreenSharing to false.");
+            Assert.That(videoTrack.IsEnabled, Is.False,
+                "FAST snapshot without Video must flip retained VideoTrack.IsEnabled to false.");
+            Assert.That(shareTrack.IsEnabled, Is.False,
+                "FAST snapshot without ScreenShare must flip retained ScreenShareTrack.IsEnabled to false.");
+            Assert.That(remote.VideoTrack, Is.Null,
+                "FAST snapshot without Video must clear VideoTrack.");
+
+            Assert.That(videoTrackEvents, Has.Count.EqualTo(1),
+                "FAST snapshot without Video must fire IStreamTrack.EnabledChanged once.");
+            Assert.That(videoTrackEvents[0], Is.EqualTo((false, false, false)),
+                "EnabledChanged handler must observe IsEnabled=false, IsVideoEnabled=false, and committed PublishedTracks.");
+
+            Assert.That(shareTrackEvents, Is.EqualTo(new[] { false }),
+                "FAST snapshot without ScreenShare must fire ScreenShareTrack.EnabledChanged(false).");
+
+            var videoParticipantEvents = participantTrackEvents.Where(e => ReferenceEquals(e.Track, videoTrack)).ToList();
+            Assert.That(videoParticipantEvents, Has.Count.EqualTo(1),
+                "FAST snapshot without Video must fire IStreamVideoCallParticipant.TrackIsEnabledChanged once for Video.");
+            Assert.That(videoParticipantEvents[0].TrackEnabled, Is.False);
+            Assert.That(videoParticipantEvents[0].ParticipantVideoEnabled, Is.False);
+            Assert.That(videoParticipantEvents[0].ContainsVideo, Is.False,
+                "TrackIsEnabledChanged handler must see committed PublishedTracks without Video.");
+
+            Assert.That(participantTrackEvents.Count(e => ReferenceEquals(e.Track, shareTrack) && !e.TrackEnabled),
+                Is.EqualTo(1),
+                "FAST snapshot without ScreenShare must fire TrackIsEnabledChanged(false) for ScreenShare.");
+
+            Assert.That(local.IsVideoEnabled, Is.True,
+                "Remote snapshot reconciliation must never alter local participant IsVideoEnabled.");
+            Assert.That(localTrackEvents, Is.EqualTo(0),
+                "Remote snapshot reconciliation must never fire TrackIsEnabledChanged on the local participant.");
+        }
+
+        private async Task
+            When_track_unpublished_before_set_track_expect_track_disabled_inside_track_added_Async()
+        {
+            var call = await _harness.ConnectAndJoinAsync();
+            var remote = await AddRemoteParticipantAsync("remote-unpub-first", "user-unpub-first",
+                SfuTrackType.Audio, SfuTrackType.ScreenShare, SfuTrackType.Video);
+
+            // Unpublish Audio, ScreenShare, and Video before WebRTC delivers any MediaStream / SetTrack.
+            foreach (var sfuTrackType in new[] { SfuTrackType.Audio, SfuTrackType.ScreenShare, SfuTrackType.Video })
+            {
+                _harness.Sfu.EnqueueEvent(new SfuEvent
+                {
+                    TrackUnpublished = new TrackUnpublished
+                    {
+                        UserId = remote.UserId,
+                        SessionId = remote.SessionId,
+                        Type = sfuTrackType
+                    }
+                });
+            }
+
+            await _harness.SettleAsync();
+
+            var observedInParticipantTrackAdded = new List<(IStreamTrack Track, bool IsEnabled)>();
+            remote.TrackAdded += (_, track) => observedInParticipantTrackAdded.Add((track, track.IsEnabled));
+
+            var observedInCallTrackAdded = new List<(IStreamTrack Track, bool IsEnabled)>();
+            call.ParticipantTrackAdded += (_, track) => observedInCallTrackAdded.Add((track, track.IsEnabled));
+
+            var trackEnabledEvents = new List<(IStreamTrack Track, bool IsEnabled)>();
+            remote.TrackIsEnabledChanged += (_, track) => trackEnabledEvents.Add((track, track.IsEnabled));
+
+            var bindMethod = typeof(RtcSession).GetMethod(
+                "BindSubscriberStream",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(bindMethod, Is.Not.Null, "Expected internal RtcSession.BindSubscriberStream method.");
+
+            // ScreenShare bound through BindSubscriberStream after TrackUnpublished.
+            var shareMedia = TryCreateSendingVideoTrack(160, 90);
+            var shareStream = new MediaStream();
+            _disposables.Add(shareStream);
+            shareStream.AddTrack(shareMedia);
+            bindMethod.Invoke(_harness.Session, new object[] { remote, "TRACK_TYPE_SCREEN_SHARE", shareStream });
+
+            // Audio bound through BindSubscriberStream after TrackUnpublished (even though BindSubscriberStream sets track.Enabled = true).
+            var audioMedia = TryCreateAudioTrack();
+            var audioStream = new MediaStream();
+            _disposables.Add(audioStream);
+            audioStream.AddTrack(audioMedia);
+            bindMethod.Invoke(_harness.Session, new object[] { remote, "TRACK_TYPE_AUDIO", audioStream });
+
+            // Direct SetTrack(Video) after TrackUnpublished.
+            var videoMedia = TryCreateSendingVideoTrack(160, 90);
+            remote.SetTrack(PublicTrackType.Video, videoMedia, out var videoTrack);
+
+            Assert.That(observedInParticipantTrackAdded, Has.Count.EqualTo(3),
+                "TrackAdded must fire for each attached track.");
+            Assert.That(observedInParticipantTrackAdded.All(entry => !entry.IsEnabled), Is.True,
+                "All tracks attached after TrackUnpublished must expose IsEnabled == false inside participant TrackAdded.");
+            Assert.That(observedInCallTrackAdded, Has.Count.EqualTo(2),
+                "Call ParticipantTrackAdded must fire for each stream bound via BindSubscriberStream.");
+            Assert.That(observedInCallTrackAdded.All(entry => !entry.IsEnabled), Is.True,
+                "Tracks attached after TrackUnpublished must expose IsEnabled == false inside call ParticipantTrackAdded.");
+            Assert.That(videoTrack.IsEnabled, Is.False,
+                "Direct SetTrack after TrackUnpublished must initialize VideoTrack.IsEnabled to false.");
+            Assert.That(trackEnabledEvents, Is.Empty,
+                "Initializing an unpublished track inside SetTrack must not raise spurious TrackIsEnabledChanged events.");
+
+            // Subsequent TrackPublished flips the retained Audio and ScreenShare tracks back to enabled and fires both events.
+            var audioEnabledChanged = new List<bool>();
+            remote.AudioTrack.EnabledChanged += enabled => audioEnabledChanged.Add(enabled);
+
+            _harness.Sfu.EnqueueEvent(new SfuEvent
+            {
+                TrackPublished = new TrackPublished
+                {
+                    UserId = remote.UserId,
+                    SessionId = remote.SessionId,
+                    Type = SfuTrackType.Audio
+                }
+            });
+            await _harness.SettleAsync();
+
+            Assert.That(remote.AudioTrack.IsEnabled, Is.True,
+                "Subsequent TrackPublished(Audio) must enable the previously unpublished AudioTrack.");
+            Assert.That(audioEnabledChanged, Is.EqualTo(new[] { true }),
+                "Subsequent TrackPublished(Audio) must fire AudioTrack.EnabledChanged(true).");
+            Assert.That(trackEnabledEvents, Has.Count.EqualTo(1),
+                "Subsequent TrackPublished(Audio) must fire participant TrackIsEnabledChanged once.");
+            Assert.That(trackEnabledEvents[0].IsEnabled, Is.True);
+        }
+
+        private async Task
+            When_remote_track_published_or_unpublished_expect_event_handlers_see_committed_published_tracks_Async()
+        {
+            var call = await _harness.ConnectAndJoinAsync();
+            await AddRemoteParticipantAsync("remote-order-other", "user-order-other",
+                SfuTrackType.Audio, SfuTrackType.Video);
+            var remote = await AddRemoteParticipantAsync("remote-order", "user-order",
+                SfuTrackType.Audio, SfuTrackType.ScreenShare);
+
+            var shareMedia = TryCreateSendingVideoTrack(160, 90);
+            remote.SetTrack(PublicTrackType.ScreenShare, shareMedia, out var shareTrack);
+
+            var observedInTrackEnabled = new List<(bool EventEnabled, bool ContainsShare, bool IsScreenSharing, string Name)>();
+            shareTrack.EnabledChanged += enabled => observedInTrackEnabled.Add((
+                enabled,
+                remote.PublishedTracks.Contains(PublicTrackType.ScreenShare),
+                remote.IsScreenSharing,
+                remote.Name));
+
+            var observedInParticipantEvent = new List<(bool TrackEnabled, bool ContainsShare, bool IsScreenSharing, string Name)>();
+            remote.TrackIsEnabledChanged += (_, track) => observedInParticipantEvent.Add((
+                track.IsEnabled,
+                remote.PublishedTracks.Contains(PublicTrackType.ScreenShare),
+                remote.IsScreenSharing,
+                remote.Name));
+
+            var observedInSortedEvent = new List<(bool ContainsShare, bool IsScreenSharing)>();
+            call.SortedParticipantsUpdated += () => observedInSortedEvent.Add((
+                remote.PublishedTracks.Contains(PublicTrackType.ScreenShare),
+                remote.IsScreenSharing));
+
+            _harness.Sfu.EnqueueEvent(new SfuEvent
+            {
+                TrackUnpublished = new TrackUnpublished
+                {
+                    UserId = remote.UserId,
+                    SessionId = remote.SessionId,
+                    Type = SfuTrackType.ScreenShare,
+                    Participant = new SfuParticipant
+                    {
+                        SessionId = remote.SessionId,
+                        UserId = remote.UserId,
+                        Name = "AfterUnpublish",
+                        TrackLookupPrefix = remote.TrackLookupPrefix,
+                        PublishedTracks = { SfuTrackType.Audio }
+                    }
+                }
+            });
+            await _harness.SettleAsync();
+
+            _harness.Sfu.EnqueueEvent(new SfuEvent
+            {
+                TrackPublished = new TrackPublished
+                {
+                    UserId = remote.UserId,
+                    SessionId = remote.SessionId,
+                    Type = SfuTrackType.ScreenShare,
+                    Participant = new SfuParticipant
+                    {
+                        SessionId = remote.SessionId,
+                        UserId = remote.UserId,
+                        Name = "AfterPublish",
+                        TrackLookupPrefix = remote.TrackLookupPrefix,
+                        PublishedTracks = { SfuTrackType.Audio, SfuTrackType.ScreenShare }
+                    }
+                }
+            });
+            await _harness.SettleAsync();
+
+            Assert.That(observedInTrackEnabled, Is.EqualTo(new[]
+            {
+                (false, false, false, "AfterUnpublish"),
+                (true, true, true, "AfterPublish")
+            }), "IStreamTrack.EnabledChanged handlers must observe committed PublishedTracks and participant DTO fields.");
+
+            Assert.That(observedInParticipantEvent, Is.EqualTo(new[]
+            {
+                (false, false, false, "AfterUnpublish"),
+                (true, true, true, "AfterPublish")
+            }), "TrackIsEnabledChanged handlers must observe committed PublishedTracks and participant DTO fields.");
+
+            Assert.That(observedInSortedEvent, Has.Count.GreaterThanOrEqualTo(2),
+                "SortedParticipantsUpdated should run after TrackUnpublished and TrackPublished.");
+            Assert.That(observedInSortedEvent[0], Is.EqualTo((false, false)),
+                "SortedParticipantsUpdated on TrackUnpublished must observe committed PublishedTracks.");
+            Assert.That(observedInSortedEvent[observedInSortedEvent.Count - 1], Is.EqualTo((true, true)),
+                "SortedParticipantsUpdated on TrackPublished must observe committed PublishedTracks.");
+        }
+
+        private async Task
+            When_server_pause_toggles_expect_track_is_enabled_changed_only_on_effective_transitions_Async()
+        {
+            var call = await _harness.ConnectAndJoinAsync();
+            var local = (StreamVideoCallParticipant)call.GetLocalParticipant();
+            var remote = await AddRemoteParticipantAsync("remote-pause-eff", "user-pause-eff",
+                SfuTrackType.Audio, SfuTrackType.Video, SfuTrackType.ScreenShare);
+
+            var shareMedia = TryCreateSendingVideoTrack(160, 90);
+            remote.SetTrack(PublicTrackType.ScreenShare, shareMedia, out var shareTrack);
+
+            var trackEvents = new List<bool>();
+            shareTrack.EnabledChanged += enabled => trackEvents.Add(enabled);
+
+            var participantEvents = new List<bool>();
+            remote.TrackIsEnabledChanged += (_, track) => participantEvents.Add(track.IsEnabled);
+
+            // Pause while publisher enabled -> effective transition true -> false (1 event).
+            remote.SetTrackPausedByServer(PublicTrackType.ScreenShare, true);
+            // Duplicate pause -> no-op (0 events).
+            remote.SetTrackPausedByServer(PublicTrackType.ScreenShare, true);
+            // Unpause -> effective transition false -> true (1 event).
+            remote.SetTrackPausedByServer(PublicTrackType.ScreenShare, false);
+            // Duplicate unpause -> no-op (0 events).
+            remote.SetTrackPausedByServer(PublicTrackType.ScreenShare, false);
+
+            Assert.That(trackEvents, Is.EqualTo(new[] { false, true }),
+                "EnabledChanged must fire only on effective server-pause transitions.");
+            Assert.That(participantEvents, Is.EqualTo(new[] { false, true }),
+                "TrackIsEnabledChanged must fire only on effective server-pause transitions.");
+
+            // Unpublish ScreenShare -> effective transition true -> false (1 event), then pause/unpause must emit 0 events.
+            remote.ApplyRemoteTrackUnpublished(PublicTrackType.ScreenShare, null);
+            Assert.That(participantEvents, Is.EqualTo(new[] { false, true, false }),
+                "Unpublishing an enabled ScreenShare must fire TrackIsEnabledChanged(false).");
+
+            remote.SetTrackPausedByServer(PublicTrackType.ScreenShare, true);
+            remote.SetTrackPausedByServer(PublicTrackType.ScreenShare, false);
+            Assert.That(participantEvents, Is.EqualTo(new[] { false, true, false }),
+                "Server pause/unpause while publisher is disabled must not raise TrackIsEnabledChanged.");
+
+            // Unspecified track type and local participant must be safely ignored.
+            Assert.DoesNotThrow(() => remote.SetTrackPausedByServer(PublicTrackType.Unspecified, true),
+                "SetTrackPausedByServer with Unspecified track type must not throw.");
+            var localEvents = 0;
+            local.TrackIsEnabledChanged += (_, _) => localEvents++;
+            Assert.DoesNotThrow(() => local.SetTrackPausedByServer(PublicTrackType.Video, true),
+                "SetTrackPausedByServer on local participant must be a safe no-op.");
+            Assert.That(localEvents, Is.EqualTo(0),
+                "Server pause must never fire TrackIsEnabledChanged on the local participant.");
+        }
+
+        private async Task When_pending_track_buffered_expect_fast_reconnect_preserves_and_rejoin_purges_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            Assert.That(_harness.PeerConnections.CreatedSubscribers, Has.Count.EqualTo(1),
+                "Precondition: initial join creates one Subscriber.");
+
+            var onStreamAdded = typeof(RtcSession).GetMethod(
+                "OnSubscriberStreamAdded",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(onStreamAdded, Is.Not.Null, "Expected private RtcSession.OnSubscriberStreamAdded method.");
+
+            var pendingStream = CreateMediaStreamWithId("unknown-prefix:TRACK_TYPE_VIDEO");
+            _disposables.Add(pendingStream);
+            onStreamAdded.Invoke(_harness.Session, new object[] { pendingStream });
+
+            Assert.That(GetPendingTrackCount(), Is.EqualTo(1),
+                "Precondition: stream for unknown TrackLookupPrefix must be buffered in _pendingTracks.");
+
+            // FAST reconnect reuses the existing Subscriber and must preserve buffered pending tracks.
+            _harness.Sfu.SendError(ErrorCode.ParticipantSignalLost, WebsocketReconnectStrategy.Fast);
+            await _harness.SettleAsync();
+
+            Assert.That(_harness.PeerConnections.CreatedSubscribers, Has.Count.EqualTo(1),
+                "FAST reconnect must reuse the existing Subscriber.");
+            Assert.That(GetPendingTrackCount(), Is.EqualTo(1),
+                "FAST reconnect must preserve _pendingTracks because the Subscriber is reused.");
+
+            // Full REJOIN disposes and recreates the Subscriber, which must purge stale _pendingTracks.
+            _harness.Sfu.RespondNextJoinWithReconnectedFalse();
+            _harness.Sfu.SimulateUnexpectedDisconnect();
+            await _harness.SettleAsync();
+
+            Assert.That(_harness.PeerConnections.CreatedSubscribers, Has.Count.EqualTo(2),
+                "REJOIN must create a replacement Subscriber.");
+            Assert.That(GetPendingTrackCount(), Is.EqualTo(0),
+                "REJOIN must purge _pendingTracks via DisposeSubscriber so dead MediaStreams cannot bind.");
+        }
+
+        private int GetPendingTrackCount()
+        {
+            var field = typeof(RtcSession).GetField(
+                "_pendingTracks",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(field, Is.Not.Null, "Expected private RtcSession._pendingTracks field.");
+            return ((IReadOnlyCollection<object>)field.GetValue(_harness.Session)).Count;
+        }
+
+        private static MediaStream CreateMediaStreamWithId(string streamId)
+        {
+            var contextProperty = typeof(WebRTC).GetProperty(
+                "Context",
+                BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            Assert.That(contextProperty, Is.Not.Null, "Expected internal WebRTC.Context property.");
+            var context = contextProperty.GetValue(null);
+            var ptr = (IntPtr)context.GetType()
+                .GetMethod("CreateMediaStream", BindingFlags.Instance | BindingFlags.Public)
+                .Invoke(context, new object[] { streamId });
+            return (MediaStream)Activator.CreateInstance(
+                typeof(MediaStream),
+                BindingFlags.Instance | BindingFlags.NonPublic,
+                binder: null,
+                args: new object[] { ptr },
+                culture: null);
+        }
+
         private bool HasDetachedVideoTrack(string sessionId)
             => GetDetachedVideoTrackDictionary().Contains(sessionId);
 
@@ -2045,6 +2460,23 @@ namespace StreamVideo.Tests.Editor
             });
             await _harness.SettleAsync();
             return (StreamVideoCallParticipant)activeCall.Participants.Single(p => p.SessionId == sessionId);
+        }
+
+        private AudioStreamTrack TryCreateAudioTrack()
+        {
+            try
+            {
+                var track = new AudioStreamTrack();
+                _disposables.Add(track);
+                return track;
+            }
+            catch (Exception exception)
+            {
+                Assert.Ignore(
+                    "AudioStreamTrack cannot be constructed in this Editor session (" +
+                    exception.GetType().Name + ": " + exception.Message + ").");
+                return null;
+            }
         }
 
         private VideoStreamTrack TryCreateSendingVideoTrack(int width, int height)

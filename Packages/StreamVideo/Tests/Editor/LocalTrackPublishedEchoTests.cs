@@ -73,6 +73,11 @@ namespace StreamVideo.Tests.Editor
             => When_remote_track_published_arrives_expect_remote_participant_updated_and_local_unchanged_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
+        [UnityTest]
+        public IEnumerator When_local_track_unpublished_by_moderation_expect_device_manager_handler_sees_committed_published_tracks()
+            => When_local_track_unpublished_by_moderation_expect_device_manager_handler_sees_committed_published_tracks_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
         private RtcSessionRecoveryHarness _harness;
         private bool _savedIgnoreFailingMessages;
 
@@ -247,6 +252,30 @@ namespace StreamVideo.Tests.Editor
                 "Remote TrackPublished must still add the track to the remote participant's PublishedTracks.");
             Assert.That(_harness.Session.PublisherVideoTrackIsEnabled, Is.False,
                 "Remote TrackPublished must not alter local PublisherVideoTrackIsEnabled.");
+        }
+
+        private async Task When_local_track_unpublished_by_moderation_expect_device_manager_handler_sees_committed_published_tracks_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            _harness.Client.VideoDeviceManager.SetEnabled(true);
+            EnqueueLocalTrackPublished(SfuTrackType.Video);
+            await _harness.SettleAsync();
+
+            var localParticipant = (StreamVideoCallParticipant)GetLocalParticipant();
+            Assert.That(localParticipant.IsPublishingTrack(PublicTrackType.Video), Is.True,
+                "Precondition: local PublishedTracks includes Video.");
+
+            bool? containsVideoDuringCallback = null;
+            _harness.Client.VideoDeviceManager.IsEnabledChanged += _ =>
+                containsVideoDuringCallback = localParticipant.IsPublishingTrack(PublicTrackType.Video);
+
+            EnqueueLocalTrackUnpublished(SfuTrackType.Video, TrackUnpublishReason.Moderation);
+            await _harness.SettleAsync();
+
+            Assert.That(containsVideoDuringCallback, Is.False,
+                "Device manager IsEnabledChanged handler must observe committed PublishedTracks without Video on moderation unpublish.");
+            Assert.That(localParticipant.IsPublishingTrack(PublicTrackType.Video), Is.False,
+                "Local PublishedTracks must exclude Video after moderation unpublish.");
         }
 
         private void EnqueueLocalTrackPublished(SfuTrackType trackType)

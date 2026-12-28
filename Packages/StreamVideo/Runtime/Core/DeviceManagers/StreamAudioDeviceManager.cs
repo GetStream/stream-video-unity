@@ -637,6 +637,11 @@ namespace StreamVideo.Core.DeviceManagers
                 return;
             }
 
+            // Native clears its explicit-route flag whenever it records an external route change.
+            // Mirror that even when the consumed route is stale or matches _selectedOutputRoute so
+            // a subsequent SelectOutputRoute(...) still reapplies native state (e.g. loudspeaker force).
+            _outputRouteExplicitlySelected = false;
+
             if (externalRoute == AudioOutputRoute.Headset && !_outputRouteBackend.IsHeadsetAttached)
             {
                 return;
@@ -654,7 +659,6 @@ namespace StreamVideo.Core.DeviceManagers
 
             var previous = _selectedOutputRoute;
             _selectedOutputRoute = externalRoute;
-            _outputRouteExplicitlySelected = false;
             SelectedOutputRouteChanged.SafeInvoke(previous, externalRoute, Logs);
         }
 

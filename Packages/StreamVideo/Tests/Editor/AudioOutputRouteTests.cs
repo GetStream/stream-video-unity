@@ -1113,6 +1113,60 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_external_route_change_matches_explicit_selected_route_expect_reselect_reapplies_backend()
+        {
+            _manager.SelectOutputRoute(AudioOutputRoute.Speaker);
+            Assert.That(_backend.ApplyCount, Is.EqualTo(1));
+            Assert.That(_backend.LastAppliedExplicit, Is.True);
+
+            // Simulate a native bounce (e.g. Speaker -> Headset -> Speaker between frames)
+            // where native cleared its explicit flag and recorded Speaker.
+            _backend.EnqueueExternalRouteChange(AudioOutputRoute.Speaker);
+            _manager.Update();
+
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker));
+            Assert.That(_backend.ApplyCount, Is.EqualTo(1),
+                "Consuming an external route change must not apply back to the backend.");
+            Assert.That(_routeChanges, Is.Empty,
+                "Consuming an external route matching SelectedOutputRoute must not raise a duplicate event.");
+
+            _manager.SelectOutputRoute(AudioOutputRoute.Speaker);
+
+            Assert.That(_backend.ApplyCount, Is.EqualTo(2),
+                "Re-selecting Speaker after an external route notification must reapply the explicit loudspeaker force.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Speaker));
+            Assert.That(_backend.LastAppliedExplicit, Is.True);
+            Assert.That(_routeChanges, Is.Empty);
+
+            _manager.SelectOutputRoute(AudioOutputRoute.Speaker);
+            Assert.That(_backend.ApplyCount, Is.EqualTo(2),
+                "A repeated explicit Speaker selection after reapply must be a no-op.");
+        }
+
+        [Test]
+        public void When_stale_external_headset_route_change_arrives_after_explicit_speaker_expect_reselect_reapplies_backend()
+        {
+            _manager.SelectOutputRoute(AudioOutputRoute.Speaker);
+            Assert.That(_backend.ApplyCount, Is.EqualTo(1));
+
+            _backend.HeadsetAttached = false;
+            _backend.EnqueueExternalRouteChange(AudioOutputRoute.Headset);
+            _manager.Update();
+
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "A stale external Headset route change must keep Speaker as SelectedOutputRoute.");
+            Assert.That(_routeChanges, Is.Empty);
+
+            _manager.SelectOutputRoute(AudioOutputRoute.Speaker);
+
+            Assert.That(_backend.ApplyCount, Is.EqualTo(2),
+                "Re-selecting Speaker after a stale external route notification must restore explicit native state.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Speaker));
+            Assert.That(_backend.LastAppliedExplicit, Is.True);
+            Assert.That(_routeChanges, Is.Empty);
+        }
+
+        [Test]
         public void When_external_route_change_arrives_after_dispose_expect_ignored()
         {
             _backend.HeadsetAttached = true;

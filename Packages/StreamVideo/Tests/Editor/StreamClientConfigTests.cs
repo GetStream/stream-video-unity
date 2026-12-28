@@ -310,8 +310,11 @@ namespace StreamVideo.Tests.Editor
 
                 var publisher = harness.PeerConnections.CreatedPublishers.Last();
                 var publisherAudioConfig = GetPrivateField<StreamAudioConfig>(publisher, "_audioConfig");
+                var sessionAudioConfig = GetRtcSessionConfig(harness.Session).Audio;
                 Assert.That(publisherAudioConfig, Is.Not.SameAs(config.Audio),
                     "PublisherPeerConnection must not alias the caller's StreamAudioConfig.");
+                Assert.That(publisherAudioConfig, Is.Not.SameAs(sessionAudioConfig),
+                    "PublisherPeerConnection must snapshot its audio config rather than share RtcSession's.");
                 Assert.That(publisherAudioConfig.EnableRed, Is.True,
                     "PublisherPeerConnection must observe the snapshotted EnableRed value.");
                 Assert.That(publisherAudioConfig.EnableDtx, Is.True,

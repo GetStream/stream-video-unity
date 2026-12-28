@@ -974,6 +974,7 @@ namespace StreamVideo.Tests.Editor
                 if (ReferenceEquals(call, joinedCall))
                 {
                     call.SetBackgroundFilter(null);
+                    call.StopWatching();
                     stopShareTask = call.StopScreenShareAsync();
                     leaveTask = call.LeaveAsync();
                     cleanupSucceededInCallLeft = true;
@@ -1004,6 +1005,8 @@ namespace StreamVideo.Tests.Editor
                 "Disconnected call handle must be invalidated once CallLeft returns.");
             Assert.Throws<InvalidOperationException>(() => joinedCall.LeaveAsync(),
                 "Disconnected call handle must be invalidated once CallLeft returns.");
+            Assert.Throws<InvalidOperationException>(() => joinedCall.StopWatching(),
+                "Disconnected call handle must be invalidated for StopWatching once CallLeft returns.");
 
             await rejoinedCall.LeaveAsync();
             Assert.That(harness.Client.ActiveCall, Is.Null);
@@ -1095,6 +1098,8 @@ namespace StreamVideo.Tests.Editor
                 "DisconnectAsync must clear the call cache.");
             Assert.Throws<InvalidOperationException>(() => call.LeaveAsync(),
                 "Using a handle from a previous session after DisconnectAsync must throw InvalidOperationException.");
+            Assert.Throws<InvalidOperationException>(() => call.StopWatching(),
+                "Calling StopWatching on a handle from a previous session after DisconnectAsync must throw InvalidOperationException.");
 
             // Reconnect and verify user switch also clears cache and invalidates handle.
             await env.ConnectAsync("user-1");
@@ -1113,6 +1118,8 @@ namespace StreamVideo.Tests.Editor
                 "Switching to a different user must clear the cache.");
             Assert.Throws<InvalidOperationException>(() => user1Call.EndAsync(),
                 "Handle from user-1 must throw InvalidOperationException after switching to user-2.");
+            Assert.Throws<InvalidOperationException>(() => user1Call.StopWatching(),
+                "Calling StopWatching on a handle from user-1 must throw InvalidOperationException after switching to user-2.");
 
             // Dispose invalidates handles with ObjectDisposedException.
             var user2Call = env.CreateCachedCall("default", "user2-call", createdById: "user-2", withSession: true);
@@ -1121,6 +1128,8 @@ namespace StreamVideo.Tests.Editor
                 "Dispose must clear the cache.");
             Assert.Throws<ObjectDisposedException>(() => user2Call.LeaveAsync(),
                 "Using a call handle after client Dispose must throw ObjectDisposedException.");
+            Assert.Throws<ObjectDisposedException>(() => user2Call.StopWatching(),
+                "Calling StopWatching after client Dispose must throw ObjectDisposedException.");
             Assert.Throws<ObjectDisposedException>(
                 () => env.Client.GetCallAsync(StreamCallType.Default, "x").GetAwaiter().GetResult(),
                 "Calling client methods after Dispose must throw ObjectDisposedException.");
@@ -1167,6 +1176,46 @@ namespace StreamVideo.Tests.Editor
             call.NotifyLiveStarted();
             Assert.That(liveCount, Is.EqualTo(2),
                 "Leave must reset _liveStartedNotified so LiveStarted can fire after rejoin.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_joining_call_after_stop_watching_expect_active_call_receives_coordinator_events()
+            => When_joining_call_after_stop_watching_expect_active_call_receives_coordinator_events_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_joining_call_after_stop_watching_expect_active_call_receives_coordinator_events_Async()
+        {
+            using var harness = new RtcSessionRecoveryHarness();
+            var credentials = new AuthCredentials(
+                "test-api-key",
+                "user-1",
+                StreamVideoClient.CreateDeveloperAuthToken("user-1"));
+            await harness.Client.ConnectUserAsync(credentials);
+
+            var watched = await harness.Client.GetCallAsync(StreamCallType.Default, "call-join-after-stop");
+            Assert.That(watched, Is.Not.Null, "Precondition: GetCallAsync must return a watched call handle.");
+
+            watched.StopWatching();
+
+            var joined = await harness.Client.JoinCallAsync(
+                StreamCallType.Default, "call-join-after-stop", new JoinCallOptions { Create = true });
+            Assert.That(harness.Client.ActiveCall, Is.SameAs(joined),
+                "Joining a previously stopped watched call must succeed.");
+
+            CallLeaveReason? leaveReason = null;
+            var endedCount = 0;
+            harness.Client.CallLeft += (_, reason) => leaveReason = reason;
+            joined.Ended += () => endedCount++;
+
+            harness.Coordinator.SendCallEndedEvent(joined.Cid);
+            await harness.SettleAsync();
+
+            Assert.That(leaveReason, Is.EqualTo(CallLeaveReason.CallEndedByServer),
+                "Joining a call after StopWatching must clear event suppression so active call receives call.ended.");
+            Assert.That(endedCount, Is.EqualTo(1),
+                "Active call joined after StopWatching must still raise Ended.");
+            Assert.That(harness.Client.ActiveCall, Is.Null,
+                "ActiveCall must be cleared after call.ended tears down the joined call.");
         }
 
         #endregion

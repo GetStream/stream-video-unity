@@ -49,6 +49,19 @@ namespace StreamVideoDocsCodeSamples._03_guides
             Debug.Log($"Joined live call. Backstage: {call.Backstage}");
         }
 
+        public async void StopWatchingWithoutJoining()
+        {
+            var watched = await _client.GetCallAsync(StreamCallType.Livestream, "my-livestream-id");
+            if (watched == null)
+            {
+                return;
+            }
+
+            // Stop watching if the user leaves the lobby screen without joining, so the call
+            // stops receiving updates and is not restored after coordinator reconnects.
+            watched.StopWatching();
+        }
+
         public void SetAndroidViewerAudioMode()
         {
             // Call before joining. Hosts typically keep VoiceCommunication.

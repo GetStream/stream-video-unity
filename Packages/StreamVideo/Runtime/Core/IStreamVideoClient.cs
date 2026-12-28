@@ -105,6 +105,9 @@ namespace StreamVideo.Core
 
         /// <summary>
         /// Join an existing call. To create the call if it does not exist, pass <see cref="JoinCallOptions"/> with <see cref="JoinCallOptions.Create"/> set to <c>true</c>.
+        /// Joining watches the call for coordinator updates while it is the active call and refreshes it automatically
+        /// after coordinator reconnects. Leaving the active call via <see cref="IStreamCall.LeaveAsync"/> stops watching it
+        /// so it is not restored on later reconnects. The client supports a single active media call at a time.
         /// </summary>
         Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId);
 
@@ -113,6 +116,9 @@ namespace StreamVideo.Core
 
         /// <summary>
         /// Join a call with optional join settings. A <c>null</c> <paramref name="options"/> matches <see cref="JoinCallAsync(StreamCallType, string)"/>.
+        /// Joining watches the call for coordinator updates while it is the active call and refreshes it automatically
+        /// after coordinator reconnects. Leaving the active call via <see cref="IStreamCall.LeaveAsync"/> stops watching it
+        /// so it is not restored on later reconnects. The client supports a single active media call at a time.
         /// </summary>
         Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId, JoinCallOptions options);
 
@@ -121,7 +127,11 @@ namespace StreamVideo.Core
             CancellationToken cancellationToken);
         
         /// <summary>
-        /// Gets <see cref="IStreamCall"/> information without joining it. Returns <c>null</c> only if the call does not exist.
+        /// Gets <see cref="IStreamCall"/> information without joining it and starts watching the call for coordinator
+        /// updates while connected (unless the call has already ended). Watched calls are automatically restored after
+        /// coordinator reconnects until <see cref="IStreamCall.StopWatching"/> is called, the call is left or ended,
+        /// or <see cref="DisconnectAsync"/>, switching users, or <see cref="IDisposable.Dispose"/> occurs.
+        /// Returns <c>null</c> only if the call does not exist.
         /// Throws <see cref="OperationCanceledException"/> if <see cref="DisconnectAsync"/>, switching to another user,
         /// or <see cref="IDisposable.Dispose"/> happens while the request is in flight, and
         /// <see cref="Exceptions.StreamApiException"/> on backend failures.
@@ -129,7 +139,11 @@ namespace StreamVideo.Core
         Task<IStreamCall> GetCallAsync(StreamCallType callType, string callId);
         
         /// <summary>
-        /// Gets <see cref="IStreamCall"/> information without joining it. Returns <c>null</c> only if the call does not exist.
+        /// Gets <see cref="IStreamCall"/> information without joining it and starts watching the call for coordinator
+        /// updates while connected (unless the call has already ended). Watched calls are automatically restored after
+        /// coordinator reconnects until <see cref="IStreamCall.StopWatching"/> is called, the call is left or ended,
+        /// or <see cref="DisconnectAsync"/>, switching users, or <see cref="IDisposable.Dispose"/> occurs.
+        /// Returns <c>null</c> only if the call does not exist.
         /// Throws <see cref="OperationCanceledException"/> if <paramref name="cancellationToken"/> is canceled or if
         /// <see cref="DisconnectAsync"/>, switching to another user, or <see cref="IDisposable.Dispose"/> happens
         /// while the request is in flight, and <see cref="Exceptions.StreamApiException"/> on backend failures.
@@ -138,7 +152,11 @@ namespace StreamVideo.Core
             CancellationToken cancellationToken);
 
         /// <summary>
-        /// Get a call with a specified Type and ID. If such a call doesn't exist, it will be created.
+        /// Get a call with a specified Type and ID without joining it; if it does not exist, it will be created.
+        /// Starts watching the call for coordinator updates while connected (unless the call has already ended).
+        /// Watched calls are automatically restored after coordinator reconnects until <see cref="IStreamCall.StopWatching"/>
+        /// is called, the call is left or ended, or <see cref="DisconnectAsync"/>, switching users, or
+        /// <see cref="IDisposable.Dispose"/> occurs.
         /// Throws <see cref="OperationCanceledException"/> if <see cref="DisconnectAsync"/>, switching to another user,
         /// or <see cref="IDisposable.Dispose"/> happens while the request is in flight, and
         /// <see cref="Exceptions.StreamApiException"/> on backend failures.
@@ -149,7 +167,11 @@ namespace StreamVideo.Core
         Task<IStreamCall> GetOrCreateCallAsync(StreamCallType callType, string callId);
         
         /// <summary>
-        /// Get a call with a specified Type and ID. If such a call doesn't exist, it will be created.
+        /// Get a call with a specified Type and ID without joining it; if it does not exist, it will be created.
+        /// Starts watching the call for coordinator updates while connected (unless the call has already ended).
+        /// Watched calls are automatically restored after coordinator reconnects until <see cref="IStreamCall.StopWatching"/>
+        /// is called, the call is left or ended, or <see cref="DisconnectAsync"/>, switching users, or
+        /// <see cref="IDisposable.Dispose"/> occurs.
         /// Throws <see cref="OperationCanceledException"/> if <paramref name="cancellationToken"/> is canceled or if
         /// <see cref="DisconnectAsync"/>, switching to another user, or <see cref="IDisposable.Dispose"/> happens
         /// while the request is in flight, and <see cref="Exceptions.StreamApiException"/> on backend failures.
@@ -161,11 +183,14 @@ namespace StreamVideo.Core
         Task<IStreamCall> GetOrCreateCallAsync(StreamCallType callType, string callId, CancellationToken cancellationToken);
 
         /// <summary>
-        /// Query calls matching optional filter and sort criteria. Returns an empty <see cref="QueryCallsResult"/>
-        /// only for a successful query with no matches. Throws <see cref="OperationCanceledException"/> if
-        /// <paramref name="cancellationToken"/> is canceled or if <see cref="DisconnectAsync"/>, switching to another user,
-        /// or <see cref="IDisposable.Dispose"/> happens while the request is in flight, and
-        /// <see cref="Exceptions.StreamApiException"/> on backend failures.
+        /// Query calls matching optional filter and sort criteria without watching them. Returned calls are not
+        /// registered for coordinator updates or reconnect restoration; call <see cref="GetCallAsync(StreamCallType, string)"/>
+        /// or <see cref="GetOrCreateCallAsync(StreamCallType, string)"/> to watch a specific call, and
+        /// <see cref="IStreamCall.StopWatching"/> to stop watching.
+        /// Returns an empty <see cref="QueryCallsResult"/> only for a successful query with no matches.
+        /// Throws <see cref="OperationCanceledException"/> if <paramref name="cancellationToken"/> is canceled or if
+        /// <see cref="DisconnectAsync"/>, switching to another user, or <see cref="IDisposable.Dispose"/> happens
+        /// while the request is in flight, and <see cref="Exceptions.StreamApiException"/> on backend failures.
         /// </summary>
         /// <param name="filters">Optional field filter rules. Multiple rules targeting the same field are merged.</param>
         /// <param name="sort">Optional sort specification.</param>

@@ -18,8 +18,10 @@ namespace StreamVideoDocsCodeSamples._03_guides
             var callType = StreamCallType.Default; // Call type affects default permissions
             var callId = "my-call-id";
 
-            // Try to get call - will return null if the call doesn't exist
+            // Try to get call - returns null if the call doesn't exist, and watches it while connected.
+            // Call streamCall.StopWatching() when you no longer need updates without joining.
             var streamCall = await _client.GetCallAsync(callType, callId);
+            streamCall?.StopWatching();
         }
 
         public async void GetOrCreateCall()
@@ -27,8 +29,9 @@ namespace StreamVideoDocsCodeSamples._03_guides
             var callType = StreamCallType.Default; // Call type affects default permissions
             var callId = "my-call-id";
 
-            // Get call or create if it doesn't exist
+            // Get call or create if it doesn't exist; watches the call while connected.
             var streamCall = await _client.GetOrCreateCallAsync(callType, callId);
+            streamCall.StopWatching();
         }
 
         public async void CreateCallAndJoin()

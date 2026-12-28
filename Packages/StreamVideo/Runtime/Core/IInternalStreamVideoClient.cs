@@ -17,7 +17,9 @@ namespace StreamVideo.Core
 
         bool IsDisposed { get; }
 
-        void ThrowIfHandleInvalid(int handleSessionGeneration);
+        bool IsActiveOrLeavingHandle(object handle);
+
+        void ThrowIfHandleInvalid(object handle, int handleSessionGeneration);
 
         Task LeaveCallAsync(IStreamCall call);
 

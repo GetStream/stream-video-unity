@@ -42,6 +42,8 @@ namespace StreamVideo.Core
 
         /// <summary>
         /// Event fired after the local user has left the active call and <see cref="ActiveCall"/> has been cleared.
+        /// For <see cref="CallLeaveReason.ClientDisconnected"/>, the leaving call handle remains valid for cleanup
+        /// during this callback and is invalidated once the callback completes.
         /// </summary>
         event CallLeftHandler CallLeft;
 

@@ -698,10 +698,13 @@ namespace StreamVideo.Core
 
         bool IInternalStreamVideoClient.IsDisposed => Volatile.Read(ref _disposed) != 0;
 
-        void IInternalStreamVideoClient.ThrowIfHandleInvalid(int handleSessionGeneration)
+        bool IInternalStreamVideoClient.IsActiveOrLeavingHandle(object handle) => IsActiveOrLeavingHandle(handle);
+
+        void IInternalStreamVideoClient.ThrowIfHandleInvalid(object handle, int handleSessionGeneration)
         {
             ThrowIfDisposed();
-            if (handleSessionGeneration != Volatile.Read(ref _handleSessionGeneration))
+            if (handleSessionGeneration != Volatile.Read(ref _handleSessionGeneration)
+                && !IsActiveOrLeavingHandle(handle))
             {
                 throw new InvalidOperationException(
                     "This handle belongs to a previous client session and is no longer valid.");
@@ -847,6 +850,7 @@ namespace StreamVideo.Core
         private int _handleSessionGeneration;
         private int _disconnectResetTokenSequence;
         private int _pendingDisconnectResetToken;
+        private IStreamCall _callInCallLeftCallback;
         private int _watchConnectionGeneration;
         private string _lastConnectedConnectionId;
 
@@ -855,12 +859,25 @@ namespace StreamVideo.Core
         private readonly StreamVideo.Core.IssueReporters.IFeedbackReporter _feedbackReporter;
 #endif
 
-        private void ReleaseAllParticipantMediaBindings()
+        private void ReleaseAllParticipantMediaBindings(bool excludeActiveCallParticipants = false)
         {
             var participants = _cache?.CallParticipants?.AllItems;
             if (participants == null || participants.Count == 0)
             {
                 return;
+            }
+
+            HashSet<StreamVideoCallParticipant> activeCallParticipants = null;
+            if (excludeActiveCallParticipants && ActiveCall?.Participants != null && ActiveCall.Participants.Count > 0)
+            {
+                activeCallParticipants = new HashSet<StreamVideoCallParticipant>();
+                foreach (var participant in ActiveCall.Participants)
+                {
+                    if (participant is StreamVideoCallParticipant streamParticipant)
+                    {
+                        activeCallParticipants.Add(streamParticipant);
+                    }
+                }
             }
 
             // Snapshot in case disposal mutates the repository.
@@ -872,7 +889,14 @@ namespace StreamVideo.Core
 
             for (var i = 0; i < snapshot.Length; i++)
             {
-                snapshot[i]?.ReleaseMediaBindings();
+                var participant = snapshot[i];
+                if (participant == null ||
+                    (activeCallParticipants != null && activeCallParticipants.Contains(participant)))
+                {
+                    continue;
+                }
+
+                participant.ReleaseMediaBindings();
             }
         }
 
@@ -900,8 +924,18 @@ namespace StreamVideo.Core
         {
             try
             {
+                var activeCall = ActiveCall;
+                if (call == null
+                    || (activeCall != null && !ReferenceEquals(activeCall, call))
+                    || (ReferenceEquals(call, _callInCallLeftCallback) && !ReferenceEquals(activeCall, call)))
+                {
+                    _logs.Warning(
+                        $"{nameof(LeaveCallAsync)}: Ignoring leave request for call `{call?.Cid}` because it is not the active call.");
+                    return;
+                }
+
                 var activeOrJoiningCid = CurrentOrJoiningCallCid;
-                if (call == null || activeOrJoiningCid == null || call.Cid != activeOrJoiningCid)
+                if (activeOrJoiningCid == null || call.Cid != activeOrJoiningCid)
                 {
                     _logs.Warning(
                         $"{nameof(LeaveCallAsync)}: Ignoring leave request for call `{call?.Cid}` because active call is `{activeOrJoiningCid}`.");
@@ -1342,13 +1376,22 @@ namespace StreamVideo.Core
         private void OnRtcCallLeft(IStreamCall call, CallLeaveReason reason)
         {
             UntrackWatchedCall(call?.Cid);
-            // Reset disconnected session state before CallLeft handlers run so re-entrant
-            // JoinCallAsync/ConnectUserAsync calls started in CallLeft keep their new cache
-            // entries, participant bindings, LocalUser, and handle generation.
+            // Fallback for DisconnectAsync when the coordinator WebSocket was already disconnected
+            // (so OnLowLevelClientDisconnected did not run): reset before CallLeft handlers run so
+            // re-entrant JoinCallAsync/ConnectUserAsync work started in CallLeft is preserved.
             TryConsumePendingDisconnectReset();
             if (call != null)
             {
-                CallLeft.SafeInvoke(call, reason, _logs);
+                var previousCallInCallLeft = _callInCallLeftCallback;
+                _callInCallLeftCallback = call;
+                try
+                {
+                    CallLeft.SafeInvoke(call, reason, _logs);
+                }
+                finally
+                {
+                    _callInCallLeftCallback = previousCallInCallLeft;
+                }
             }
         }
 
@@ -1356,13 +1399,10 @@ namespace StreamVideo.Core
         {
             _lastConnectedConnectionId = null;
             Interlocked.Increment(ref _watchConnectionGeneration);
-            // When disconnecting with no active/pending call, CallLeft will not fire; reset
-            // before Disconnected handlers run so re-entrant ConnectUserAsync is not wiped.
-            if (!HasActiveOrPendingCall())
-            {
-                TryConsumePendingDisconnectReset();
-            }
-
+            // Consume any pending DisconnectAsync reset before Disconnected handlers run so
+            // re-entrant ConnectUserAsync work started in Disconnected is not wiped later by
+            // OnRtcCallLeft or DisconnectAsync's finally, even when an active call is still stopping.
+            TryConsumePendingDisconnectReset();
             Disconnected.SafeInvoke(DisconnectReason.CoordinatorWsDisconnected, _logs);
         }
 
@@ -1443,7 +1483,7 @@ namespace StreamVideo.Core
         {
             if (Interlocked.Exchange(ref _pendingDisconnectResetToken, 0) != 0)
             {
-                ResetSessionState();
+                ResetSessionState(excludeActiveCallParticipants: ActiveCall != null);
             }
         }
 
@@ -1452,32 +1492,21 @@ namespace StreamVideo.Core
             if (expectedToken != 0 &&
                 Interlocked.CompareExchange(ref _pendingDisconnectResetToken, 0, expectedToken) == expectedToken)
             {
-                ResetSessionState();
+                ResetSessionState(excludeActiveCallParticipants: ActiveCall != null);
             }
         }
 
-        private void ResetSessionState()
+        private void ResetSessionState(bool excludeActiveCallParticipants = false)
         {
             Interlocked.Increment(ref _handleSessionGeneration);
-            ReleaseAllParticipantMediaBindings();
+            ReleaseAllParticipantMediaBindings(excludeActiveCallParticipants);
             _cache.Clear();
             LocalUser = null;
         }
 
-        private bool HasActiveOrPendingCall()
-        {
-            if (ActiveCall != null)
-            {
-                return true;
-            }
-
-            var rtcSession = InternalLowLevelClient.RtcSession;
-            var callState = rtcSession.CallState;
-            return rtcSession.IsJoinInProgress
-                   || (callState != CallingState.Unknown
-                       && callState != CallingState.Idle
-                       && callState != CallingState.Left);
-        }
+        private bool IsActiveOrLeavingHandle(object handle)
+            => handle != null
+               && (ReferenceEquals(handle, ActiveCall) || ReferenceEquals(handle, _callInCallLeftCallback));
 
         private void ClearWatchedCalls()
         {

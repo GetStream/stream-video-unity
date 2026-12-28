@@ -9,6 +9,7 @@ using StreamVideo.Core.DeviceManagers;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.StatefulModels.Tracks;
 using StreamVideo.Libs;
+using UnityEngine;
 
 namespace StreamVideo.Tests.Editor
 {
@@ -111,6 +112,40 @@ namespace StreamVideo.Tests.Editor
                 "ScreenShareOptions must not expose IncludeAudio while screen-share audio publishing is unsupported.");
             Assert.That(optionsType.GetField("IncludeAudio", anyMember), Is.Null,
                 "ScreenShareOptions must not declare an IncludeAudio field.");
+        }
+
+        [Test]
+        public void When_inspecting_public_api_expect_no_webcam_texture_exposed()
+        {
+            var violations = new List<string>();
+            foreach (var type in PublicTypes())
+            {
+                foreach (var (member, referenced) in VisibleSignatureTypes(type))
+                {
+                    if (referenced == typeof(WebCamTexture))
+                    {
+                        violations.Add($"{type.FullName}.{member} -> {referenced.FullName}");
+                    }
+                }
+            }
+
+            Assert.That(violations, Is.Empty,
+                "Public or protected signatures must not expose UnityEngine.WebCamTexture:\n" +
+                string.Join("\n", violations));
+
+            const BindingFlags anyMember = BindingFlags.Instance | BindingFlags.Static |
+                                           BindingFlags.Public | BindingFlags.NonPublic;
+            var videoDeviceManagerType = typeof(IStreamVideoDeviceManager);
+            Assert.That(videoDeviceManagerType.GetMethod("GetSelectedDeviceWebCamTexture", anyMember), Is.Null,
+                "IStreamVideoDeviceManager must not declare GetSelectedDeviceWebCamTexture.");
+
+            var localPreviewMethod = videoDeviceManagerType.GetMethod(
+                nameof(IStreamVideoDeviceManager.GetLocalPreviewTexture),
+                BindingFlags.Instance | BindingFlags.Public);
+            Assert.That(localPreviewMethod, Is.Not.Null,
+                "IStreamVideoDeviceManager must keep GetLocalPreviewTexture as the public local preview API.");
+            Assert.That(localPreviewMethod.ReturnType, Is.EqualTo(typeof(Texture)),
+                "IStreamVideoDeviceManager.GetLocalPreviewTexture must return Texture.");
         }
 
         private static readonly string[] ForbiddenNamespacePrefixes =

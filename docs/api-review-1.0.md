@@ -28,6 +28,7 @@ The CI API baseline ([UNI-258](https://linear.app/stream/issue/UNI-258)) should 
 | HLS | `StartHLS()`, `StopHLS()` returned `Task` without the `Async` suffix | `StartHLSAsync()`, `StopHLSAsync()` |
 | WebRTC update loop | `IStreamVideoClientEventsListener.WebRTCUpdateCoroutine()` was public, and docs suggested running it from app code | Removed from the public API; the SDK's runner drives it |
 | Video rotation | `StreamVideoTrack.VideoRotationAngle`; receivers rotated the view | Removed; senders rotate frames before encoding, so received video is upright |
+| Local camera preview | `IStreamVideoDeviceManager.GetSelectedDeviceWebCamTexture()` returned `WebCamTexture` | Removed from the public API; use `IStreamVideoDeviceManager.GetLocalPreviewTexture()` (`Texture`) |
 | Libs plumbing | `IHttpClient`, `IWebsocketClient`, `ISerializer`, `ILogs`, `ITimeService`, `INetworkMonitor`, `IApplicationInfo`, their implementations, `NativeAudioDeviceManager`, `IOSAudioManager`, string and URI helpers, `IStreamVideoClientRunner`, `IStreamDependenciesFactory` | Internal or removed |
 | `StreamDependenciesFactory` | Public virtual factory for all plumbing | Sealed; only `CreateTokenProvider` and `CreateDemoCredentialsProvider` are public |
 | `TokenProvider`, `StreamDemoCredentialsProvider` | Public constructors taking internal plumbing | Created through `StreamDependenciesFactory` |

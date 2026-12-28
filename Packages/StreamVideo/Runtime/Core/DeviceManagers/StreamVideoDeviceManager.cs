@@ -111,15 +111,11 @@ namespace StreamVideo.Core.DeviceManagers
             SetEnabled(enable);
         }
 
-        //StreamTodo: better to not expose this and make fake tracks for local user. This way every participant is processed exactly the same
         /// <summary>
-        /// Get the instance of <see cref="WebCamTexture"/> for the selected device. This is useful if you want to 
-        ///
-        /// This can change whenever a selected device is changed. Subscribe to <see cref="DeviceManagerBase{TDeviceInfo}.SelectedDeviceChanged"/> to get notified when the selected device changes.
-        /// On Android and iOS it can also change without that event when the camera has to be recreated after returning from background.
-        /// <see cref="GetLocalPreviewTexture"/> keeps the same instance in both cases.
+        /// Returns the internal <see cref="WebCamTexture"/> for the selected device.
+        /// Internal for tests; public callers use <see cref="GetLocalPreviewTexture"/>.
         /// </summary>
-        public WebCamTexture GetSelectedDeviceWebCamTexture() => _activeCamera;
+        internal WebCamTexture GetSelectedDeviceWebCamTexture() => _activeCamera;
 
         public Texture GetLocalPreviewTexture() => RtcSession.LocalPreview.GetOrCreate();
 
@@ -445,8 +441,8 @@ namespace StreamVideo.Core.DeviceManagers
                 return;
             }
 
-            // Restart the same instance first. Callers holding GetSelectedDeviceWebCamTexture()
-            // get no event when the texture is replaced.
+            // Restart the same instance first to avoid recreating the camera texture and replacing
+            // the publisher track unless a simple restart fails to deliver frames.
             if (!_resumeCameraRestarted)
             {
                 _resumeCameraRestarted = true;

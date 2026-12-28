@@ -73,25 +73,11 @@ _client.VideoDeviceManager.SelectDevice(camera, new VideoResolution(500, 500), e
 
         public void GetLocalParticipantVideoPreview()
         {
-var webCamTexture = _client.VideoDeviceManager.GetSelectedDeviceWebCamTexture();
+var previewTexture = _client.VideoDeviceManager.GetLocalPreviewTexture();
 
-// You can attach this texture to RawImage UI Component
-GetComponent<RawImage>().texture = webCamTexture;
+// Assign once to a RawImage; the same upright texture instance is reused across camera switches
+GetComponent<RawImage>().texture = previewTexture;
         }
-
-public void GetLocalParticipantVideoPreviewFull()
-{
-    // Triggered when the selected devices changes
-    _client.VideoDeviceManager.SelectedDeviceChanged += UpdateLocalParticipantPreview;
-}
-
-private void UpdateLocalParticipantPreview(CameraDeviceInfo previousDevice, CameraDeviceInfo currentDevice)
-{
-    var webCamTexture = _client.VideoDeviceManager.GetSelectedDeviceWebCamTexture();
-
-    // You can attach this texture to RawImage UI Component
-    GetComponent<RawImage>().texture = webCamTexture;
-}
 
         public void CheckCameraStatus()
         {

@@ -32,15 +32,6 @@ namespace StreamVideo.Core.DeviceManagers
         void SelectDevice(CameraDeviceInfo device, VideoResolution requestedResolution, bool enable, int requestedFPS = 30);
 
         /// <summary>
-        /// Get the instance of <see cref="WebCamTexture"/> for the selected device. This is useful if you want to 
-        ///
-        /// This can change whenever a selected device is changed. Subscribe to <see cref="DeviceManagerBase{TDeviceInfo}.SelectedDeviceChanged"/> to get notified when the selected device changes.
-        /// On Android and iOS it can also change without that event when the camera has to be recreated after returning from background.
-        /// <see cref="GetLocalPreviewTexture"/> keeps the same instance in both cases.
-        /// </summary>
-        WebCamTexture GetSelectedDeviceWebCamTexture();
-
-        /// <summary>
         /// Texture showing the local camera upright, before, during, and after calls. During a call it shows exactly
         /// what other participants receive, including the background filter.
         /// Assign it once (e.g. to a RawImage); the same instance is returned for the lifetime of the client, so no

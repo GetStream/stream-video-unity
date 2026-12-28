@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using StreamVideo.Core;
+using StreamVideo.Core.DeviceManagers;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.StatefulModels.Tracks;
 using StreamVideo.Tests.Shared;
@@ -272,12 +273,13 @@ namespace StreamVideo.Tests.Runtime
         private static async Task SelectCameraThatDeliversFramesAsync(IStreamVideoClient client)
         {
             var manager = client.VideoDeviceManager;
+            var deviceManager = (StreamVideoDeviceManager)manager;
             foreach (var device in manager.EnumerateDevices())
             {
                 foreach (var resolution in CandidateResolutions())
                 {
                     manager.SelectDevice(device, resolution, enable: true);
-                    var texture = manager.GetSelectedDeviceWebCamTexture();
+                    var texture = deviceManager.GetSelectedDeviceWebCamTexture();
                     var (delivering, _) = await WaitForConditionAsync(
                         () => texture != null && texture.width > 16 && texture.height > 16,
                         timeoutMs: 2000);

@@ -118,6 +118,8 @@ namespace StreamVideo.Core.StatefulModels.Tracks
             BindRenderTarget(targetImage, isRawImage: false);
         }
 
+        internal VideoStreamTrack NativeTrack => _track;
+
         internal void SetFrameReadinessProbe(IRemoteVideoFrameReadinessProbe probe)
         {
             if (ReferenceEquals(_frameReadinessProbe, probe))
@@ -127,6 +129,21 @@ namespace StreamVideo.Core.StatefulModels.Tracks
 
             _frameReadinessProbe?.Dispose();
             _frameReadinessProbe = probe;
+        }
+
+        internal void RequireFreshFrameBeforeDisplay()
+        {
+            if (_isDisposed || _frameReadinessProbe == null)
+            {
+                return;
+            }
+
+            _awaitingFreshFrame = true;
+            _staleTextureBeforeDisable = _track.Texture ?? _lastLiveTexture;
+            if (IsPublisherEnabled && !IsPausedByServer)
+            {
+                _frameReadinessProbe.BeginWaitingForFreshFrame();
+            }
         }
 
         internal override void Update()

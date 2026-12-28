@@ -71,7 +71,7 @@ namespace StreamVideo.Tests.Editor
         private async Task When_request_queued_during_in_flight_update_subscriptions_expect_follow_up_rpc_Async()
         {
             SetupCallWithRemoteParticipant("remote-session", PublishTrackType.Audio, PublishTrackType.Video);
-            _session.UpdateIncomingVideoRequested("remote-session", false);
+            _session.UpdateIncomingVideoPreference("remote-session", IncomingVideoPreference.Disabled);
             _session.UpdateIncomingAudioRequested("remote-session", true);
 
             _session.BeginBlockingFirstUpdateSubscriptionsRpc();
@@ -88,7 +88,7 @@ namespace StreamVideo.Tests.Editor
                     t.SessionId == "remote-session" && t.TrackType == SfuTrackType.Video), Is.False,
                 "The first UpdateSubscriptionsRequest should not include video while explicit incoming video is false.");
 
-            _session.UpdateIncomingVideoRequested("remote-session", true);
+            _session.UpdateIncomingVideoPreference("remote-session", IncomingVideoPreference.Enabled);
             _session.CompleteBlockedFirstUpdateSubscriptionsRpc();
 
             await TestUtils.WaitUntilAsync(() => !_session.IsTrackSubscriptionRequestInProgress,

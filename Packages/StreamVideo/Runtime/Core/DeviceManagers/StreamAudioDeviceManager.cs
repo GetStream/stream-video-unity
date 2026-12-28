@@ -59,6 +59,12 @@ namespace StreamVideo.Core.DeviceManagers
                     return SpeakerOnlyRoutes;
                 }
 
+                SyncExternalOutputRouteChange();
+                if (_outputRouteDisposed)
+                {
+                    return SpeakerOnlyRoutes;
+                }
+
                 EnsureHeadsetDisconnectFallback();
                 if (_outputRouteDisposed)
                 {
@@ -74,6 +80,12 @@ namespace StreamVideo.Core.DeviceManagers
         {
             get
             {
+                if (_outputRouteDisposed)
+                {
+                    return _selectedOutputRoute;
+                }
+
+                SyncExternalOutputRouteChange();
                 if (_outputRouteDisposed)
                 {
                     return _selectedOutputRoute;
@@ -229,7 +241,11 @@ namespace StreamVideo.Core.DeviceManagers
             }
 
 #if UNITY_ANDROID && !UNITY_EDITOR
-            if (RtcSession.UseNativeAudioBindings)
+            if (RtcSession.UseNativeAudioBindings
+                && !IsAndroidMediaUsageMode
+                && !_outputRouteExplicitlySelected
+                && !_outputRouteAppliedToBackend
+                && !_outputRouteBackend.IsHeadsetAttached)
             {
                 SetAudioRoutingAsync((NativeAudioDeviceManager.AudioRouting)SelectedDevice.IntId.Value).LogIfFailed();
             }
@@ -246,6 +262,12 @@ namespace StreamVideo.Core.DeviceManagers
                 throw new ArgumentOutOfRangeException(nameof(route), route, "Unknown audio output route.");
             }
 
+            if (_outputRouteDisposed || IsAndroidMediaUsageMode)
+            {
+                return;
+            }
+
+            SyncExternalOutputRouteChange();
             if (_outputRouteDisposed)
             {
                 return;
@@ -282,7 +304,7 @@ namespace StreamVideo.Core.DeviceManagers
             // Default Speaker is reported before the app selects a route. The first
             // SelectOutputRoute(Speaker) still applies the loudspeaker force.
             _outputRouteExplicitlySelected = true;
-            ApplySelectedOutputRoute(route, raiseEvent: !alreadySelected, restartAndroidAudio: true);
+            ApplySelectedOutputRoute(route, raiseEvent: !alreadySelected, restartAndroidAudio: true, isExplicit: true);
         }
 
         /// <summary>
@@ -291,6 +313,12 @@ namespace StreamVideo.Core.DeviceManagers
         /// </summary>
         internal void ReapplySelectedOutputRoute()
         {
+            if (_outputRouteDisposed || IsAndroidMediaUsageMode)
+            {
+                return;
+            }
+
+            SyncExternalOutputRouteChange();
             if (_outputRouteDisposed)
             {
                 return;
@@ -301,15 +329,15 @@ namespace StreamVideo.Core.DeviceManagers
                 return;
             }
 
-            if (!_outputRouteExplicitlySelected)
+            if (!_outputRouteExplicitlySelected && !_outputRouteAppliedToBackend)
             {
                 return;
             }
 
             if (_shouldRestartAndroidAudioAfterRouteChange()
-                && ApplyRouteToBackend(_selectedOutputRoute))
+                && ApplyRouteToBackend(_selectedOutputRoute, _outputRouteExplicitlySelected))
             {
-                RestartAndroidAudioAfterRouteChange();
+                RestartAndroidAudioAfterRouteChange(_selectedOutputRoute);
             }
         }
 
@@ -320,6 +348,49 @@ namespace StreamVideo.Core.DeviceManagers
         {
             _androidRouteRestartGeneration++;
             CancelPendingAndroidRouteRestart();
+        }
+
+        /// <summary>
+        /// Tracks Android's WebRTC audio usage mode so Media playback does not enter communication
+        /// routing (<c>MODE_IN_COMMUNICATION</c> / <c>setCommunicationDevice</c> / Bluetooth SCO).
+        /// </summary>
+        internal void SetAndroidAudioUsageMode(AndroidAudioUsageMode usageMode)
+        {
+            if (_androidAudioUsageMode == usageMode)
+            {
+                return;
+            }
+
+            _androidAudioUsageMode = usageMode;
+            _androidHeadsetPollInitialized = false;
+
+            if (usageMode != AndroidAudioUsageMode.Media || _outputRouteDisposed)
+            {
+                return;
+            }
+
+            CancelPendingOutputRouteRestart();
+
+            if (_outputRouteExplicitlySelected || _outputRouteAppliedToBackend)
+            {
+                _outputRouteExplicitlySelected = false;
+                _outputRouteAppliedToBackend = false;
+                try
+                {
+                    _outputRouteBackend.Reset();
+                }
+                catch (Exception e)
+                {
+                    Logs.Exception(e);
+                }
+            }
+
+            if (_selectedOutputRoute != AudioOutputRoute.Speaker)
+            {
+                var previous = _selectedOutputRoute;
+                _selectedOutputRoute = AudioOutputRoute.Speaker;
+                SelectedOutputRouteChanged.SafeInvoke(previous, AudioOutputRoute.Speaker, Logs);
+            }
         }
 
         /// <summary>
@@ -349,7 +420,8 @@ namespace StreamVideo.Core.DeviceManagers
             IAudioOutputRouteBackend outputRouteBackend = null,
             Func<bool> shouldRestartAndroidAudioAfterRouteChange = null,
             Func<CancellationToken, Task> androidRouteRestartDelay = null,
-            Func<bool> hasCapturePermission = null)
+            Func<bool> hasCapturePermission = null,
+            Func<int, CancellationToken, Task> androidRoutePollDelay = null)
             : base(rtcSession, client, logs)
         {
             _microphone = microphone ?? throw new ArgumentNullException(nameof(microphone));
@@ -367,7 +439,8 @@ namespace StreamVideo.Core.DeviceManagers
                     return false;
 #endif
                 });
-            _androidRouteRestartDelay = androidRouteRestartDelay ?? (ct => Task.Delay(500, ct));
+            _androidRouteRestartDelay = androidRouteRestartDelay;
+            _androidRoutePollDelay = androidRoutePollDelay ?? ((ms, ct) => Task.Delay(ms, ct));
             _selectedOutputRoute = AudioOutputRoute.Speaker;
 
             RtcSession.PublisherAudioTrackIsEnabledChanged += OnPublisherAudioTrackIsEnabledChanged;
@@ -388,6 +461,8 @@ namespace StreamVideo.Core.DeviceManagers
         {
             base.OnUpdate();
 
+            SyncExternalOutputRouteChange();
+            PollAndroidHeadsetConnectionChanges();
             PollPendingMicrophoneStart();
             TrySyncMicrophoneAudioSourceReadPosWithMicrophoneWritePos();
 
@@ -436,9 +511,10 @@ namespace StreamVideo.Core.DeviceManagers
                 _targetAudioSourceContainer = null;
             }
 
-            if (_outputRouteExplicitlySelected)
+            if (_outputRouteExplicitlySelected || _outputRouteAppliedToBackend)
             {
                 _outputRouteExplicitlySelected = false;
+                _outputRouteAppliedToBackend = false;
                 try
                 {
                     _outputRouteBackend.Reset();
@@ -465,11 +541,25 @@ namespace StreamVideo.Core.DeviceManagers
         private readonly IAudioOutputRouteBackend _outputRouteBackend;
         private readonly Func<bool> _shouldRestartAndroidAudioAfterRouteChange;
         private readonly Func<CancellationToken, Task> _androidRouteRestartDelay;
+        private readonly Func<int, CancellationToken, Task> _androidRoutePollDelay;
+
+        internal const int AndroidRoutePollIntervalMs = 100;
+        internal const int AndroidRouteReadyTimeoutMs = 1500;
+        internal const int AndroidRoutePostReadySettleMs = 150;
+        internal const int AndroidMediaRouteSettleMs = 500;
+        internal const float AndroidHeadsetPollIntervalSeconds = 0.5f;
+        private AndroidAudioUsageMode _androidAudioUsageMode = AndroidAudioUsageMode.VoiceCommunication;
         private AudioOutputRoute _selectedOutputRoute = AudioOutputRoute.Speaker;
         private bool _outputRouteExplicitlySelected;
+        private bool _outputRouteAppliedToBackend;
         private bool _outputRouteDisposed;
+        private bool _androidHeadsetPollInitialized;
+        private bool _androidLastHeadsetAttached;
+        private float _androidNextHeadsetPollTime;
         private int _androidRouteRestartGeneration;
         private CancellationTokenSource _androidRouteRestartCts;
+
+        private bool IsAndroidMediaUsageMode => _androidAudioUsageMode == AndroidAudioUsageMode.Media;
 
         private AudioSource _targetAudioSource;
         private GameObject _targetAudioSourceContainer;
@@ -521,29 +611,190 @@ namespace StreamVideo.Core.DeviceManagers
             RtcSession.TryRestartAudioPlayback();
         }
 
+        private void SyncExternalOutputRouteChange()
+        {
+            if (_outputRouteDisposed || _outputRouteBackend.IsSpeakerOnly)
+            {
+                return;
+            }
+
+            AudioOutputRoute externalRoute;
+            try
+            {
+                if (!_outputRouteBackend.TryConsumeExternalRouteChange(out externalRoute))
+                {
+                    return;
+                }
+            }
+            catch (Exception e)
+            {
+                Logs.Exception(e);
+                return;
+            }
+
+            if (!Enum.IsDefined(typeof(AudioOutputRoute), externalRoute))
+            {
+                return;
+            }
+
+            // Native clears its explicit-route flag whenever it records an external route change.
+            // Mirror that even when the consumed route is stale or matches _selectedOutputRoute so
+            // a subsequent SelectOutputRoute(...) still reapplies native state (e.g. loudspeaker force).
+            _outputRouteExplicitlySelected = false;
+
+            if (externalRoute == AudioOutputRoute.Headset && !_outputRouteBackend.IsHeadsetAttached)
+            {
+                return;
+            }
+
+            if (externalRoute == AudioOutputRoute.Earpiece && !_outputRouteBackend.SupportsEarpiece)
+            {
+                return;
+            }
+
+            if (externalRoute == _selectedOutputRoute)
+            {
+                return;
+            }
+
+            var previous = _selectedOutputRoute;
+            _selectedOutputRoute = externalRoute;
+            SelectedOutputRouteChanged.SafeInvoke(previous, externalRoute, Logs);
+        }
+
+        private void PollAndroidHeadsetConnectionChanges()
+        {
+            if (_outputRouteDisposed
+                || _outputRouteBackend.IsSpeakerOnly
+                || !_shouldRestartAndroidAudioAfterRouteChange())
+            {
+                return;
+            }
+
+            if (!RtcSession.HasActiveNativeAudio)
+            {
+                _androidHeadsetPollInitialized = false;
+                return;
+            }
+
+            var now = _getTime();
+            if (_androidHeadsetPollInitialized && now < _androidNextHeadsetPollTime)
+            {
+                return;
+            }
+
+            _androidNextHeadsetPollTime = now + AndroidHeadsetPollIntervalSeconds;
+
+            bool isHeadsetAttached;
+            try
+            {
+                isHeadsetAttached = IsAndroidMediaUsageMode
+                    ? _outputRouteBackend.IsMediaHeadsetAttached
+                    : _outputRouteBackend.IsHeadsetAttached;
+            }
+            catch (Exception e)
+            {
+                Logs.Exception(e);
+                return;
+            }
+
+            if (!_androidHeadsetPollInitialized)
+            {
+                _androidHeadsetPollInitialized = true;
+                _androidLastHeadsetAttached = isHeadsetAttached;
+
+                if (IsAndroidMediaUsageMode)
+                {
+                    return;
+                }
+
+                if (isHeadsetAttached)
+                {
+                    if (!_outputRouteExplicitlySelected && _selectedOutputRoute != AudioOutputRoute.Headset)
+                    {
+                        ApplySelectedOutputRoute(
+                            AudioOutputRoute.Headset,
+                            raiseEvent: true,
+                            restartAndroidAudio: true,
+                            isExplicit: false);
+                    }
+                }
+                else
+                {
+                    EnsureHeadsetDisconnectFallback();
+                }
+
+                return;
+            }
+
+            if (isHeadsetAttached == _androidLastHeadsetAttached)
+            {
+                return;
+            }
+
+            _androidLastHeadsetAttached = isHeadsetAttached;
+            if (IsAndroidMediaUsageMode)
+            {
+                // Android routes USAGE_MEDIA natively across Speaker and A2DP/wired headsets in MODE_NORMAL.
+                // Reopen native Oboe playback after the OS route settles so AAudio does not stall on disconnect.
+                RestartAndroidMediaAudioAfterRouteChange();
+                return;
+            }
+
+            if (isHeadsetAttached)
+            {
+                // A newly attached headset mid-call takes over even after an earlier explicit
+                // Speaker/Earpiece choice, matching iOS AVAudioSession NewDeviceAvailable behavior.
+                // Choosing Speaker/Earpiece while the headset stays attached is preserved because
+                // isHeadsetAttached == _androidLastHeadsetAttached returns early above.
+                if (_selectedOutputRoute != AudioOutputRoute.Headset)
+                {
+                    _outputRouteExplicitlySelected = false;
+                    ApplySelectedOutputRoute(
+                        AudioOutputRoute.Headset,
+                        raiseEvent: true,
+                        restartAndroidAudio: true,
+                        isExplicit: false);
+                }
+            }
+            else
+            {
+                EnsureHeadsetDisconnectFallback();
+            }
+        }
+
         private bool EnsureHeadsetDisconnectFallback()
         {
             if (_outputRouteDisposed
+                || IsAndroidMediaUsageMode
                 || _selectedOutputRoute != AudioOutputRoute.Headset
                 || _outputRouteBackend.IsHeadsetAttached)
             {
                 return false;
             }
 
-            _outputRouteExplicitlySelected = true;
-            ApplySelectedOutputRoute(AudioOutputRoute.Speaker, raiseEvent: true, restartAndroidAudio: true);
+            _outputRouteExplicitlySelected = false;
+            ApplySelectedOutputRoute(
+                AudioOutputRoute.Speaker,
+                raiseEvent: true,
+                restartAndroidAudio: true,
+                isExplicit: false);
             return true;
         }
 
-        private void ApplySelectedOutputRoute(AudioOutputRoute route, bool raiseEvent, bool restartAndroidAudio)
+        private void ApplySelectedOutputRoute(
+            AudioOutputRoute route,
+            bool raiseEvent,
+            bool restartAndroidAudio,
+            bool isExplicit)
         {
             var previous = _selectedOutputRoute;
-            var routeChanged = ApplyRouteToBackend(route);
+            var routeChanged = ApplyRouteToBackend(route, isExplicit);
             _selectedOutputRoute = route;
 
             if (restartAndroidAudio && routeChanged)
             {
-                RestartAndroidAudioAfterRouteChange();
+                RestartAndroidAudioAfterRouteChange(route);
             }
 
             if (raiseEvent && previous != route)
@@ -552,11 +803,12 @@ namespace StreamVideo.Core.DeviceManagers
             }
         }
 
-        private bool ApplyRouteToBackend(AudioOutputRoute route)
+        private bool ApplyRouteToBackend(AudioOutputRoute route, bool isExplicit)
         {
+            _outputRouteAppliedToBackend = true;
             try
             {
-                return _outputRouteBackend.Apply(route);
+                return _outputRouteBackend.Apply(route, isExplicit);
             }
             catch (Exception e)
             {
@@ -565,7 +817,7 @@ namespace StreamVideo.Core.DeviceManagers
             }
         }
 
-        private void RestartAndroidAudioAfterRouteChange()
+        private void RestartAndroidAudioAfterRouteChange(AudioOutputRoute route)
         {
             if (_outputRouteDisposed
                 || !_shouldRestartAndroidAudioAfterRouteChange()
@@ -578,17 +830,40 @@ namespace StreamVideo.Core.DeviceManagers
             var generation = ++_androidRouteRestartGeneration;
             var cts = new CancellationTokenSource();
             _androidRouteRestartCts = cts;
-            RestartAndroidAudioAfterRouteChangeAsync(generation, cts, cts.Token).LogIfFailed();
+            RestartAndroidAudioAfterRouteChangeAsync(route, generation, cts, cts.Token).LogIfFailed();
         }
 
-        private async Task RestartAndroidAudioAfterRouteChangeAsync(
+        private void RestartAndroidMediaAudioAfterRouteChange()
+        {
+            if (_outputRouteDisposed
+                || !_shouldRestartAndroidAudioAfterRouteChange()
+                || !RtcSession.HasActiveNativeAudio)
+            {
+                return;
+            }
+
+            CancelPendingAndroidRouteRestart();
+            var generation = ++_androidRouteRestartGeneration;
+            var cts = new CancellationTokenSource();
+            _androidRouteRestartCts = cts;
+            RestartAndroidMediaAudioAfterRouteChangeAsync(generation, cts, cts.Token).LogIfFailed();
+        }
+
+        private async Task RestartAndroidMediaAudioAfterRouteChangeAsync(
             int generation,
             CancellationTokenSource cts,
             CancellationToken cancellationToken)
         {
             try
             {
-                await _androidRouteRestartDelay(cancellationToken);
+                if (_androidRouteRestartDelay != null)
+                {
+                    await _androidRouteRestartDelay(cancellationToken);
+                }
+                else
+                {
+                    await _androidRoutePollDelay(AndroidMediaRouteSettleMs, cancellationToken);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -612,6 +887,77 @@ namespace StreamVideo.Core.DeviceManagers
             }
 
             RtcSession.RestartAudioDevicesAfterResume();
+        }
+
+        private async Task RestartAndroidAudioAfterRouteChangeAsync(
+            AudioOutputRoute route,
+            int generation,
+            CancellationTokenSource cts,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                if (_androidRouteRestartDelay != null)
+                {
+                    await _androidRouteRestartDelay(cancellationToken);
+                }
+                else
+                {
+                    await WaitForAndroidRouteReadyAsync(route, cancellationToken);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            finally
+            {
+                if (ReferenceEquals(_androidRouteRestartCts, cts))
+                {
+                    _androidRouteRestartCts = null;
+                    cts.Dispose();
+                }
+            }
+
+            if (_outputRouteDisposed
+                || cancellationToken.IsCancellationRequested
+                || generation != _androidRouteRestartGeneration
+                || !RtcSession.HasActiveNativeAudio)
+            {
+                return;
+            }
+
+            RtcSession.RestartAudioDevicesAfterResume();
+        }
+
+        private async Task WaitForAndroidRouteReadyAsync(AudioOutputRoute route, CancellationToken cancellationToken)
+        {
+            var elapsedMs = 0;
+            while (elapsedMs < AndroidRouteReadyTimeoutMs)
+            {
+                if (IsRouteReadySafe(route))
+                {
+                    break;
+                }
+
+                await _androidRoutePollDelay(AndroidRoutePollIntervalMs, cancellationToken);
+                elapsedMs += AndroidRoutePollIntervalMs;
+            }
+
+            await _androidRoutePollDelay(AndroidRoutePostReadySettleMs, cancellationToken);
+        }
+
+        private bool IsRouteReadySafe(AudioOutputRoute route)
+        {
+            try
+            {
+                return _outputRouteBackend.IsRouteReady(route);
+            }
+            catch (Exception e)
+            {
+                Logs.Exception(e);
+                return true;
+            }
         }
 
         private void CancelPendingAndroidRouteRestart()

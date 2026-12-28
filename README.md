@@ -148,7 +148,7 @@ The Unity client supports:
 - Opus DTX and RED
 - Background blur on Android and iOS
 
-The server adapts published video and can pause a remote video. Control subscriptions with `SetIncomingVideoEnabled` and `UpdateRequestedVideoResolution`.
+The server adapts published video and can pause a remote video. Control subscriptions with `SetIncomingVideoPreference` and `UpdateRequestedVideoResolution`.
 
 ## License
 

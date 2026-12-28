@@ -75,7 +75,7 @@ namespace StreamVideo.Tests.Editor
             When_incoming_video_requested_but_peer_not_publishing_expect_no_video_in_update_subscriptions_Async()
         {
             SetupCallWithRemoteParticipant("remote-session", publishedTracks: new[] { PublishTrackType.Audio });
-            _session.UpdateIncomingVideoRequested("remote-session", true);
+            _session.UpdateIncomingVideoPreference("remote-session", IncomingVideoPreference.Enabled);
             _session.UpdateIncomingAudioRequested("remote-session", true);
 
             await SendUpdateSubscriptionsAsync();
@@ -94,7 +94,7 @@ namespace StreamVideo.Tests.Editor
         {
             var participant = SetupCallWithRemoteParticipant("remote-session",
                 publishedTracks: new[] { PublishTrackType.Audio, PublishTrackType.Video });
-            _session.UpdateIncomingVideoRequested("remote-session", true);
+            _session.UpdateIncomingVideoPreference("remote-session", IncomingVideoPreference.Enabled);
 
             await SendUpdateSubscriptionsAsync();
 
@@ -117,7 +117,7 @@ namespace StreamVideo.Tests.Editor
             var participant = SetupCallWithRemoteParticipant("remote-session",
                 publishedTracks: new[] { PublishTrackType.Video, PublishTrackType.ScreenShare });
             AddRemoteParticipants(5);
-            _session.UpdateIncomingVideoRequested("remote-session", false);
+            _session.UpdateIncomingVideoPreference("remote-session", IncomingVideoPreference.Disabled);
 
             await SendUpdateSubscriptionsAsync();
 
@@ -163,7 +163,7 @@ namespace StreamVideo.Tests.Editor
         {
             var participant = SetupCallWithRemoteParticipant("remote-session",
                 publishedTracks: new[] { PublishTrackType.Audio });
-            _session.UpdateIncomingVideoRequested("remote-session", true);
+            _session.UpdateIncomingVideoPreference("remote-session", IncomingVideoPreference.Enabled);
 
             await SendUpdateSubscriptionsAsync();
             Assert.That(ContainsTrackType(_session.LastRequestedTracks, SfuTrackType.Video), Is.False,
@@ -193,7 +193,7 @@ namespace StreamVideo.Tests.Editor
         {
             var participant = SetupCallWithRemoteParticipant("remote-session",
                 publishedTracks: new[] { PublishTrackType.Audio, PublishTrackType.Video });
-            _session.UpdateIncomingVideoRequested("remote-session", true);
+            _session.UpdateIncomingVideoPreference("remote-session", IncomingVideoPreference.Enabled);
             _session.UpdateIncomingAudioRequested("remote-session", true);
 
             await SendUpdateSubscriptionsAsync();
@@ -296,8 +296,8 @@ namespace StreamVideo.Tests.Editor
             await SendUpdateSubscriptionsAsync();
 
             // Veto waiting remote-5 before freeing a slot, then veto auto-selected remote-0
-            _session.UpdateIncomingVideoRequested("remote-5", false);
-            _session.UpdateIncomingVideoRequested("remote-0", false);
+            _session.UpdateIncomingVideoPreference("remote-5", IncomingVideoPreference.Disabled);
+            _session.UpdateIncomingVideoPreference("remote-0", IncomingVideoPreference.Disabled);
 
             await SendUpdateSubscriptionsAsync();
 
@@ -321,8 +321,8 @@ namespace StreamVideo.Tests.Editor
             SetupJoinedCallFromSfuSnapshot(CreatePublishingRemoteRoster(7));
             await SendUpdateSubscriptionsAsync();
 
-            // Explicit true on waiting remote-5 exceeds 5
-            _session.UpdateIncomingVideoRequested("remote-5", true);
+            // Explicit Enabled on waiting remote-5 exceeds 5
+            _session.UpdateIncomingVideoPreference("remote-5", IncomingVideoPreference.Enabled);
             await SendUpdateSubscriptionsAsync();
 
             var videoSessionIds = GetRequestedSessionIds(_session.LastRequest, SfuTrackType.Video);
@@ -330,10 +330,10 @@ namespace StreamVideo.Tests.Editor
                 {
                     "remote-0", "remote-1", "remote-2", "remote-3", "remote-4", "remote-5"
                 }),
-                "Explicit true on waiting remote-5 must subscribe six cameras total.");
+                "Explicit Enabled on waiting remote-5 must subscribe six cameras total.");
 
-            // Explicit true on auto-selected remote-0 frees its auto slot so remote-6 is also promoted
-            _session.UpdateIncomingVideoRequested("remote-0", true);
+            // Explicit Enabled on auto-selected remote-0 frees its auto slot so remote-6 is also promoted
+            _session.UpdateIncomingVideoPreference("remote-0", IncomingVideoPreference.Enabled);
             await SendUpdateSubscriptionsAsync();
 
             videoSessionIds = GetRequestedSessionIds(_session.LastRequest, SfuTrackType.Video);
@@ -424,6 +424,7 @@ namespace StreamVideo.Tests.Editor
             await SendUpdateSubscriptionsAsync();
 
             var callsAfterJoin = _session.UpdateSubscriptionsCallCount;
+            var pausedParticipant = _session.ActiveCall.Participants.Single(p => p.SessionId == "remote-1");
 
             InvokeInboundStateNotification(new InboundStateNotification
             {
@@ -445,6 +446,8 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(_session.UpdateSubscriptionsCallCount, Is.EqualTo(callsAfterJoin),
                 "Server pause must not trigger an UpdateSubscriptions RPC or churn subscriptions.");
+            Assert.That(pausedParticipant.IsVideoEnabled, Is.True,
+                "Server pause must keep publisher IsVideoEnabled true.");
 
             // Even when an unrelated subscription update runs, the server-paused publisher retains its auto slot
             _session.UpdateIncomingAudioRequested("remote-5", false);
@@ -515,6 +518,124 @@ namespace StreamVideo.Tests.Editor
             Assert.That(GetRequestedSessionIds(_session.LastRequest, SfuTrackType.Video),
                 Is.EquivalentTo(new[] { "viewer-7" }),
                 "A participant who starts publishing video later in a large call must be auto-subscribed.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_six_publishers_join_expect_sixth_reports_video_enabled_without_received_track()
+            => When_six_publishers_join_expect_sixth_reports_video_enabled_without_received_track_Async()
+                .RunAsIEnumerator();
+
+        private async Task
+            When_six_publishers_join_expect_sixth_reports_video_enabled_without_received_track_Async()
+        {
+            SetupJoinedCallFromSfuSnapshot(CreatePublishingRemoteRoster(6));
+            await SendUpdateSubscriptionsAsync();
+
+            var sixth = _session.ActiveCall.Participants.Single(p => p.SessionId == "remote-5");
+            Assert.That(sixth.VideoTrack, Is.Null,
+                "Precondition: the sixth camera publisher is not subscribed while five slots are full.");
+            Assert.That(sixth.IsVideoEnabled, Is.True,
+                "The sixth camera publisher must report IsVideoEnabled true even when VideoTrack is null.");
+            Assert.That(sixth.IsAudioEnabled, Is.True,
+                "Remote publisher IsAudioEnabled must report published audio state even when AudioTrack is null.");
+            Assert.That(sixth.IncomingVideoPreference, Is.EqualTo(IncomingVideoPreference.Auto),
+                "Default IncomingVideoPreference must be Auto.");
+
+            var receivedTrackEvents = 0;
+            sixth.TrackIsEnabledChanged += (_, _) => receivedTrackEvents++;
+
+            InvokeTrackUnpublished(new TrackUnpublished
+            {
+                UserId = "user-5",
+                SessionId = "remote-5",
+                Type = SfuTrackType.Video
+            });
+
+            Assert.That(sixth.IsVideoEnabled, Is.False,
+                "Unpublishing camera video must flip the sixth publisher's IsVideoEnabled to false.");
+            Assert.That(receivedTrackEvents, Is.EqualTo(0),
+                "TrackIsEnabledChanged must not fire when there is no received track.");
+
+            InvokeTrackPublished(new TrackPublished
+            {
+                UserId = "user-5",
+                SessionId = "remote-5",
+                Type = SfuTrackType.Video
+            });
+
+            Assert.That(sixth.IsVideoEnabled, Is.True,
+                "Republishing camera video must flip the sixth publisher's IsVideoEnabled back to true.");
+            Assert.That(receivedTrackEvents, Is.EqualTo(0),
+                "TrackIsEnabledChanged must still not fire while VideoTrack remains null.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_disabled_preference_returned_to_auto_expect_slot_eligibility_restored()
+            => When_disabled_preference_returned_to_auto_expect_slot_eligibility_restored_Async().RunAsIEnumerator();
+
+        private async Task When_disabled_preference_returned_to_auto_expect_slot_eligibility_restored_Async()
+        {
+            SetupJoinedCallFromSfuSnapshot(CreatePublishingRemoteRoster(3));
+            await SendUpdateSubscriptionsAsync();
+
+            var target = _session.ActiveCall.Participants.Single(p => p.SessionId == "remote-0");
+            target.SetIncomingVideoPreference(IncomingVideoPreference.Disabled);
+            Assert.That(target.IncomingVideoPreference, Is.EqualTo(IncomingVideoPreference.Disabled),
+                "IncomingVideoPreference must reflect Disabled.");
+
+            await SendUpdateSubscriptionsAsync();
+            Assert.That(GetRequestedSessionIds(_session.LastRequest, SfuTrackType.Video),
+                Is.EquivalentTo(new[] { "remote-1", "remote-2" }),
+                "Disabled participant must be omitted from video subscriptions.");
+
+            target.SetIncomingVideoPreference(IncomingVideoPreference.Auto);
+            Assert.That(target.IncomingVideoPreference, Is.EqualTo(IncomingVideoPreference.Auto),
+                "IncomingVideoPreference must return to Auto.");
+            Assert.That(_session.ShouldSubscribeToRemoteVideo(target), Is.True,
+                "Returning to Auto with open slots must reconcile immediately and re-select the participant.");
+
+            await SendUpdateSubscriptionsAsync();
+            Assert.That(GetRequestedSessionIds(_session.LastRequest, SfuTrackType.Video),
+                Is.EquivalentTo(new[] { "remote-0", "remote-1", "remote-2" }),
+                "Participant returned to Auto with open slots must be subscribed again.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_sixth_publisher_enabled_then_auto_expect_cap_of_five_restored_and_refill_eligible()
+            => When_sixth_publisher_enabled_then_auto_expect_cap_of_five_restored_and_refill_eligible_Async()
+                .RunAsIEnumerator();
+
+        private async Task
+            When_sixth_publisher_enabled_then_auto_expect_cap_of_five_restored_and_refill_eligible_Async()
+        {
+            SetupJoinedCallFromSfuSnapshot(CreatePublishingRemoteRoster(6));
+            await SendUpdateSubscriptionsAsync();
+
+            var sixth = _session.ActiveCall.Participants.Single(p => p.SessionId == "remote-5");
+            sixth.SetIncomingVideoPreference(IncomingVideoPreference.Enabled);
+            await SendUpdateSubscriptionsAsync();
+            Assert.That(GetRequestedSessionIds(_session.LastRequest, SfuTrackType.Video), Has.Count.EqualTo(6),
+                "Explicit Enabled on the sixth publisher must subscribe all six cameras.");
+
+            sixth.SetIncomingVideoPreference(IncomingVideoPreference.Auto);
+            Assert.That(_session.ShouldSubscribeToRemoteVideo(sixth), Is.False,
+                "Returning the sixth publisher to Auto while five sticky slots are full must unsubscribe it immediately.");
+
+            await SendUpdateSubscriptionsAsync();
+            Assert.That(GetRequestedSessionIds(_session.LastRequest, SfuTrackType.Video),
+                Is.EquivalentTo(new[] { "remote-0", "remote-1", "remote-2", "remote-3", "remote-4" }),
+                "Auto cap must return to five without evicting sticky selections.");
+
+            InvokeTrackUnpublished(new TrackUnpublished
+            {
+                UserId = "user-0",
+                SessionId = "remote-0",
+                Type = SfuTrackType.Video
+            });
+            await SendUpdateSubscriptionsAsync();
+            Assert.That(GetRequestedSessionIds(_session.LastRequest, SfuTrackType.Video),
+                Is.EquivalentTo(new[] { "remote-1", "remote-2", "remote-3", "remote-4", "remote-5" }),
+                "Once a slot opens, the participant returned to Auto must be promoted into it.");
         }
 
         private async Task SendUpdateSubscriptionsAsync()

@@ -17,7 +17,13 @@ namespace StreamVideo.Core.DeviceManagers
 
         bool IsHeadsetAttached { get; }
 
-        bool Apply(AudioOutputRoute route);
+        bool IsMediaHeadsetAttached { get; }
+
+        bool Apply(AudioOutputRoute route, bool isExplicit = true);
+
+        bool IsRouteReady(AudioOutputRoute route);
+
+        bool TryConsumeExternalRouteChange(out AudioOutputRoute activeRoute);
 
         void Reset();
     }
@@ -44,7 +50,17 @@ namespace StreamVideo.Core.DeviceManagers
 
         public bool IsHeadsetAttached => false;
 
-        public bool Apply(AudioOutputRoute route) => false;
+        public bool IsMediaHeadsetAttached => false;
+
+        public bool Apply(AudioOutputRoute route, bool isExplicit = true) => false;
+
+        public bool IsRouteReady(AudioOutputRoute route) => true;
+
+        public bool TryConsumeExternalRouteChange(out AudioOutputRoute activeRoute)
+        {
+            activeRoute = AudioOutputRoute.Speaker;
+            return false;
+        }
 
         public void Reset()
         {
@@ -59,8 +75,26 @@ namespace StreamVideo.Core.DeviceManagers
 
         public bool IsHeadsetAttached => NativeAudioDeviceManager.IsHeadsetOutputAttached();
 
-        public bool Apply(AudioOutputRoute route)
-            => NativeAudioDeviceManager.ApplyOutputRoute((int)route);
+        public bool IsMediaHeadsetAttached => NativeAudioDeviceManager.IsMediaHeadsetOutputAttached();
+
+        public bool Apply(AudioOutputRoute route, bool isExplicit = true)
+            => NativeAudioDeviceManager.ApplyOutputRoute((int)route, isExplicit);
+
+        public bool IsRouteReady(AudioOutputRoute route)
+            => NativeAudioDeviceManager.IsOutputRouteReady((int)route);
+
+        public bool TryConsumeExternalRouteChange(out AudioOutputRoute activeRoute)
+        {
+            if (NativeAudioDeviceManager.TryConsumeExternalOutputRouteChange(out var route)
+                && System.Enum.IsDefined(typeof(AudioOutputRoute), route))
+            {
+                activeRoute = (AudioOutputRoute)route;
+                return true;
+            }
+
+            activeRoute = AudioOutputRoute.Speaker;
+            return false;
+        }
 
         public void Reset()
             => NativeAudioDeviceManager.ResetOutputRoute();

@@ -105,6 +105,7 @@ namespace StreamVideo.Core.LowLevelClient
                 ApplyPublisherAudioOutputState();
 
                 PublisherAudioTrackIsEnabledChanged?.Invoke(value);
+                ActiveCall?.RefreshSortedParticipants();
             }
         }
 
@@ -127,6 +128,7 @@ namespace StreamVideo.Core.LowLevelClient
                 ApplyPublisherVideoOutputState();
                 PublisherVideoTrackIsEnabledChanged?.Invoke(value);
                 LocalPreviewStateChanged?.Invoke();
+                ActiveCall?.RefreshSortedParticipants();
             }
         }
 
@@ -142,6 +144,7 @@ namespace StreamVideo.Core.LowLevelClient
 
                 _publisherScreenShareTrackIsEnabled = value;
                 ApplyPublisherScreenShareOutputState();
+                ActiveCall?.RefreshSortedParticipants();
             }
         }
 
@@ -154,6 +157,13 @@ namespace StreamVideo.Core.LowLevelClient
         /// Raised when local camera preview availability, enabled state, or dimensions change.
         /// </summary>
         internal event Action LocalPreviewStateChanged;
+
+        internal bool HasPendingTrackSubscriptionSync
+            => _trackSubscriptionRequested || _trackSubscriptionRequestInProgress;
+
+        internal int TrackSubscriptionGeneration => _trackSubscriptionGeneration;
+
+        internal int CompletedTrackSubscriptionGeneration => _completedTrackSubscriptionGeneration;
 
         internal bool IsPublisherAudioPublished
             => _publisherAudioTrackIsEnabled && !_publisherAudioSuspended;
@@ -896,6 +906,8 @@ namespace StreamVideo.Core.LowLevelClient
                     SessionId.Regenerate();
                 }
 
+                var needsPostJoinSubscriptionSync = false;
+
                 if (startNewSfuWsSession)
                 {
                     if (isFast)
@@ -1049,6 +1061,7 @@ namespace StreamVideo.Core.LowLevelClient
                             // FAST keeps the publisher. A mute that failed while the previous socket was
                             // closing is not on this socket, and the SFU keeps the last mute it applied.
                             await NotifyCurrentMuteStatesAsync(postJoinCts.Token);
+                            needsPostJoinSubscriptionSync = true;
                         }
                     }
                     catch (OperationCanceledException) when (postJoinCts.IsCancellationRequested &&
@@ -1109,6 +1122,13 @@ namespace StreamVideo.Core.LowLevelClient
                     // After RestartIce, because a negotiation in progress would defer the ICE restart out of DoJoin.
                     TryCreateMissingPublisherTracks(audio: true, video: true);
                     RepublishScreenShareIfStillCapturing();
+                }
+
+                if (needsPostJoinSubscriptionSync)
+                {
+                    ReconcileRemoteVideoSubscriptions();
+                    TryReattachDetachedVideoTracks();
+                    QueueTracksSubscriptionRequest();
                 }
 
                 if (!isRejoin && !isFast && !isMigration)
@@ -1581,11 +1601,20 @@ namespace StreamVideo.Core.LowLevelClient
             QueueTracksSubscriptionRequest();
         }
 
-        public void UpdateIncomingVideoRequested(string participantSessionId, bool isRequested)
+        public IncomingVideoPreference GetIncomingVideoPreference(string participantSessionId)
+            => _remoteVideoSubscriptionSelector.GetPreference(participantSessionId);
+
+        public void UpdateIncomingVideoPreference(string participantSessionId, IncomingVideoPreference preference)
         {
-            _remoteVideoSubscriptionSelector.SetExplicit(participantSessionId, isRequested);
+            ThrowIfNotMainThread(nameof(IStreamVideoCallParticipant.SetIncomingVideoPreference));
+            _remoteVideoSubscriptionSelector.SetPreference(participantSessionId, preference);
+            ReconcileRemoteVideoSubscriptions();
+            TryReattachDetachedVideoTracks();
             QueueTracksSubscriptionRequest();
         }
+
+        internal bool ShouldSubscribeToRemoteVideo(IStreamVideoCallParticipant participant)
+            => participant != null && !participant.IsLocalParticipant && ShouldSubscribeToVideoTrack(participant);
 
         public void UpdateIncomingAudioRequested(string participantSessionId, bool isRequested)
         {
@@ -1606,9 +1635,16 @@ namespace StreamVideo.Core.LowLevelClient
 
         public void NotifyParticipantLeft(string participantSessionId)
         {
-            _videoResolutionByParticipantSessionId.Remove(participantSessionId);
-            _remoteVideoSubscriptionSelector.RemoveParticipant(participantSessionId);
-            _incomingAudioRequestedByParticipantSessionId.Remove(participantSessionId);
+            if (!string.IsNullOrEmpty(participantSessionId))
+            {
+                _videoResolutionByParticipantSessionId.Remove(participantSessionId);
+                _remoteVideoSubscriptionSelector.RemoveParticipant(participantSessionId);
+                _detachedLiveVideoBySessionId.Remove(participantSessionId);
+                _incomingAudioRequestedByParticipantSessionId.Remove(participantSessionId);
+            }
+
+            ReconcileRemoteVideoSubscriptions();
+            TryReattachDetachedVideoTracks();
             QueueTracksSubscriptionRequest();
         }
 
@@ -2389,6 +2425,12 @@ namespace StreamVideo.Core.LowLevelClient
             = new RemoteVideoAutoSubscriptionSelector(MaxParticipantsForVideoAutoSubscription);
 
         private readonly List<string> _tempPublishingVideoSessionIds = new List<string>();
+        private readonly Dictionary<string, DetachedVideoTrackEntry> _detachedLiveVideoBySessionId
+            = new Dictionary<string, DetachedVideoTrackEntry>();
+        private readonly List<string> _tempReattachSessionIds = new List<string>();
+        private readonly HashSet<string> _tempSubscribedVideoSessionIds = new HashSet<string>();
+        private readonly HashSet<string> _inFlightSubscribedVideoSessionIds = new HashSet<string>();
+        private bool _hasInFlightSubscriptionTracks;
 
         private readonly Dictionary<string, bool> _incomingAudioRequestedByParticipantSessionId
             = new Dictionary<string, bool>();
@@ -2403,6 +2445,7 @@ namespace StreamVideo.Core.LowLevelClient
         private bool _trackSubscriptionRequested;
         private bool _trackSubscriptionRequestInProgress;
         private int _trackSubscriptionGeneration;
+        private int _completedTrackSubscriptionGeneration;
 
         private bool _publisherAudioTrackIsEnabled;
         private bool _publisherAudioSuspended;
@@ -2547,6 +2590,11 @@ namespace StreamVideo.Core.LowLevelClient
             _videoResolutionByParticipantSessionId.Clear();
             _remoteVideoSubscriptionSelector.Clear();
             _tempPublishingVideoSessionIds.Clear();
+            _detachedLiveVideoBySessionId.Clear();
+            _tempReattachSessionIds.Clear();
+            _tempSubscribedVideoSessionIds.Clear();
+            _inFlightSubscribedVideoSessionIds.Clear();
+            _hasInFlightSubscriptionTracks = false;
             _incomingAudioRequestedByParticipantSessionId.Clear();
             _tracerManager?.Clear();
 
@@ -2573,6 +2621,7 @@ namespace StreamVideo.Core.LowLevelClient
             _trackSubscriptionRequested = false;
             _trackSubscriptionRequestInProgress = false;
             _trackSubscriptionGeneration = 0;
+            _completedTrackSubscriptionGeneration = 0;
 
             SessionId.Clear();
             _lastJoinedSessionId = string.Empty;
@@ -2651,6 +2700,7 @@ namespace StreamVideo.Core.LowLevelClient
 
             _trackSubscriptionRequestInProgress = true;
             var generationAtSend = _trackSubscriptionGeneration;
+            var sessionVersionAtSend = SessionVersion;
 
             try
             {
@@ -2663,13 +2713,32 @@ namespace StreamVideo.Core.LowLevelClient
                 };
                 request.Tracks.AddRange(tracks);
 
+                _inFlightSubscribedVideoSessionIds.Clear();
+                for (var i = 0; i < tracks.Count; i++)
+                {
+                    var track = tracks[i];
+                    if (track.TrackType == SfuTrackType.Video && !string.IsNullOrEmpty(track.SessionId))
+                    {
+                        _inFlightSubscribedVideoSessionIds.Add(track.SessionId);
+                    }
+                }
+
+                _hasInFlightSubscriptionTracks = true;
+
 #if STREAM_DEBUG_ENABLED
                 _logs.Info($"Request SFU - UpdateSubscriptionsRequest\n{_serializer.Serialize(request)}");
 #endif
 
                 var response = await SendUpdateSubscriptionsAsync(request, cancellationToken);
 
-                if (ActiveCall == null || CallState == CallingState.Leaving || CallState == CallingState.Left)
+                if (SessionVersion == sessionVersionAtSend)
+                {
+                    _hasInFlightSubscriptionTracks = false;
+                    _inFlightSubscribedVideoSessionIds.Clear();
+                }
+
+                if (ActiveCall == null || CallState == CallingState.Leaving || CallState == CallingState.Left
+                    || SessionVersion != sessionVersionAtSend)
                 {
                     //Ignore if call ended during this request
                     return;
@@ -2678,21 +2747,42 @@ namespace StreamVideo.Core.LowLevelClient
                 if (response?.Error != null)
                 {
                     _logs.Error(response.Error.Message);
+                    TryReattachDetachedVideoTracks();
                     return;
                 }
 
-                if (generationAtSend == _trackSubscriptionGeneration)
+                UpdateDetachedVideoTracksAfterSubscriptionSync(tracks);
+                _completedTrackSubscriptionGeneration = generationAtSend;
+                TryReattachDetachedVideoTracks();
+
+                if (SessionVersion == sessionVersionAtSend && generationAtSend == _trackSubscriptionGeneration)
                 {
                     _trackSubscriptionRequested = false;
                 }
             }
             catch (Exception)
             {
+                if (SessionVersion == sessionVersionAtSend)
+                {
+                    _hasInFlightSubscriptionTracks = false;
+                    _inFlightSubscribedVideoSessionIds.Clear();
+                    if (ActiveCall != null && CallState != CallingState.Leaving && CallState != CallingState.Left)
+                    {
+                        TryReattachDetachedVideoTracks();
+                    }
+                }
+
                 _trackSubscriptionRequested = true;
                 throw;
             }
             finally
             {
+                if (SessionVersion == sessionVersionAtSend)
+                {
+                    _hasInFlightSubscriptionTracks = false;
+                    _inFlightSubscribedVideoSessionIds.Clear();
+                }
+
                 _trackSubscriptionRequestInProgress = false;
                 _lastTrackSubscriptionRequestTime = _timeService.Time;
             }
@@ -2713,21 +2803,7 @@ namespace StreamVideo.Core.LowLevelClient
                 return desiredTracks;
             }
 
-            _tempPublishingVideoSessionIds.Clear();
-            for (var i = 0; i < ActiveCall.Participants.Count; i++)
-            {
-                var participant = ActiveCall.Participants[i];
-                if (participant != null
-                    && !participant.IsLocalParticipant
-                    && !string.IsNullOrEmpty(participant.SessionId)
-                    && IsParticipantPublishingTrack(participant, TrackType.Video))
-                {
-                    _tempPublishingVideoSessionIds.Add(participant.SessionId);
-                }
-            }
-
-            _remoteVideoSubscriptionSelector.Reconcile(_tempPublishingVideoSessionIds);
-            _tempPublishingVideoSessionIds.Clear();
+            ReconcileRemoteVideoSubscriptions();
 
             foreach (var participant in ActiveCall.Participants)
             {
@@ -2776,7 +2852,7 @@ namespace StreamVideo.Core.LowLevelClient
                 }
 
                 // Screenshare is independent of camera video: the five-participant cap and
-                // SetIncomingVideoEnabled must not hide a presenter in a large call.
+                // SetIncomingVideoPreference must not hide a presenter in a large call.
                 if (IsParticipantPublishingTrack(participant, TrackType.ScreenShare))
                 {
                     desiredTracks.Add(new TrackSubscriptionDetails
@@ -2802,6 +2878,257 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             return desiredTracks;
+        }
+
+        private void ReconcileRemoteVideoSubscriptions()
+        {
+            var participants = ActiveCall?.Participants;
+            if (participants == null || participants.Count == 0)
+            {
+                return;
+            }
+
+            _tempPublishingVideoSessionIds.Clear();
+            for (var i = 0; i < participants.Count; i++)
+            {
+                var participant = participants[i];
+                if (participant != null
+                    && !participant.IsLocalParticipant
+                    && !string.IsNullOrEmpty(participant.SessionId)
+                    && IsParticipantPublishingTrack(participant, TrackType.Video))
+                {
+                    _tempPublishingVideoSessionIds.Add(participant.SessionId);
+                }
+            }
+
+            _remoteVideoSubscriptionSelector.Reconcile(_tempPublishingVideoSessionIds);
+            _tempPublishingVideoSessionIds.Clear();
+
+            for (var i = 0; i < participants.Count; i++)
+            {
+                if (participants[i] is StreamVideoCallParticipant remoteParticipant
+                    && !remoteParticipant.IsLocalParticipant
+                    && !remoteParticipant.HasPendingVideoUnpublishSync
+                    && remoteParticipant.VideoTrack != null
+                    && !ShouldSubscribeToVideoTrack(remoteParticipant))
+                {
+                    var requireFreshFrame = !IsParticipantPublishingTrack(remoteParticipant, TrackType.Video);
+                    remoteParticipant.ClearVideoTrack(requireFreshFrameOnReattach: requireFreshFrame);
+                }
+            }
+        }
+
+        private StreamVideoCallParticipant FindParticipantBySessionId(string sessionId)
+        {
+            var participants = ActiveCall?.Participants;
+            if (participants == null || string.IsNullOrEmpty(sessionId))
+            {
+                return null;
+            }
+
+            for (var i = 0; i < participants.Count; i++)
+            {
+                if (participants[i] is StreamVideoCallParticipant participant && participant.SessionId == sessionId)
+                {
+                    return participant;
+                }
+            }
+
+            return null;
+        }
+
+        internal void RememberDetachedVideoTrack(string sessionId, VideoStreamTrack track, bool requireFreshFrame)
+        {
+            if (string.IsNullOrEmpty(sessionId) || !IsLiveVideoTrack(track))
+            {
+                return;
+            }
+
+            var unsubscribedOnSfu = false;
+            var effectiveRequireFreshFrame = requireFreshFrame;
+            if (_detachedLiveVideoBySessionId.TryGetValue(sessionId, out var existing))
+            {
+                unsubscribedOnSfu = existing.UnsubscribedOnSfu;
+                effectiveRequireFreshFrame = requireFreshFrame || existing.RequireFreshFrame;
+            }
+
+            _detachedLiveVideoBySessionId[sessionId] =
+                new DetachedVideoTrackEntry(track, effectiveRequireFreshFrame, unsubscribedOnSfu);
+        }
+
+        internal void ForgetDetachedVideoTrack(string sessionId)
+        {
+            if (string.IsNullOrEmpty(sessionId))
+            {
+                return;
+            }
+
+            _detachedLiveVideoBySessionId.Remove(sessionId);
+        }
+
+        private void UpdateDetachedVideoTracksAfterSubscriptionSync(List<TrackSubscriptionDetails> subscribedTracks)
+        {
+            if (_detachedLiveVideoBySessionId.Count == 0)
+            {
+                return;
+            }
+
+            _tempSubscribedVideoSessionIds.Clear();
+            for (var i = 0; i < subscribedTracks.Count; i++)
+            {
+                var track = subscribedTracks[i];
+                if (track.TrackType == SfuTrackType.Video && !string.IsNullOrEmpty(track.SessionId))
+                {
+                    _tempSubscribedVideoSessionIds.Add(track.SessionId);
+                }
+            }
+
+            _tempReattachSessionIds.Clear();
+            foreach (var sessionId in _detachedLiveVideoBySessionId.Keys)
+            {
+                _tempReattachSessionIds.Add(sessionId);
+            }
+
+            for (var i = 0; i < _tempReattachSessionIds.Count; i++)
+            {
+                var sessionId = _tempReattachSessionIds[i];
+                if (!_detachedLiveVideoBySessionId.TryGetValue(sessionId, out var detached))
+                {
+                    continue;
+                }
+
+                if (!IsLiveVideoTrack(detached.Track) || FindParticipantBySessionId(sessionId) == null)
+                {
+                    _detachedLiveVideoBySessionId.Remove(sessionId);
+                    continue;
+                }
+
+                if (_tempSubscribedVideoSessionIds.Contains(sessionId))
+                {
+                    _detachedLiveVideoBySessionId[sessionId] =
+                        new DetachedVideoTrackEntry(detached.Track, detached.RequireFreshFrame,
+                            unsubscribedOnSfu: false);
+                }
+                else
+                {
+                    _detachedLiveVideoBySessionId[sessionId] =
+                        new DetachedVideoTrackEntry(detached.Track, requireFreshFrame: true, unsubscribedOnSfu: true);
+                }
+            }
+
+            _tempSubscribedVideoSessionIds.Clear();
+            _tempReattachSessionIds.Clear();
+        }
+
+        private void TryReattachDetachedVideoTracks()
+        {
+            if (_detachedLiveVideoBySessionId.Count == 0
+                || ActiveCall?.Participants == null
+                || CallState == CallingState.Leaving
+                || CallState == CallingState.Left)
+            {
+                return;
+            }
+
+            using (new ListPoolScope<string>(out var sessionIds))
+            {
+                foreach (var sessionId in _detachedLiveVideoBySessionId.Keys)
+                {
+                    sessionIds.Add(sessionId);
+                }
+
+                for (var i = 0; i < sessionIds.Count; i++)
+                {
+                    if (ActiveCall == null || CallState == CallingState.Leaving || CallState == CallingState.Left)
+                    {
+                        break;
+                    }
+
+                    var sessionId = sessionIds[i];
+                    if (!_detachedLiveVideoBySessionId.TryGetValue(sessionId, out var detached))
+                    {
+                        continue;
+                    }
+
+                    if (!IsLiveVideoTrack(detached.Track))
+                    {
+                        _detachedLiveVideoBySessionId.Remove(sessionId);
+                        continue;
+                    }
+
+                    if (detached.UnsubscribedOnSfu)
+                    {
+                        continue;
+                    }
+
+                    if (_hasInFlightSubscriptionTracks && !_inFlightSubscribedVideoSessionIds.Contains(sessionId))
+                    {
+                        continue;
+                    }
+
+                    if (!(FindParticipantBySessionId(sessionId) is StreamVideoCallParticipant participant)
+                        || participant.IsLocalParticipant
+                        || participant.VideoTrack != null
+                        || !ShouldSubscribeToVideoTrack(participant))
+                    {
+                        continue;
+                    }
+
+                    _detachedLiveVideoBySessionId.Remove(sessionId);
+
+                    IRemoteVideoFrameReadinessProbe probe = null;
+                    var receiver = Subscriber?.TryGetVideoReceiver(detached.Track);
+                    if (receiver != null)
+                    {
+                        probe = new WebRtcReceiverFrameReadinessProbe(receiver);
+                    }
+
+                    participant.SetTrack(TrackType.Video, detached.Track, out var streamTrack, probe,
+                        requireFreshFrame: detached.RequireFreshFrame);
+                    ActiveCall?.NotifyTrackAdded(participant, streamTrack);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Editor tests override <see cref="MediaStreamTrack.ReadyState"/> here because sending
+        /// <see cref="VideoStreamTrack"/> instances do not transition to <see cref="TrackState.Ended"/> on
+        /// <see cref="MediaStreamTrack.Stop"/> in <c>com.unity.webrtc</c>. Leave null in production.
+        /// </summary>
+        internal Func<VideoStreamTrack, TrackState> VideoTrackReadyStateProviderForTests { get; set; }
+
+        private bool IsLiveVideoTrack(VideoStreamTrack track)
+        {
+            if (track == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                var readyState = VideoTrackReadyStateProviderForTests != null
+                    ? VideoTrackReadyStateProviderForTests(track)
+                    : track.ReadyState;
+                return readyState == TrackState.Live;
+            }
+            catch (ObjectDisposedException)
+            {
+                return false;
+            }
+        }
+
+        private readonly struct DetachedVideoTrackEntry
+        {
+            public DetachedVideoTrackEntry(VideoStreamTrack track, bool requireFreshFrame, bool unsubscribedOnSfu)
+            {
+                Track = track;
+                RequireFreshFrame = requireFreshFrame;
+                UnsubscribedOnSfu = unsubscribedOnSfu;
+            }
+
+            public VideoStreamTrack Track { get; }
+            public bool RequireFreshFrame { get; }
+            public bool UnsubscribedOnSfu { get; }
         }
 
         private bool ShouldSubscribeToVideoTrack(IStreamVideoCallParticipant participant)
@@ -3290,7 +3617,6 @@ namespace StreamVideo.Core.LowLevelClient
         {
             _sfuTracer?.Trace(PeerConnectionTraceKey.OnTrack, trackUnpublished);
 
-            var userId = trackUnpublished.UserId;
             var sessionId = trackUnpublished.SessionId;
             var type = trackUnpublished.Type.ToPublicEnum();
             var cause = trackUnpublished.Cause;
@@ -3302,22 +3628,47 @@ namespace StreamVideo.Core.LowLevelClient
             // Optionally available. Read TrackUnpublished.participant comment in events.proto
             var participantSfuDto = trackUnpublished.Participant;
 
-            UpdateParticipantTracksState(userId, sessionId, type, isEnabled: false, updateLocalParticipantState,
-                out var participant);
-
-            participant = EnsureParticipantFromSfuDto(participant, participantSfuDto);
+            var participant = FindParticipantBySessionId(sessionId);
+            var createdFromDto = false;
+            if (participant == null && participantSfuDto != null)
+            {
+                participant = EnsureParticipantFromSfuDto(null, participantSfuDto);
+                createdFromDto = participant != null;
+            }
 
             if (participant != null)
             {
-                participant.ClearTrackPausedByServer(type);
-
-                if (participantSfuDto != null)
+                if (participant.IsLocalParticipant)
                 {
-                    participant.UpdateIdentityFromSfu(participantSfuDto);
+                    if (updateLocalParticipantState)
+                    {
+                        UpdateLocalPublisherTrackState(type, isEnabled: false);
+                    }
+
+                    participant.ClearTrackPausedByServer(type);
+
+                    if (!createdFromDto)
+                    {
+                        if (participantSfuDto != null)
+                        {
+                            participant.UpdateIdentityFromSfu(participantSfuDto);
+                        }
+                        else
+                        {
+                            participant.RemovePublishedTrack(type);
+                        }
+                    }
                 }
                 else
                 {
-                    participant.RemovePublishedTrack(type);
+                    participant.ApplyRemoteTrackUnpublished(type, createdFromDto ? null : participantSfuDto);
+                }
+
+                ActiveCall?.NotifyTrackStateChanged(participant, type, isEnabled: false);
+                if (!participant.IsLocalParticipant)
+                {
+                    ReconcileRemoteVideoSubscriptions();
+                    TryReattachDetachedVideoTracks();
                 }
             }
 
@@ -3332,30 +3683,49 @@ namespace StreamVideo.Core.LowLevelClient
         {
             _sfuTracer?.Trace(PeerConnectionTraceKey.OnTrack, trackPublished);
 
-            var userId = trackPublished.UserId;
             var sessionId = trackPublished.SessionId;
             var type = trackPublished.Type.ToPublicEnum();
 
             // Optionally available. Read TrackUnpublished.participant comment in events.proto
             var participantSfuDto = trackPublished.Participant;
 
-            // A local TrackPublished is an echo of our own publish or unmute. Applying it to local
-            // publisher state lets a late echo (for example from a resume unsuspend) undo a newer
-            // local disable.
-            UpdateParticipantTracksState(userId, sessionId, type, isEnabled: true, updateLocalParticipantState: false,
-                out var participant);
-
-            participant = EnsureParticipantFromSfuDto(participant, participantSfuDto);
+            var participant = FindParticipantBySessionId(sessionId);
+            var createdFromDto = false;
+            if (participant == null && participantSfuDto != null)
+            {
+                participant = EnsureParticipantFromSfuDto(null, participantSfuDto);
+                createdFromDto = participant != null;
+            }
 
             if (participant != null)
             {
-                if (participantSfuDto != null)
+                if (participant.IsLocalParticipant)
                 {
-                    participant.UpdateIdentityFromSfu(participantSfuDto);
+                    // A local TrackPublished is an echo of our own publish or unmute. Applying it to local
+                    // publisher state lets a late echo (for example from a resume unsuspend) undo a newer
+                    // local disable.
+                    if (!createdFromDto)
+                    {
+                        if (participantSfuDto != null)
+                        {
+                            participant.UpdateIdentityFromSfu(participantSfuDto);
+                        }
+                        else
+                        {
+                            participant.AddPublishedTrack(type);
+                        }
+                    }
                 }
                 else
                 {
-                    participant.AddPublishedTrack(type);
+                    participant.ApplyRemoteTrackPublished(type, createdFromDto ? null : participantSfuDto);
+                }
+
+                ActiveCall?.NotifyTrackStateChanged(participant, type, isEnabled: true);
+                if (!participant.IsLocalParticipant)
+                {
+                    ReconcileRemoteVideoSubscriptions();
+                    TryReattachDetachedVideoTracks();
                 }
             }
 
@@ -3364,54 +3734,31 @@ namespace StreamVideo.Core.LowLevelClient
             TryAssignPendingTracks(GetTrackLookupPrefix(participant, participantSfuDto));
         }
 
-        private void UpdateParticipantTracksState(string userId, string sessionId, TrackType trackType, bool isEnabled,
-            bool updateLocalParticipantState, out StreamVideoCallParticipant participant)
+        private void UpdateLocalPublisherTrackState(TrackType trackType, bool isEnabled)
         {
-            participant = (StreamVideoCallParticipant)ActiveCall.Participants.FirstOrDefault(p
-                => p.SessionId == sessionId);
-            if (participant == null)
+            //StreamTODO: most probably expose RtcSession TrackStateChanged event so that AudioDeviceManager can subscribe
+            switch (trackType)
             {
-                // This seems to be a valid case. When other participant joins we may receive TrackPublished event before we manage to subscribe for it
-                return;
-            }
-
-            if (participant.IsLocalParticipant)
-            {
-                if (updateLocalParticipantState)
-                {
-                    //StreamTODO: most probably expose RtcSession TrackStateChanged event so that AudioDeviceManager can subscribe
-
-                    switch (trackType)
+                case TrackType.Unspecified:
+                    break;
+                case TrackType.Audio:
+                    TrySetPublisherAudioTrackEnabled(isEnabled);
+                    break;
+                case TrackType.Video:
+                    TrySetPublisherVideoTrackEnabled(isEnabled);
+                    break;
+                case TrackType.ScreenShare:
+                    if (!isEnabled)
                     {
-                        case TrackType.Unspecified:
-                            break;
-                        case TrackType.Audio:
-                            TrySetPublisherAudioTrackEnabled(isEnabled);
-                            break;
-                        case TrackType.Video:
-                            TrySetPublisherVideoTrackEnabled(isEnabled);
-                            break;
-                        case TrackType.ScreenShare:
-                            if (!isEnabled)
-                            {
-                                StopScreenShareCapture(notifySfu: false);
-                            }
-
-                            break;
-                        case TrackType.ScreenShareAudio:
-                            break;
-                        default:
-                            throw new ArgumentOutOfRangeException(nameof(trackType), trackType, null);
+                        StopScreenShareCapture(notifySfu: false);
                     }
-                }
 
-                ActiveCall.NotifyTrackStateChanged(participant, trackType, isEnabled);
-                return;
+                    break;
+                case TrackType.ScreenShareAudio:
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(trackType), trackType, null);
             }
-
-            participant.NotifyTrackEnabled(trackType, isEnabled);
-
-            ActiveCall.NotifyTrackStateChanged(participant, trackType, isEnabled);
         }
 
         private async void OnReconnectionNeeded(WebsocketReconnectStrategy strategy, string reason,
@@ -4203,16 +4550,13 @@ namespace StreamVideo.Core.LowLevelClient
 
             RemovePendingTracks(participantLeft.Participant?.TrackLookupPrefix);
 
-            ActiveCall.UpdateFromSfu(participantLeft, _cache);
-
             //StreamTodo: optimize with StringBuilder
-            var id = $"{participantLeft.Participant.UserId}({participantLeft.Participant.SessionId})";
+            var id = $"{participantLeft.Participant?.UserId}({participantLeft.Participant?.SessionId})";
             _logs.Info($"Participant: {id} left");
 
-            _videoResolutionByParticipantSessionId.Remove(participantLeft.Participant.SessionId);
-            _remoteVideoSubscriptionSelector.RemoveParticipant(participantLeft.Participant.SessionId);
-
-            QueueTracksSubscriptionRequest();
+            // ActiveCall.UpdateFromSfu removes the participant and triggers StreamCall.OnSessionParticipantRemoved,
+            // which calls NotifyParticipantLeft(sessionId) after updating roster state and firing ParticipantLeft.
+            ActiveCall.UpdateFromSfu(participantLeft, _cache);
         }
 
         private void OnSfuDominantSpeakerChanged(DominantSpeakerChanged dominantSpeakerChanged)
@@ -4423,13 +4767,22 @@ namespace StreamVideo.Core.LowLevelClient
 
             var dto = participantUpdated.Participant;
             StreamVideoCallParticipant participant;
+            var publishedMediaChanged = false;
             if (_cache.CallParticipants.TryGet(dto.SessionId, out participant))
             {
-                participant.UpdateIdentityFromSfu(dto);
+                publishedMediaChanged = participant.UpdateIdentityFromSfu(dto);
             }
             else
             {
                 participant = _cache.TryCreateOrUpdate(dto);
+            }
+
+            if (publishedMediaChanged)
+            {
+                ActiveCall?.RefreshSortedParticipants();
+                ReconcileRemoteVideoSubscriptions();
+                TryReattachDetachedVideoTracks();
+                QueueTracksSubscriptionRequest();
             }
 
             TryAssignPendingTracks(participant?.TrackLookupPrefix);
@@ -4825,6 +5178,23 @@ namespace StreamVideo.Core.LowLevelClient
                 return false;
             }
 
+            if (trackType == TrackType.Video && !participant.IsLocalParticipant)
+            {
+                ReconcileRemoteVideoSubscriptions();
+                if (!ShouldSubscribeToVideoTrack(participant))
+                {
+                    var requireFreshFrame = !IsParticipantPublishingTrack(participant, TrackType.Video);
+                    foreach (var ignoredTrack in mediaStream.GetVideoTracks())
+                    {
+                        RememberDetachedVideoTrack(participant.SessionId, ignoredTrack, requireFreshFrame);
+                    }
+
+                    _logs.WarningIfDebug(
+                        $"Ignoring incoming video stream {mediaStream.Id} for session {participant.SessionId} because remote video is not subscribed (preference={_remoteVideoSubscriptionSelector.GetPreference(participant.SessionId)}, publishing={IsParticipantPublishingTrack(participant, TrackType.Video)}).");
+                    return true;
+                }
+            }
+
             //StreamTodo: assert that we expect exactly one track per type.
             //In theory stream can contain multiple tracks but we're extracting track type from stream ID so I assume it always has to be exactly one track
 
@@ -5028,6 +5398,9 @@ namespace StreamVideo.Core.LowLevelClient
             subscriber.IceFailed -= OnIceFailed;
             Subscriber = null;
             _firstSubscriberAnswer = FirstSubscriberAnswer.Pending;
+            _detachedLiveVideoBySessionId.Clear();
+            _inFlightSubscribedVideoSessionIds.Clear();
+            _hasInFlightSubscriptionTracks = false;
             return subscriber;
         }
 
@@ -5529,6 +5902,7 @@ namespace StreamVideo.Core.LowLevelClient
             _screenShareController?.BindNativeVideoSource(0);
             Publisher?.DisableScreenShareSender();
             SendLatestMuteState(TrackType.ScreenShare, false);
+            ActiveCall?.RefreshSortedParticipants();
         }
 
         private void StopScreenShareCapture(bool notifySfu)
@@ -5548,11 +5922,17 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
+            var wasEnabled = _publisherScreenShareTrackIsEnabled;
             _publisherScreenShareTrackIsEnabled = false;
             Publisher?.DisableScreenShareSender();
             if (notifySfu && ActiveCall != null && CallState != CallingState.Leaving && CallState != CallingState.Left)
             {
                 SendLatestMuteState(TrackType.ScreenShare, false);
+            }
+
+            if (wasEnabled)
+            {
+                ActiveCall?.RefreshSortedParticipants();
             }
         }
 

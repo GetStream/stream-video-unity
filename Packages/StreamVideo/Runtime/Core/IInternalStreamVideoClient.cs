@@ -1,4 +1,5 @@
 ﻿using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.Models;
@@ -20,6 +21,11 @@ namespace StreamVideo.Core
         bool IsActiveOrLeavingHandle(object handle);
 
         void ThrowIfHandleInvalid(object handle, int handleSessionGeneration);
+
+        CancellationTokenSource CreateSessionLinkedTokenSource(CancellationToken cancellationToken,
+            out int sessionGeneration);
+
+        void ThrowIfSessionSuperseded(int sessionGeneration);
 
         Task LeaveCallAsync(IStreamCall call);
 

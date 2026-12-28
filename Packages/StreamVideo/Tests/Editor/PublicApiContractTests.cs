@@ -1452,6 +1452,8 @@ namespace StreamVideo.Tests.Editor
             var staleMembersTask = call.QueryMembersAsync();
 
             await env.Client.DisconnectAsync();
+            Assert.That(env.LastCancellationToken.IsCancellationRequested, Is.True,
+                "DisconnectAsync must cancel the linked CancellationToken of an in-flight QueryMembersAsync.");
 
             staleMembersTcs.SetResult(new HttpResponse(true, 200, _serializer.Serialize(
                 new QueryCallMembersResponseInternalDTO
@@ -1650,12 +1652,18 @@ namespace StreamVideo.Tests.Editor
             Assert.That(emptyMembers.Next, Is.EqualTo("m-next"));
             Assert.That(emptyMembers.Prev, Is.EqualTo("m-prev"));
 
-            // 3. Backend HTTP 500 on QueryCallsAsync throws StreamApiException.
+            // 3. Backend HTTP 500 on QueryCallsAsync and QueryMembersAsync throws StreamApiException.
             env.SetNextHttpResponse(new HttpResponse(false, 500,
                 "{\"code\":1000,\"StatusCode\":500,\"message\":\"Internal server error\"}"));
             var queryApiEx = await CatchAsync<StreamApiException>(env.Client.QueryCallsAsync());
             Assert.That(queryApiEx, Is.Not.Null, "QueryCallsAsync must throw StreamApiException on HTTP 500.");
             Assert.That(queryApiEx.StatusCode, Is.EqualTo(500));
+
+            env.SetNextHttpResponse(new HttpResponse(false, 500,
+                "{\"code\":1000,\"StatusCode\":500,\"message\":\"Internal server error\"}"));
+            var membersApiEx = await CatchAsync<StreamApiException>(call.QueryMembersAsync());
+            Assert.That(membersApiEx, Is.Not.Null, "QueryMembersAsync must throw StreamApiException on HTTP 500.");
+            Assert.That(membersApiEx.StatusCode, Is.EqualTo(500));
 
             // 4. Pre-canceled CancellationToken throws OperationCanceledException without sending an HTTP request.
             var requestCountBefore = env.HttpRequestCount;
@@ -1714,13 +1722,19 @@ namespace StreamVideo.Tests.Editor
             var switchCallsTcs = new TaskCompletionSource<HttpResponse>();
             env.NextHttpResponseTask = switchCallsTcs.Task;
             var switchCallsTask = env.Client.QueryCallsAsync();
+            var switchCallsToken = env.LastCancellationToken;
 
             var switchMembersTcs = new TaskCompletionSource<HttpResponse>();
             env.NextHttpResponseTask = switchMembersTcs.Task;
             var switchMembersTask = call.QueryMembersAsync();
+            var switchMembersToken = env.LastCancellationToken;
 
             env.SimulateDropIntoWaitToReconnect();
             await env.ConnectAsync("user-2");
+            Assert.That(switchCallsToken.IsCancellationRequested, Is.True,
+                "Switching users must cancel the linked CancellationToken of an in-flight QueryCallsAsync.");
+            Assert.That(switchMembersToken.IsCancellationRequested, Is.True,
+                "Switching users must cancel the linked CancellationToken of an in-flight QueryMembersAsync.");
 
             switchCallsTcs.SetResult(new HttpResponse(true, 200, _serializer.Serialize(
                 new QueryCallsResponseInternalDTO
@@ -1773,12 +1787,18 @@ namespace StreamVideo.Tests.Editor
             var disposeCallsTcs = new TaskCompletionSource<HttpResponse>();
             env.NextHttpResponseTask = disposeCallsTcs.Task;
             var disposeCallsTask = env.Client.QueryCallsAsync();
+            var disposeCallsToken = env.LastCancellationToken;
 
             var disposeMembersTcs = new TaskCompletionSource<HttpResponse>();
             env.NextHttpResponseTask = disposeMembersTcs.Task;
             var disposeMembersTask = user2Call.QueryMembersAsync();
+            var disposeMembersToken = env.LastCancellationToken;
 
             env.Client.Dispose();
+            Assert.That(disposeCallsToken.IsCancellationRequested, Is.True,
+                "Dispose must cancel the linked CancellationToken of an in-flight QueryCallsAsync.");
+            Assert.That(disposeMembersToken.IsCancellationRequested, Is.True,
+                "Dispose must cancel the linked CancellationToken of an in-flight QueryMembersAsync.");
 
             disposeCallsTcs.SetResult(new HttpResponse(true, 200, _serializer.Serialize(
                 new QueryCallsResponseInternalDTO

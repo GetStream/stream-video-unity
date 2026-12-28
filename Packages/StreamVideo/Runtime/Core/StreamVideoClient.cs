@@ -747,6 +747,13 @@ namespace StreamVideo.Core
             }
         }
 
+        CancellationTokenSource IInternalStreamVideoClient.CreateSessionLinkedTokenSource(
+            CancellationToken cancellationToken, out int sessionGeneration)
+            => CreateSessionLinkedTokenSource(cancellationToken, out sessionGeneration);
+
+        void IInternalStreamVideoClient.ThrowIfSessionSuperseded(int sessionGeneration)
+            => ThrowIfSessionSuperseded(sessionGeneration);
+
         Task IInternalStreamVideoClient.LeaveCallAsync(IStreamCall call)
             => LeaveCallAsync(call, CallLeaveReason.UserLeft);
 

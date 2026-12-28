@@ -118,11 +118,15 @@ namespace StreamVideo.Core.LowLevelClient.API.Internal
         public Task<StopTranscriptionResponseInternalDTO> StopTranscriptionAsync(StreamCallType callType, string callId)
             => Post<StopTranscriptionResponseInternalDTO>($"/call/{callType}/{callId}/stop_transcription");
 
-        public Task<QueryCallMembersResponseInternalDTO> QueryMembersAsync(QueryCallMembersRequestInternalDTO queryMembersRequest)
-            => Post<QueryCallMembersRequestInternalDTO, QueryCallMembersResponseInternalDTO>($"/call/members", queryMembersRequest);
+        public Task<QueryCallMembersResponseInternalDTO> QueryMembersAsync(
+            QueryCallMembersRequestInternalDTO queryMembersRequest, CancellationToken cancellationToken = default)
+            => Post<QueryCallMembersRequestInternalDTO, QueryCallMembersResponseInternalDTO>($"/call/members",
+                queryMembersRequest, cancellationToken);
 
-        public Task<QueryCallsResponseInternalDTO> QueryCallsAsync(QueryCallsRequestInternalDTO queryCallsRequest)
-            => Post<QueryCallsRequestInternalDTO, QueryCallsResponseInternalDTO>($"/calls", queryCallsRequest);
+        public Task<QueryCallsResponseInternalDTO> QueryCallsAsync(QueryCallsRequestInternalDTO queryCallsRequest,
+            CancellationToken cancellationToken = default)
+            => Post<QueryCallsRequestInternalDTO, QueryCallsResponseInternalDTO>($"/calls", queryCallsRequest,
+                cancellationToken);
 
         public Task<ResponseInternalDTO> DeleteDeviceAsync(string deviceId, string userId)
         {

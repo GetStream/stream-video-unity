@@ -1393,11 +1393,11 @@ namespace StreamVideo.Tests.Editor
         }
 
         [UnityTest]
-        public IEnumerator When_stale_query_calls_or_query_members_completes_after_disconnect_expect_cache_not_polluted()
-            => When_stale_query_calls_or_query_members_completes_after_disconnect_expect_cache_not_polluted_Async()
+        public IEnumerator When_stale_query_calls_or_query_members_completes_after_disconnect_expect_canceled_and_cache_not_polluted()
+            => When_stale_query_calls_or_query_members_completes_after_disconnect_expect_canceled_and_cache_not_polluted_Async()
                 .RunAsIEnumerator();
 
-        private async Task When_stale_query_calls_or_query_members_completes_after_disconnect_expect_cache_not_polluted_Async()
+        private async Task When_stale_query_calls_or_query_members_completes_after_disconnect_expect_canceled_and_cache_not_polluted_Async()
         {
             using var env = new ContractClientHarness("user-1");
             await env.ConnectAsync("user-1");
@@ -1407,6 +1407,8 @@ namespace StreamVideo.Tests.Editor
             var staleCallsTask = env.Client.QueryCallsAsync();
 
             await env.Client.DisconnectAsync();
+            Assert.That(env.LastCancellationToken.IsCancellationRequested, Is.True,
+                "DisconnectAsync must cancel the linked CancellationToken of an in-flight QueryCallsAsync.");
 
             staleCallsTcs.SetResult(new HttpResponse(true, 200, _serializer.Serialize(
                 new QueryCallsResponseInternalDTO
@@ -1427,9 +1429,18 @@ namespace StreamVideo.Tests.Editor
                     },
                 })));
 
-            var staleCallsResult = await staleCallsTask;
-            Assert.That(staleCallsResult.Calls, Is.Empty,
-                "Stale QueryCallsAsync completing after DisconnectAsync must return an empty result.");
+            OperationCanceledException staleCallsException = null;
+            try
+            {
+                await staleCallsTask;
+            }
+            catch (OperationCanceledException ex)
+            {
+                staleCallsException = ex;
+            }
+
+            Assert.That(staleCallsException, Is.Not.Null,
+                "Stale QueryCallsAsync completing after DisconnectAsync must throw OperationCanceledException.");
             Assert.That(env.Cache.Calls.AllItems, Is.Empty,
                 "Stale QueryCallsAsync completing after DisconnectAsync must not populate the cache.");
 
@@ -1441,6 +1452,8 @@ namespace StreamVideo.Tests.Editor
             var staleMembersTask = call.QueryMembersAsync();
 
             await env.Client.DisconnectAsync();
+            Assert.That(env.LastCancellationToken.IsCancellationRequested, Is.True,
+                "DisconnectAsync must cancel the linked CancellationToken of an in-flight QueryMembersAsync.");
 
             staleMembersTcs.SetResult(new HttpResponse(true, 200, _serializer.Serialize(
                 new QueryCallMembersResponseInternalDTO
@@ -1461,11 +1474,360 @@ namespace StreamVideo.Tests.Editor
                     },
                 })));
 
-            var staleMembersResult = await staleMembersTask;
-            Assert.That(staleMembersResult.Members, Is.Empty,
-                "Stale QueryMembersAsync completing after DisconnectAsync must return an empty result.");
+            OperationCanceledException staleMembersException = null;
+            try
+            {
+                await staleMembersTask;
+            }
+            catch (OperationCanceledException ex)
+            {
+                staleMembersException = ex;
+            }
+
+            Assert.That(staleMembersException, Is.Not.Null,
+                "Stale QueryMembersAsync completing after DisconnectAsync must throw OperationCanceledException.");
             Assert.That(env.Cache.Users.TryGet("stale-member-user", out _), Is.False,
                 "Stale QueryMembersAsync completing after DisconnectAsync must not populate the user cache.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_get_call_or_get_or_create_superseded_by_disconnect_user_switch_or_dispose_expect_operation_canceled()
+            => When_get_call_or_get_or_create_superseded_by_disconnect_user_switch_or_dispose_expect_operation_canceled_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_get_call_or_get_or_create_superseded_by_disconnect_user_switch_or_dispose_expect_operation_canceled_Async()
+        {
+            var validGetResponse = new HttpResponse(true, 200, _serializer.Serialize(
+                new GetCallResponseInternalDTO
+                {
+                    Call = new CallResponseInternalDTO
+                    {
+                        Cid = "default:stale-call",
+                        Id = "stale-call",
+                        Type = "default",
+                        Custom = new Dictionary<string, object>(),
+                    },
+                }));
+            var notFoundResponse = new HttpResponse(false, 404,
+                "{\"code\":16,\"StatusCode\":404,\"message\":\"Can't find call\"}");
+            var validGetOrCreateResponse = new HttpResponse(true, 200, _serializer.Serialize(
+                new GetOrCreateCallResponseInternalDTO
+                {
+                    Call = new CallResponseInternalDTO
+                    {
+                        Cid = "default:stale-create",
+                        Id = "stale-create",
+                        Type = "default",
+                        Custom = new Dictionary<string, object>(),
+                    },
+                }));
+
+            // 1. GetCallAsync superseded by DisconnectAsync (both 200 and 404 must throw OperationCanceledException).
+            using (var env = new ContractClientHarness("user-1"))
+            {
+                await env.ConnectAsync("user-1");
+
+                var tcs200 = new TaskCompletionSource<HttpResponse>();
+                env.NextHttpResponseTask = tcs200.Task;
+                var getTask200 = env.Client.GetCallAsync(StreamCallType.Default, "stale-call");
+                await env.Client.DisconnectAsync();
+                Assert.That(env.LastCancellationToken.IsCancellationRequested, Is.True,
+                    "DisconnectAsync must cancel the linked CancellationToken of an in-flight GetCallAsync.");
+                tcs200.SetResult(validGetResponse);
+                Assert.That(await CatchAsync<OperationCanceledException>(getTask200), Is.Not.Null,
+                    "GetCallAsync superseded by DisconnectAsync must throw OperationCanceledException.");
+                Assert.That(env.Cache.Calls.AllItems, Is.Empty,
+                    "Canceled GetCallAsync must not populate the cache.");
+
+                await env.ConnectAsync("user-1");
+                var tcs404 = new TaskCompletionSource<HttpResponse>();
+                env.NextHttpResponseTask = tcs404.Task;
+                var getTask404 = env.Client.GetCallAsync(StreamCallType.Default, "missing-during-dc");
+                await env.Client.DisconnectAsync();
+                tcs404.SetResult(notFoundResponse);
+                Assert.That(await CatchAsync<OperationCanceledException>(getTask404), Is.Not.Null,
+                    "GetCallAsync returning 404 after DisconnectAsync must throw OperationCanceledException, not return null.");
+
+                // 2. GetCallAsync and GetOrCreateCallAsync superseded by user switch (after drop).
+                await env.ConnectAsync("user-1");
+                var getSwitchTcs = new TaskCompletionSource<HttpResponse>();
+                env.NextHttpResponseTask = getSwitchTcs.Task;
+                var getSwitchTask = env.Client.GetCallAsync(StreamCallType.Default, "stale-call");
+                var getSwitchToken = env.LastCancellationToken;
+
+                var createSwitchTcs = new TaskCompletionSource<HttpResponse>();
+                env.NextHttpResponseTask = createSwitchTcs.Task;
+                var createSwitchTask = env.Client.GetOrCreateCallAsync(StreamCallType.Default, "stale-create");
+                var createSwitchToken = env.LastCancellationToken;
+
+                env.SimulateDropIntoWaitToReconnect();
+                await env.ConnectAsync("user-2");
+                Assert.That(getSwitchToken.IsCancellationRequested, Is.True,
+                    "Switching users must cancel the linked CancellationToken of an in-flight GetCallAsync.");
+                Assert.That(createSwitchToken.IsCancellationRequested, Is.True,
+                    "Switching users must cancel the linked CancellationToken of an in-flight GetOrCreateCallAsync.");
+
+                getSwitchTcs.SetResult(validGetResponse);
+                createSwitchTcs.SetResult(validGetOrCreateResponse);
+
+                Assert.That(await CatchAsync<OperationCanceledException>(getSwitchTask), Is.Not.Null,
+                    "GetCallAsync superseded by switching users must throw OperationCanceledException.");
+                Assert.That(await CatchAsync<OperationCanceledException>(createSwitchTask), Is.Not.Null,
+                    "GetOrCreateCallAsync superseded by switching users must throw OperationCanceledException.");
+                Assert.That(env.Cache.Calls.AllItems, Is.Empty,
+                    "Canceled requests after user switch must not populate the new user's cache.");
+
+                // 3. GetOrCreateCallAsync backend 500 remains StreamApiException.
+                env.SetNextHttpResponse(new HttpResponse(false, 500,
+                    "{\"code\":1000,\"StatusCode\":500,\"message\":\"Internal server error\"}"));
+                var apiEx = await CatchAsync<StreamApiException>(
+                    env.Client.GetOrCreateCallAsync(StreamCallType.Default, "error-create"));
+                Assert.That(apiEx, Is.Not.Null,
+                    "GetOrCreateCallAsync must throw StreamApiException on HTTP 500.");
+                Assert.That(apiEx.StatusCode, Is.EqualTo(500));
+
+                // 4. GetCallAsync and GetOrCreateCallAsync superseded by Dispose.
+                var getDisposeTcs = new TaskCompletionSource<HttpResponse>();
+                env.NextHttpResponseTask = getDisposeTcs.Task;
+                var getDisposeTask = env.Client.GetCallAsync(StreamCallType.Default, "stale-call");
+                var getDisposeToken = env.LastCancellationToken;
+
+                var createDisposeTcs = new TaskCompletionSource<HttpResponse>();
+                env.NextHttpResponseTask = createDisposeTcs.Task;
+                var createDisposeTask = env.Client.GetOrCreateCallAsync(StreamCallType.Default, "stale-create");
+                var createDisposeToken = env.LastCancellationToken;
+
+                env.Client.Dispose();
+                Assert.That(getDisposeToken.IsCancellationRequested, Is.True,
+                    "Dispose must cancel the linked CancellationToken of an in-flight GetCallAsync.");
+                Assert.That(createDisposeToken.IsCancellationRequested, Is.True,
+                    "Dispose must cancel the linked CancellationToken of an in-flight GetOrCreateCallAsync.");
+
+                getDisposeTcs.SetResult(validGetResponse);
+                createDisposeTcs.SetResult(validGetOrCreateResponse);
+
+                Assert.That(await CatchAsync<OperationCanceledException>(getDisposeTask), Is.Not.Null,
+                    "GetCallAsync superseded by Dispose must throw OperationCanceledException.");
+                Assert.That(await CatchAsync<OperationCanceledException>(createDisposeTask), Is.Not.Null,
+                    "GetOrCreateCallAsync superseded by Dispose must throw OperationCanceledException.");
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator When_query_calls_or_members_empty_canceled_or_failed_expect_distinct_outcomes()
+            => When_query_calls_or_members_empty_canceled_or_failed_expect_distinct_outcomes_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_query_calls_or_members_empty_canceled_or_failed_expect_distinct_outcomes_Async()
+        {
+            using var env = new ContractClientHarness("user-1");
+            await env.ConnectAsync("user-1");
+
+            // 1. Successful empty QueryCallsAsync returns empty result and preserves cursors.
+            env.SetNextHttpResponse(new HttpResponse(true, 200, _serializer.Serialize(
+                new QueryCallsResponseInternalDTO
+                {
+                    Next = "empty-next",
+                    Prev = "empty-prev",
+                    Calls = new List<CallStateResponseFieldsInternalDTO>(),
+                })));
+            var emptyCalls = await env.Client.QueryCallsAsync();
+            Assert.That(emptyCalls, Is.Not.Null, "Successful empty QueryCallsAsync must return a QueryCallsResult.");
+            Assert.That(emptyCalls.Calls, Is.Empty, "Successful empty QueryCallsAsync must have an empty Calls list.");
+            Assert.That(emptyCalls.Next, Is.EqualTo("empty-next"));
+            Assert.That(emptyCalls.Prev, Is.EqualTo("empty-prev"));
+
+            // 2. Successful empty QueryMembersAsync returns empty result and preserves cursors.
+            var call = env.CreateCachedCall("default", "empty-members-call", createdById: "user-1", withSession: false);
+            env.SetNextHttpResponse(new HttpResponse(true, 200, _serializer.Serialize(
+                new QueryCallMembersResponseInternalDTO
+                {
+                    Next = "m-next",
+                    Prev = "m-prev",
+                    Members = new List<MemberResponseInternalDTO>(),
+                })));
+            var emptyMembers = await call.QueryMembersAsync();
+            Assert.That(emptyMembers, Is.Not.Null, "Successful empty QueryMembersAsync must return a QueryMembersResult.");
+            Assert.That(emptyMembers.Members, Is.Empty, "Successful empty QueryMembersAsync must have an empty Members list.");
+            Assert.That(emptyMembers.Next, Is.EqualTo("m-next"));
+            Assert.That(emptyMembers.Prev, Is.EqualTo("m-prev"));
+
+            // 3. Backend HTTP 500 on QueryCallsAsync and QueryMembersAsync throws StreamApiException.
+            env.SetNextHttpResponse(new HttpResponse(false, 500,
+                "{\"code\":1000,\"StatusCode\":500,\"message\":\"Internal server error\"}"));
+            var queryApiEx = await CatchAsync<StreamApiException>(env.Client.QueryCallsAsync());
+            Assert.That(queryApiEx, Is.Not.Null, "QueryCallsAsync must throw StreamApiException on HTTP 500.");
+            Assert.That(queryApiEx.StatusCode, Is.EqualTo(500));
+
+            env.SetNextHttpResponse(new HttpResponse(false, 500,
+                "{\"code\":1000,\"StatusCode\":500,\"message\":\"Internal server error\"}"));
+            var membersApiEx = await CatchAsync<StreamApiException>(call.QueryMembersAsync());
+            Assert.That(membersApiEx, Is.Not.Null, "QueryMembersAsync must throw StreamApiException on HTTP 500.");
+            Assert.That(membersApiEx.StatusCode, Is.EqualTo(500));
+
+            // 4. Pre-canceled CancellationToken throws OperationCanceledException without sending an HTTP request.
+            var requestCountBefore = env.HttpRequestCount;
+            using (var preCanceled = new CancellationTokenSource())
+            {
+                preCanceled.Cancel();
+                var preCancelEx = await CatchAsync<OperationCanceledException>(
+                    env.Client.QueryCallsAsync(cancellationToken: preCanceled.Token));
+                Assert.That(preCancelEx, Is.Not.Null,
+                    "QueryCallsAsync with an already-canceled token must throw OperationCanceledException.");
+                Assert.That(preCancelEx.CancellationToken, Is.EqualTo(preCanceled.Token),
+                    "OperationCanceledException must carry the caller's canceled token.");
+                Assert.That(env.HttpRequestCount, Is.EqualTo(requestCountBefore),
+                    "QueryCallsAsync with an already-canceled token must not send an HTTP request.");
+            }
+
+            // 5. CancellationToken canceled while QueryCallsAsync is in flight throws OperationCanceledException.
+            using (var inFlightCts = new CancellationTokenSource())
+            {
+                var inFlightTcs = new TaskCompletionSource<HttpResponse>();
+                env.NextHttpResponseTask = inFlightTcs.Task;
+                var inFlightTask = env.Client.QueryCallsAsync(cancellationToken: inFlightCts.Token);
+
+                inFlightCts.Cancel();
+                Assert.That(env.LastCancellationToken.IsCancellationRequested, Is.True,
+                    "Canceling the caller's token must cancel the token passed to IHttpClient.");
+
+                inFlightTcs.SetResult(new HttpResponse(true, 200, _serializer.Serialize(
+                    new QueryCallsResponseInternalDTO
+                    {
+                        Calls = new List<CallStateResponseFieldsInternalDTO>
+                        {
+                            new CallStateResponseFieldsInternalDTO
+                            {
+                                Call = new CallResponseInternalDTO
+                                {
+                                    Cid = "default:canceled-q",
+                                    Id = "canceled-q",
+                                    Type = "default",
+                                    Custom = new Dictionary<string, object>(),
+                                },
+                            },
+                        },
+                    })));
+
+                var inFlightEx = await CatchAsync<OperationCanceledException>(inFlightTask);
+                Assert.That(inFlightEx, Is.Not.Null,
+                    "Canceling the token while QueryCallsAsync is in flight must throw OperationCanceledException.");
+                Assert.That(inFlightEx.CancellationToken, Is.EqualTo(inFlightCts.Token),
+                    "OperationCanceledException must carry the caller's canceled token.");
+                Assert.That(env.Cache.Calls.TryGet("default:canceled-q", out _), Is.False,
+                    "Canceled QueryCallsAsync must not populate the cache.");
+            }
+
+            // 6. QueryCallsAsync and QueryMembersAsync superseded by user switch.
+            var switchCallsTcs = new TaskCompletionSource<HttpResponse>();
+            env.NextHttpResponseTask = switchCallsTcs.Task;
+            var switchCallsTask = env.Client.QueryCallsAsync();
+            var switchCallsToken = env.LastCancellationToken;
+
+            var switchMembersTcs = new TaskCompletionSource<HttpResponse>();
+            env.NextHttpResponseTask = switchMembersTcs.Task;
+            var switchMembersTask = call.QueryMembersAsync();
+            var switchMembersToken = env.LastCancellationToken;
+
+            env.SimulateDropIntoWaitToReconnect();
+            await env.ConnectAsync("user-2");
+            Assert.That(switchCallsToken.IsCancellationRequested, Is.True,
+                "Switching users must cancel the linked CancellationToken of an in-flight QueryCallsAsync.");
+            Assert.That(switchMembersToken.IsCancellationRequested, Is.True,
+                "Switching users must cancel the linked CancellationToken of an in-flight QueryMembersAsync.");
+
+            switchCallsTcs.SetResult(new HttpResponse(true, 200, _serializer.Serialize(
+                new QueryCallsResponseInternalDTO
+                {
+                    Calls = new List<CallStateResponseFieldsInternalDTO>
+                    {
+                        new CallStateResponseFieldsInternalDTO
+                        {
+                            Call = new CallResponseInternalDTO
+                            {
+                                Cid = "default:switch-q",
+                                Id = "switch-q",
+                                Type = "default",
+                                Custom = new Dictionary<string, object>(),
+                            },
+                        },
+                    },
+                })));
+            switchMembersTcs.SetResult(new HttpResponse(true, 200, _serializer.Serialize(
+                new QueryCallMembersResponseInternalDTO
+                {
+                    Members = new List<MemberResponseInternalDTO>
+                    {
+                        new MemberResponseInternalDTO
+                        {
+                            UserId = "switch-member",
+                            Role = "user",
+                            User = new UserResponseInternalDTO
+                            {
+                                Id = "switch-member",
+                                Name = "Switch Member",
+                                Custom = new Dictionary<string, object>(),
+                            },
+                        },
+                    },
+                })));
+
+            Assert.That(await CatchAsync<OperationCanceledException>(switchCallsTask), Is.Not.Null,
+                "QueryCallsAsync superseded by user switch must throw OperationCanceledException.");
+            Assert.That(await CatchAsync<OperationCanceledException>(switchMembersTask), Is.Not.Null,
+                "QueryMembersAsync superseded by user switch must throw OperationCanceledException.");
+            Assert.That(env.Cache.Calls.TryGet("default:switch-q", out _), Is.False,
+                "QueryCallsAsync superseded by user switch must not populate the cache.");
+            Assert.That(env.Cache.Users.TryGet("switch-member", out _), Is.False,
+                "QueryMembersAsync superseded by user switch must not populate the user cache.");
+
+            // 7. QueryCallsAsync and QueryMembersAsync superseded by Dispose.
+            var user2Call = env.CreateCachedCall("default", "dispose-members-call", createdById: "user-2", withSession: false);
+
+            var disposeCallsTcs = new TaskCompletionSource<HttpResponse>();
+            env.NextHttpResponseTask = disposeCallsTcs.Task;
+            var disposeCallsTask = env.Client.QueryCallsAsync();
+            var disposeCallsToken = env.LastCancellationToken;
+
+            var disposeMembersTcs = new TaskCompletionSource<HttpResponse>();
+            env.NextHttpResponseTask = disposeMembersTcs.Task;
+            var disposeMembersTask = user2Call.QueryMembersAsync();
+            var disposeMembersToken = env.LastCancellationToken;
+
+            env.Client.Dispose();
+            Assert.That(disposeCallsToken.IsCancellationRequested, Is.True,
+                "Dispose must cancel the linked CancellationToken of an in-flight QueryCallsAsync.");
+            Assert.That(disposeMembersToken.IsCancellationRequested, Is.True,
+                "Dispose must cancel the linked CancellationToken of an in-flight QueryMembersAsync.");
+
+            disposeCallsTcs.SetResult(new HttpResponse(true, 200, _serializer.Serialize(
+                new QueryCallsResponseInternalDTO
+                {
+                    Calls = new List<CallStateResponseFieldsInternalDTO>(),
+                })));
+            disposeMembersTcs.SetResult(new HttpResponse(true, 200, _serializer.Serialize(
+                new QueryCallMembersResponseInternalDTO
+                {
+                    Members = new List<MemberResponseInternalDTO>(),
+                })));
+
+            Assert.That(await CatchAsync<OperationCanceledException>(disposeCallsTask), Is.Not.Null,
+                "QueryCallsAsync superseded by Dispose must throw OperationCanceledException.");
+            Assert.That(await CatchAsync<OperationCanceledException>(disposeMembersTask), Is.Not.Null,
+                "QueryMembersAsync superseded by Dispose must throw OperationCanceledException.");
+        }
+
+        private static async Task<TException> CatchAsync<TException>(Task task) where TException : Exception
+        {
+            try
+            {
+                await task;
+                return null;
+            }
+            catch (TException ex)
+            {
+                return ex;
+            }
         }
 
         #endregion
@@ -1568,6 +1930,8 @@ namespace StreamVideo.Tests.Editor
             public RtcSession RtcSession { get; }
             public ICache Cache { get; }
             public string LastRequestBody { get; private set; }
+            public CancellationToken LastCancellationToken { get; private set; }
+            public int HttpRequestCount { get; private set; }
             public Task<HttpResponse> NextHttpResponseTask { get; set; }
 
             public ContractClientHarness(string defaultUserId)
@@ -1631,7 +1995,9 @@ namespace StreamVideo.Tests.Editor
                         Arg.Any<CancellationToken>())
                     .Returns(call =>
                     {
+                        HttpRequestCount++;
                         LastRequestBody = call.ArgAt<object>(2)?.ToString();
+                        LastCancellationToken = call.ArgAt<CancellationToken>(3);
                         if (NextHttpResponseTask != null)
                         {
                             var pending = NextHttpResponseTask;

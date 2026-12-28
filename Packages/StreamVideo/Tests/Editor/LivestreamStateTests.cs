@@ -682,10 +682,18 @@ namespace StreamVideo.Tests.Editor
             staleResponseTcs.SetResult(harness.CreateGetCallHttpResponse(
                 "livestream", "call-shared", backstage: false,
                 new List<OwnCapabilityInternalEnumDTO> { OwnCapabilityInternalEnumDTO.Join_Backstage }));
-            var staleResult = await staleGetTask;
+            OperationCanceledException staleException = null;
+            try
+            {
+                await staleGetTask;
+            }
+            catch (OperationCanceledException ex)
+            {
+                staleException = ex;
+            }
 
-            Assert.That(staleResult, Is.Null,
-                "A stale GetCallAsync completing after disconnect/user switch must return null.");
+            Assert.That(staleException, Is.Not.Null,
+                "A stale GetCallAsync completing after disconnect/user switch must throw OperationCanceledException.");
             Assert.That(currentCall.Backstage, Is.True,
                 "A stale GetCallAsync response must not overwrite the next session's cached Backstage state.");
             Assert.That(currentCall.HasPermissions(OwnCapability.JoinBackstage), Is.False,
@@ -712,10 +720,18 @@ namespace StreamVideo.Tests.Editor
             staleResponseTcs.SetResult(harness.CreateGetOrCreateCallHttpResponse(
                 "livestream", "call-shared-create", backstage: false,
                 new List<OwnCapabilityInternalEnumDTO> { OwnCapabilityInternalEnumDTO.Join_Backstage }));
-            var staleResult = await staleGetOrCreateTask;
+            OperationCanceledException staleException = null;
+            try
+            {
+                await staleGetOrCreateTask;
+            }
+            catch (OperationCanceledException ex)
+            {
+                staleException = ex;
+            }
 
-            Assert.That(staleResult, Is.Null,
-                "A stale GetOrCreateCallAsync completing after disconnect/user switch must return null.");
+            Assert.That(staleException, Is.Not.Null,
+                "A stale GetOrCreateCallAsync completing after disconnect/user switch must throw OperationCanceledException.");
             Assert.That(currentCall.Backstage, Is.True,
                 "A stale GetOrCreateCallAsync response must not overwrite the next session's cached Backstage state.");
             Assert.That(currentCall.HasPermissions(OwnCapability.JoinBackstage), Is.False,

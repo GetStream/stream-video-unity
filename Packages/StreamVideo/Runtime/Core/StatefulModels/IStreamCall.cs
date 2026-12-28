@@ -367,7 +367,10 @@ namespace StreamVideo.Core.StatefulModels
         Task MuteOthersAsync(bool audio, bool video, bool screenShare);
 
         /// <summary>
-        /// Query members in this call. The result won't be stored in the call state.
+        /// Query members in this call. The result won't be stored in the call state. Returns an empty
+        /// <see cref="QueryMembersResult"/> only for a successful query with no matches. Throws
+        /// <see cref="OperationCanceledException"/> if the client session ends, switches users, or is disposed
+        /// while the request is in flight, and <see cref="StreamVideo.Core.Exceptions.StreamApiException"/> on backend failures.
         /// </summary>
         /// <param name="filters">[Optional] filters</param>
         /// <param name="sort">[Optional] sort</param>

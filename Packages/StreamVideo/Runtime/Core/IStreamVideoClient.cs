@@ -121,50 +121,60 @@ namespace StreamVideo.Core
             CancellationToken cancellationToken);
         
         /// <summary>
-        /// Gets <see cref="IStreamCall"/> information without joining it. Returns null if the call doesn't exist,
-        /// or if <see cref="DisconnectAsync"/>, switching to another user, or <see cref="IDisposable.Dispose"/>
-        /// happens while the request is in flight.
+        /// Gets <see cref="IStreamCall"/> information without joining it. Returns <c>null</c> only if the call does not exist.
+        /// Throws <see cref="OperationCanceledException"/> if <see cref="DisconnectAsync"/>, switching to another user,
+        /// or <see cref="IDisposable.Dispose"/> happens while the request is in flight, and
+        /// <see cref="Exceptions.StreamApiException"/> on backend failures.
         /// </summary>
         Task<IStreamCall> GetCallAsync(StreamCallType callType, string callId);
         
         /// <summary>
-        /// Gets <see cref="IStreamCall"/> information without joining it. Returns null if the call doesn't exist,
-        /// or if <see cref="DisconnectAsync"/>, switching to another user, or <see cref="IDisposable.Dispose"/>
-        /// happens while the request is in flight.
+        /// Gets <see cref="IStreamCall"/> information without joining it. Returns <c>null</c> only if the call does not exist.
+        /// Throws <see cref="OperationCanceledException"/> if <paramref name="cancellationToken"/> is canceled or if
+        /// <see cref="DisconnectAsync"/>, switching to another user, or <see cref="IDisposable.Dispose"/> happens
+        /// while the request is in flight, and <see cref="Exceptions.StreamApiException"/> on backend failures.
         /// </summary>
         Task<IStreamCall> GetCallAsync(StreamCallType callType, string callId,
             CancellationToken cancellationToken);
 
         /// <summary>
         /// Get a call with a specified Type and ID. If such a call doesn't exist, it will be created.
-        /// Returns null if <see cref="DisconnectAsync"/>, switching to another user, or <see cref="IDisposable.Dispose"/>
-        /// happens while the request is in flight.
+        /// Throws <see cref="OperationCanceledException"/> if <see cref="DisconnectAsync"/>, switching to another user,
+        /// or <see cref="IDisposable.Dispose"/> happens while the request is in flight, and
+        /// <see cref="Exceptions.StreamApiException"/> on backend failures.
         /// </summary>
         /// <param name="callType">Call type - this defines the permissions and other settings for the call. Read more in the <a href="https://getstream.io/video/docs/unity/guides/call-types/">Call Types Docs</a></param>
         /// <param name="callId">Call ID</param>
-        /// <returns>Call object of type <see cref="IStreamCall"/>, or null if the session ended or switched before the request completed.</returns>
+        /// <returns>Call object of type <see cref="IStreamCall"/>.</returns>
         Task<IStreamCall> GetOrCreateCallAsync(StreamCallType callType, string callId);
         
         /// <summary>
         /// Get a call with a specified Type and ID. If such a call doesn't exist, it will be created.
-        /// Returns null if <see cref="DisconnectAsync"/>, switching to another user, or <see cref="IDisposable.Dispose"/>
-        /// happens while the request is in flight.
+        /// Throws <see cref="OperationCanceledException"/> if <paramref name="cancellationToken"/> is canceled or if
+        /// <see cref="DisconnectAsync"/>, switching to another user, or <see cref="IDisposable.Dispose"/> happens
+        /// while the request is in flight, and <see cref="Exceptions.StreamApiException"/> on backend failures.
         /// </summary>
         /// <param name="callType">Call type - this defines the permissions and other settings for the call. Read more in the <a href="https://getstream.io/video/docs/unity/guides/call-types/">Call Types Docs</a></param>
         /// <param name="callId">Call ID</param>
-        /// <returns>Call object of type <see cref="IStreamCall"/>, or null if the session ended or switched before the request completed.</returns>
+        /// <param name="cancellationToken">Token to cancel the request.</param>
+        /// <returns>Call object of type <see cref="IStreamCall"/>.</returns>
         Task<IStreamCall> GetOrCreateCallAsync(StreamCallType callType, string callId, CancellationToken cancellationToken);
 
         /// <summary>
-        /// Query calls matching optional filter and sort criteria.
+        /// Query calls matching optional filter and sort criteria. Returns an empty <see cref="QueryCallsResult"/>
+        /// only for a successful query with no matches. Throws <see cref="OperationCanceledException"/> if
+        /// <paramref name="cancellationToken"/> is canceled or if <see cref="DisconnectAsync"/>, switching to another user,
+        /// or <see cref="IDisposable.Dispose"/> happens while the request is in flight, and
+        /// <see cref="Exceptions.StreamApiException"/> on backend failures.
         /// </summary>
         /// <param name="filters">Optional field filter rules. Multiple rules targeting the same field are merged.</param>
         /// <param name="sort">Optional sort specification.</param>
         /// <param name="limit">Maximum number of calls to return per page.</param>
         /// <param name="prev">Cursor for the previous page.</param>
         /// <param name="next">Cursor for the next page.</param>
+        /// <param name="cancellationToken">Optional token to cancel the request.</param>
         Task<QueryCallsResult> QueryCallsAsync(IEnumerable<IFieldFilterRule> filters = null, CallSort sort = null,
-            int limit = 25, string prev = null, string next = null);
+            int limit = 25, string prev = null, string next = null, CancellationToken cancellationToken = default);
 
 #if STREAM_DEBUG_ENABLED
         Task SendDebugLogs(string callId, string participantId);

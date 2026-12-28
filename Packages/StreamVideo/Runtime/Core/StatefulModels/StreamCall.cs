@@ -492,10 +492,34 @@ namespace StreamVideo.Core.StatefulModels
                 Type = Type
             };
 
-            var response = await LowLevelClient.InternalVideoClientApi.QueryMembersAsync(request);
-            if (!IsHandleValid)
+            QueryCallMembersResponseInternalDTO response;
+            using (var sessionLinkedCts = Client.CreateSessionLinkedTokenSource(CancellationToken.None,
+                out var sessionGeneration))
             {
-                return new QueryMembersResult();
+                var cancellationToken = sessionLinkedCts?.Token ?? CancellationToken.None;
+                try
+                {
+                    response = await LowLevelClient.InternalVideoClientApi.QueryMembersAsync(request,
+                        cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    Client.ThrowIfSessionSuperseded(sessionGeneration);
+                    if (!IsHandleValid)
+                    {
+                        throw new OperationCanceledException(
+                            "The operation was canceled because the client session ended, switched users, or was disposed.");
+                    }
+
+                    throw;
+                }
+
+                Client.ThrowIfSessionSuperseded(sessionGeneration);
+                if (!IsHandleValid)
+                {
+                    throw new OperationCanceledException(
+                        "The operation was canceled because the client session ended, switched users, or was disposed.");
+                }
             }
 
             if (response == null || response.Members == null || response.Members.Count == 0)

@@ -152,23 +152,32 @@ namespace StreamVideo.Core
             CancellationToken cancellationToken)
         {
             ThrowIfDisposed();
+            cancellationToken.ThrowIfCancellationRequested();
 
             //StreamTodo: validate input
-            var sessionGeneration = Volatile.Read(ref _watchSessionGeneration);
             GetCallResponseInternalDTO callData;
-            try
+            using (var sessionLinkedCts = CreateSessionLinkedTokenSource(cancellationToken, out var sessionGeneration))
             {
-                callData = await InternalLowLevelClient.InternalVideoClientApi.GetCallAsync(callType, callId,
-                    new GetOrCreateCallRequestInternalDTO(), cancellationToken);
-            }
-            catch (StreamApiException e) when (IsNotFoundError(e))
-            {
-                return null;
-            }
+                try
+                {
+                    callData = await InternalLowLevelClient.InternalVideoClientApi.GetCallAsync(callType, callId,
+                        new GetOrCreateCallRequestInternalDTO(), sessionLinkedCts.Token);
+                }
+                catch (StreamApiException e) when (IsNotFoundError(e))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    ThrowIfSessionSuperseded(sessionGeneration);
+                    return null;
+                }
+                catch (OperationCanceledException)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    ThrowIfSessionSuperseded(sessionGeneration);
+                    throw;
+                }
 
-            if (sessionGeneration != Volatile.Read(ref _watchSessionGeneration) || Volatile.Read(ref _disposed) != 0)
-            {
-                return null;
+                cancellationToken.ThrowIfCancellationRequested();
+                ThrowIfSessionSuperseded(sessionGeneration);
             }
 
             var call = _cache.TryCreateOrUpdate(callData);
@@ -187,15 +196,26 @@ namespace StreamVideo.Core
             CancellationToken cancellationToken)
         {
             ThrowIfDisposed();
+            cancellationToken.ThrowIfCancellationRequested();
 
             //StreamTodo: validate input
-            var sessionGeneration = Volatile.Read(ref _watchSessionGeneration);
-            var callData
-                = await InternalLowLevelClient.InternalVideoClientApi.GetOrCreateCallAsync(callType, callId,
-                    new GetOrCreateCallRequestInternalDTO(), cancellationToken);
-            if (sessionGeneration != Volatile.Read(ref _watchSessionGeneration) || Volatile.Read(ref _disposed) != 0)
+            GetOrCreateCallResponseInternalDTO callData;
+            using (var sessionLinkedCts = CreateSessionLinkedTokenSource(cancellationToken, out var sessionGeneration))
             {
-                return null;
+                try
+                {
+                    callData = await InternalLowLevelClient.InternalVideoClientApi.GetOrCreateCallAsync(callType,
+                        callId, new GetOrCreateCallRequestInternalDTO(), sessionLinkedCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    ThrowIfSessionSuperseded(sessionGeneration);
+                    throw;
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                ThrowIfSessionSuperseded(sessionGeneration);
             }
 
             //StreamTodo: what if null?
@@ -557,10 +577,12 @@ namespace StreamVideo.Core
         // }
 
         public async Task<QueryCallsResult> QueryCallsAsync(IEnumerable<IFieldFilterRule> filters = null,
-            CallSort sort = null, int limit = 25, string prev = null, string next = null)
+            CallSort sort = null, int limit = 25, string prev = null, string next = null,
+            CancellationToken cancellationToken = default)
         {
             ThrowIfDisposed();
-            var sessionGeneration = Volatile.Read(ref _watchSessionGeneration);
+            cancellationToken.ThrowIfCancellationRequested();
+
             var request = new QueryCallsRequestInternalDTO
             {
                 FilterConditions = FieldFilterRule.BuildFilterConditions(filters),
@@ -571,10 +593,23 @@ namespace StreamVideo.Core
                 Watch = false
             };
 
-            var response = await InternalLowLevelClient.InternalVideoClientApi.QueryCallsAsync(request);
-            if (sessionGeneration != Volatile.Read(ref _watchSessionGeneration) || Volatile.Read(ref _disposed) != 0)
+            QueryCallsResponseInternalDTO response;
+            using (var sessionLinkedCts = CreateSessionLinkedTokenSource(cancellationToken, out var sessionGeneration))
             {
-                return new QueryCallsResult();
+                try
+                {
+                    response = await InternalLowLevelClient.InternalVideoClientApi.QueryCallsAsync(request,
+                        sessionLinkedCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    ThrowIfSessionSuperseded(sessionGeneration);
+                    throw;
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                ThrowIfSessionSuperseded(sessionGeneration);
             }
 
             if (response == null || response.Calls == null || response.Calls.Count == 0)
@@ -712,6 +747,13 @@ namespace StreamVideo.Core
             }
         }
 
+        CancellationTokenSource IInternalStreamVideoClient.CreateSessionLinkedTokenSource(
+            CancellationToken cancellationToken, out int sessionGeneration)
+            => CreateSessionLinkedTokenSource(cancellationToken, out sessionGeneration);
+
+        void IInternalStreamVideoClient.ThrowIfSessionSuperseded(int sessionGeneration)
+            => ThrowIfSessionSuperseded(sessionGeneration);
+
         Task IInternalStreamVideoClient.LeaveCallAsync(IStreamCall call)
             => LeaveCallAsync(call, CallLeaveReason.UserLeft);
 
@@ -847,6 +889,8 @@ namespace StreamVideo.Core
         private readonly ILogs _logs;
         private readonly ICache _cache;
         private readonly HashSet<string> _watchedCallCids = new HashSet<string>();
+        private readonly object _sessionCancellationLock = new object();
+        private CancellationTokenSource _sessionCts = new CancellationTokenSource();
         private int _watchSessionGeneration;
         private int _handleSessionGeneration;
         private int _disconnectResetTokenSequence;
@@ -1511,10 +1555,49 @@ namespace StreamVideo.Core
 
         private void ClearWatchedCalls()
         {
-            Interlocked.Increment(ref _watchSessionGeneration);
+            CancellationTokenSource previousSessionCts;
+            lock (_sessionCancellationLock)
+            {
+                Interlocked.Increment(ref _watchSessionGeneration);
+                previousSessionCts = _sessionCts;
+                _sessionCts = Volatile.Read(ref _disposed) != 0 ? null : new CancellationTokenSource();
+            }
+
             Interlocked.Increment(ref _watchConnectionGeneration);
             _lastConnectedConnectionId = null;
             _watchedCallCids.Clear();
+
+            if (previousSessionCts != null)
+            {
+                try
+                {
+                    previousSessionCts.Cancel();
+                }
+                finally
+                {
+                    previousSessionCts.Dispose();
+                }
+            }
+        }
+
+        private CancellationTokenSource CreateSessionLinkedTokenSource(CancellationToken cancellationToken,
+            out int sessionGeneration)
+        {
+            lock (_sessionCancellationLock)
+            {
+                ThrowIfDisposed();
+                sessionGeneration = Volatile.Read(ref _watchSessionGeneration);
+                return CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _sessionCts.Token);
+            }
+        }
+
+        private void ThrowIfSessionSuperseded(int sessionGeneration)
+        {
+            if (sessionGeneration != Volatile.Read(ref _watchSessionGeneration) || Volatile.Read(ref _disposed) != 0)
+            {
+                throw new OperationCanceledException(
+                    "The operation was canceled because the client session ended, switched users, or was disposed.");
+            }
         }
 
         private void RestoreWatchedCalls(int connectionGeneration)

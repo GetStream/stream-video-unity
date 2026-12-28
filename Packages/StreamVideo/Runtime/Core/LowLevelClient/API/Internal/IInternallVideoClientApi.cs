@@ -70,9 +70,12 @@ namespace StreamVideo.Core.LowLevelClient.API.Internal
 
         Task<StopTranscriptionResponseInternalDTO> StopTranscriptionAsync(StreamCallType callType, string callId);
 
-        Task<QueryCallMembersResponseInternalDTO> QueryMembersAsync(QueryCallMembersRequestInternalDTO queryMembersRequest);
+        Task<QueryCallMembersResponseInternalDTO> QueryMembersAsync(
+            QueryCallMembersRequestInternalDTO queryMembersRequest,
+            CancellationToken cancellationToken = default);
 
-        Task<QueryCallsResponseInternalDTO> QueryCallsAsync(QueryCallsRequestInternalDTO queryCallsRequest);
+        Task<QueryCallsResponseInternalDTO> QueryCallsAsync(QueryCallsRequestInternalDTO queryCallsRequest,
+            CancellationToken cancellationToken = default);
 
         Task<ResponseInternalDTO> DeleteDeviceAsync(string deviceId, string userId);
 

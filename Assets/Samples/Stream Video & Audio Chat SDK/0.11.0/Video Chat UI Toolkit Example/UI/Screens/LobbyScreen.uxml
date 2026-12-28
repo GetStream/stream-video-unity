@@ -36,6 +36,22 @@
                             <ui:VisualElement picking-mode="Ignore" class="icon icon--videocam lobby__device-icon" />
                         </ui:VisualElement>
                     </ui:VisualElement>
+                    <ui:VisualElement name="livestream-options" class="lobby__livestream-options hidden">
+                        <ui:VisualElement name="android-audio-mode" class="lobby__audio-mode hidden">
+                            <ui:Label text="Android Audio Mode" class="lobby__audio-mode-label" />
+                            <ui:DropdownField name="android-audio-mode-dropdown" class="lobby__audio-mode-dropdown" />
+                        </ui:VisualElement>
+                        <ui:VisualElement name="advanced-settings" class="lobby__advanced">
+                            <ui:Button name="advanced-settings-toggle" text="" class="btn lobby__advanced-header">
+                                <ui:Label text="Advanced Settings" class="lobby__advanced-title font-semibold" />
+                                <ui:VisualElement name="advanced-settings-chevron" class="icon icon--expand-more lobby__advanced-chevron" />
+                            </ui:Button>
+                            <ui:VisualElement name="advanced-settings-content" class="lobby__advanced-content hidden">
+                                <ui:Toggle name="high-scale-publisher-toggle" text="Optimize for large audiences" tooltip="Informs the backend about the expected large audience." class="lobby__toggle" />
+                                <ui:Label text="Informs the backend about the expected large audience." class="lobby__toggle-hint" />
+                            </ui:VisualElement>
+                        </ui:VisualElement>
+                    </ui:VisualElement>
                     <ui:Label name="error-label" text="" class="lobby__error hidden" />
                     <ui:Button name="join-button" text="Start Call" class="btn btn-primary lobby__join" />
                 </ui:VisualElement>

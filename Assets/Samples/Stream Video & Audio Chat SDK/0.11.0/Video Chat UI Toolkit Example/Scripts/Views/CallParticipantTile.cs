@@ -29,7 +29,8 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
             // Bind remote audio (safe no-op for the local participant).
             _audioSourceHost = new GameObject("Audio: " + Participant.UserId);
             _audioSourceHost.transform.SetParent(_app.transform, worldPositionStays: false);
-            _audioBinding = Participant.SetAudioSourceTarget(_audioSourceHost.AddComponent<AudioSource>());
+            _audioSource = _audioSourceHost.AddComponent<AudioSource>();
+            _audioBinding = Participant.SetAudioSourceTarget(_audioSource);
         }
 
         public void Update(bool highlightSpeaker)
@@ -48,6 +49,14 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
             _view.SetHighlighted(highlightSpeaker && Participant.IsDominantSpeaker);
         }
 
+        public void SetAudioMuted(bool muted)
+        {
+            if (_audioSource != null)
+            {
+                _audioSource.mute = muted;
+            }
+        }
+
         public void Dispose()
         {
             _videoBinding?.Dispose();
@@ -59,6 +68,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
             {
                 Object.Destroy(_audioSourceHost);
                 _audioSourceHost = null;
+                _audioSource = null;
             }
 
             Root.RemoveFromHierarchy();
@@ -70,6 +80,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Views
         private IDisposable _videoBinding;
         private IDisposable _audioBinding;
         private GameObject _audioSourceHost;
+        private AudioSource _audioSource;
         private Vector2Int _lastRequestedResolution;
 
         private static string GetDisplayName(IStreamVideoCallParticipant participant)

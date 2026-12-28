@@ -44,13 +44,50 @@
     margin-top: 40px;
 }
 
+.call-type-selector {
+    flex-direction: row;
+    padding: 4px;
+    border-radius: 14px;
+    background-color: var(--color-control);
+    margin-bottom: 16px;
+}
+
+.app-root .call-type-selector__button,
+.app-root .call-type-selector__button:hover,
+.app-root .call-type-selector__button:active {
+    flex-grow: 1;
+    flex-basis: 0;
+    height: 36px;
+    margin-right: 4px;
+    border-radius: 10px;
+    background-color: rgba(0, 0, 0, 0);
+    color: var(--color-text-secondary);
+    font-size: 14px;
+    -unity-font: url("../Fonts/Inter-Medium.ttf");
+}
+
+.app-root .call-type-selector__button--last,
+.app-root .call-type-selector__button--last:hover,
+.app-root .call-type-selector__button--last:active {
+    margin-right: 0;
+}
+
+.app-root .call-type-selector__button.is-selected,
+.app-root .call-type-selector__button.is-selected:hover,
+.app-root .call-type-selector__button.is-selected:active {
+    background-color: var(--color-bg);
+    color: var(--color-text-primary);
+    -unity-font: url("../Fonts/Inter-SemiBold.ttf");
+}
+
 .start-call__join-row {
     flex-direction: row;
     align-items: center;
 }
 
 .app-root .start-call__join-row .btn-text {
-    width: 104px;
+    min-width: 104px;
+    flex-shrink: 0;
     margin-left: 8px;
 }
 

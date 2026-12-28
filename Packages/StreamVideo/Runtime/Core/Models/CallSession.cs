@@ -114,24 +114,47 @@ namespace StreamVideo.Core.Models
             using (new HashSetPoolScope<string>(out var tempPrevSessionIds))
             using (new ListPoolScope<(string sessionId, string userId)>(out var tempRemovedParticipants))
             using (new HashSetPoolScope<string>(out var tempNewSessionIds))
+            using (new ListPoolScope<StreamVideoCallParticipant>(out var nextParticipants))
+            using (new ListPoolScope<(StreamVideoCallParticipant participant, StreamVideoCallParticipant.SfuSnapshotDiff diff)>(
+                       out var pendingDiffs))
             {
                 foreach (var p in _participants)
                 {
                     tempPrevSessionIds.Add(p.SessionId);
                 }
 
-                // Treat SFU as the most updated source of truth for participants
-                _participants.Clear();
-
+                // Apply snapshot fields before replacing _participants or raising track/media callbacks so listeners
+                // never observe a half-rebuilt Participants roster during reconnect JoinResponse.
                 // dto.CallState.Participants may not contain all participants
                 foreach (var dtoParticipant in dto.Participants)
                 {
-                    var participant = cache.TryCreateOrUpdate(dtoParticipant);
+                    var sessionId = dtoParticipant?.SessionId;
+                    if (!string.IsNullOrEmpty(sessionId) && tempNewSessionIds.Contains(sessionId))
+                    {
+                        continue;
+                    }
+
+                    StreamVideoCallParticipant participant;
+                    if (!string.IsNullOrEmpty(sessionId) && cache.CallParticipants.TryGet(sessionId, out var existing))
+                    {
+                        existing.ApplySfuSnapshotDeferred(dtoParticipant, includeRealtimeMediaState: true, out var diff);
+                        pendingDiffs.Add((existing, diff));
+                        participant = existing;
+                    }
+                    else
+                    {
+                        participant = cache.TryCreateOrUpdate(dtoParticipant);
+                    }
+
                     if (tempNewSessionIds.Add(participant.SessionId))
                     {
-                        _participants.Add(participant);
+                        nextParticipants.Add(participant);
                     }
                 }
+
+                // Treat SFU as the most updated source of truth for participants
+                _participants.Clear();
+                _participants.AddRange(nextParticipants);
 
                 foreach (var prevId in tempPrevSessionIds)
                 {
@@ -144,6 +167,14 @@ namespace StreamVideo.Core.Models
                         tempRemovedParticipants.Add((prevId, userId));
                         cache.CallParticipants.TryRemove(prevId);
                     }
+                }
+
+                ((IStateLoadableFrom<SfuParticipantCount, ParticipantCount>)ParticipantCount).LoadFromDto(
+                    dto.ParticipantCount, cache);
+
+                foreach (var (participant, diff) in pendingDiffs)
+                {
+                    participant.CompleteSfuSnapshotSync(diff);
                 }
 
                 foreach (var (sessionId, userId) in tempRemovedParticipants)
@@ -159,9 +190,6 @@ namespace StreamVideo.Core.Models
                     }
                 }
             }
-
-            ((IStateLoadableFrom<SfuParticipantCount, ParticipantCount>)ParticipantCount).LoadFromDto(
-                dto.ParticipantCount, cache);
         }
 
         internal void UpdateFromSfu(ParticipantJoined participantJoined, ICache cache)

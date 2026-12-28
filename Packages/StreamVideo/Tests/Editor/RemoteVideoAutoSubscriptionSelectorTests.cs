@@ -1,6 +1,5 @@
 #if STREAM_TESTS_ENABLED
 using System;
-using System.Collections.Generic;
 using NUnit.Framework;
 using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.StatefulModels;
@@ -353,22 +352,6 @@ namespace StreamVideo.Tests.Editor
                 "Cleared participant must claim an open auto slot on Reconcile.");
             Assert.That(_selector.ShouldSubscribe("p1", true), Is.True,
                 "Cleared participant must be subscribed once it claims an auto slot.");
-        }
-
-        [Test]
-        public void When_reconcile_prunes_auto_selected_participants_expect_removed_sessions_reported()
-        {
-            _selector.Reconcile(new[] { "p1", "p2", "p3" });
-
-            var removed = new List<string>();
-            _selector.Reconcile(new[] { "p1", "p3" }, removed);
-            Assert.That(removed, Is.EquivalentTo(new[] { "p2" }),
-                "Reconcile must report auto-selected participants that stopped publishing.");
-
-            removed.Clear();
-            _selector.Reconcile(Array.Empty<string>(), removed);
-            Assert.That(removed, Is.EquivalentTo(new[] { "p1", "p3" }),
-                "Reconcile with no publishers must report all cleared auto-selected participants.");
         }
 
         [Test]

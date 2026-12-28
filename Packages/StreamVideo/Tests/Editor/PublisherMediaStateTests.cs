@@ -19,16 +19,17 @@ using UnityEngine.TestTools;
 using UnityEngine.UI;
 using Object = UnityEngine.Object;
 using PublicTrackType = StreamVideo.Core.Models.Sfu.TrackType;
+using SfuCallState = StreamVideo.v1.Sfu.Models.CallState;
 using SfuParticipant = StreamVideo.v1.Sfu.Models.Participant;
+using SfuParticipantCount = StreamVideo.v1.Sfu.Models.ParticipantCount;
 using SfuTrackType = StreamVideo.v1.Sfu.Models.TrackType;
 using UiImage = UnityEngine.UIElements.Image;
 
 namespace StreamVideo.Tests.Editor
 {
     /// <summary>
-    /// Tests for publisher-vs-received media state, <see cref="IStreamVideoCallParticipant.PublishedMediaStateChanged"/>,
-    /// <see cref="IncomingVideoPreference"/>, and unsubscribe <see cref="StreamVideoTrack"/> cleanup on
-    /// <see cref="StreamVideoCallParticipant"/>.
+    /// Tests for publisher-vs-received media state, <see cref="IncomingVideoPreference"/>, and unsubscribe
+    /// <see cref="StreamVideoTrack"/> cleanup on <see cref="StreamVideoCallParticipant"/>.
     /// </summary>
     internal sealed class PublisherMediaStateTests
     {
@@ -93,18 +94,18 @@ namespace StreamVideo.Tests.Editor
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
-        public IEnumerator When_snapshot_unpublishes_video_expect_video_track_disposed_and_published_event_fired()
-            => When_snapshot_unpublishes_video_expect_video_track_disposed_and_published_event_fired_Async()
+        public IEnumerator When_snapshot_unpublishes_video_expect_video_track_disposed_and_target_cleared()
+            => When_snapshot_unpublishes_video_expect_video_track_disposed_and_target_cleared_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
-        public IEnumerator When_remote_audio_state_changes_without_received_track_expect_flag_and_event_follow_publisher()
-            => When_remote_audio_state_changes_without_received_track_expect_flag_and_event_follow_publisher_Async()
+        public IEnumerator When_remote_audio_state_changes_without_received_track_expect_flag_follows_publisher()
+            => When_remote_audio_state_changes_without_received_track_expect_flag_follows_publisher_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
-        public IEnumerator When_local_background_suspended_expect_flags_unchanged_and_no_published_media_event()
-            => When_local_background_suspended_expect_flags_unchanged_and_no_published_media_event_Async()
+        public IEnumerator When_local_background_suspended_expect_flags_unchanged()
+            => When_local_background_suspended_expect_flags_unchanged_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
@@ -118,8 +119,8 @@ namespace StreamVideo.Tests.Editor
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
-        public IEnumerator When_track_published_snapshot_drops_other_track_expect_video_track_cleared_and_published_event_fired()
-            => When_track_published_snapshot_drops_other_track_expect_video_track_cleared_and_published_event_fired_Async()
+        public IEnumerator When_track_published_snapshot_drops_other_track_expect_video_track_cleared()
+            => When_track_published_snapshot_drops_other_track_expect_video_track_cleared_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
@@ -133,8 +134,18 @@ namespace StreamVideo.Tests.Editor
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
-        public IEnumerator When_remote_participant_leaves_with_empty_snapshot_expect_no_spurious_published_media_events()
-            => When_remote_participant_leaves_with_empty_snapshot_expect_no_spurious_published_media_events_Async()
+        public IEnumerator When_remote_participant_leaves_with_empty_snapshot_expect_no_spurious_track_events()
+            => When_remote_participant_leaves_with_empty_snapshot_expect_no_spurious_track_events_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_late_video_stream_arrives_for_unselected_auto_or_unpublished_participant_expect_no_zombie_track_and_recovery_on_resubscribe()
+            => When_late_video_stream_arrives_for_unselected_auto_or_unpublished_participant_expect_no_zombie_track_and_recovery_on_resubscribe_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_reconnect_join_response_changes_published_tracks_expect_track_event_sees_full_roster_and_preserves_other_slots()
+            => When_reconnect_join_response_changes_published_tracks_expect_track_event_sees_full_roster_and_preserves_other_slots_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         private async Task When_server_pauses_video_and_screenshare_expect_publisher_flags_true_and_last_frame_held_Async()
@@ -159,9 +170,7 @@ namespace StreamVideo.Tests.Editor
             Assert.That(shareUi.image, Is.SameAs(shareMedia.Texture),
                 "Precondition: screen-share UI Toolkit Image displays live frame.");
 
-            var publishedEvents = new List<(ParticipantMediaTrackKind Kind, bool Enabled)>();
             var receivedTrackEvents = new List<(IStreamTrack Track, bool Enabled)>();
-            remote.PublishedMediaStateChanged += (_, kind, enabled) => publishedEvents.Add((kind, enabled));
             remote.TrackIsEnabledChanged += (_, track) => receivedTrackEvents.Add((track, track.IsEnabled));
 
             _harness.Sfu.EnqueueEvent(new SfuEvent
@@ -203,8 +212,6 @@ namespace StreamVideo.Tests.Editor
                 "Participant IsVideoEnabled must stay true during SFU bandwidth pause.");
             Assert.That(remote.IsScreenSharing, Is.True,
                 "Participant IsScreenSharing must stay true during SFU bandwidth pause.");
-            Assert.That(publishedEvents, Is.Empty,
-                "SFU pause must not raise PublishedMediaStateChanged.");
             Assert.That(receivedTrackEvents, Has.Count.EqualTo(2),
                 "TrackIsEnabledChanged must fire once for each paused received track.");
 
@@ -235,10 +242,7 @@ namespace StreamVideo.Tests.Editor
             Assert.That(raw.texture, Is.SameAs(cameraMedia.Texture),
                 "Precondition: SFU pause holds last frame.");
 
-            var publishedEvents = new List<(ParticipantMediaTrackKind Kind, bool Enabled, bool TrackNullAtCallback)>();
             var receivedTrackEvents = 0;
-            remote.PublishedMediaStateChanged += (p, kind, enabled) =>
-                publishedEvents.Add((kind, enabled, p.VideoTrack == null));
             remote.TrackIsEnabledChanged += (_, _) => receivedTrackEvents++;
 
             _harness.Sfu.EnqueueEvent(new SfuEvent
@@ -258,8 +262,6 @@ namespace StreamVideo.Tests.Editor
                 "TrackUnpublished must dispose and clear VideoTrack.");
             Assert.That(ReferenceEquals(raw.texture, null), Is.True,
                 "UNI-404/407: publisher turning camera off must clear the SDK-owned render target even when server-paused.");
-            Assert.That(publishedEvents, Is.EqualTo(new[] { (ParticipantMediaTrackKind.Video, false, true) }),
-                "PublishedMediaStateChanged must fire once with Video=false after VideoTrack is cleared.");
             Assert.That(receivedTrackEvents, Is.EqualTo(0),
                 "Unpublishing an already server-paused track must not fire a spurious TrackIsEnabledChanged.");
         }
@@ -279,9 +281,6 @@ namespace StreamVideo.Tests.Editor
             Assert.That(raw.texture, Is.SameAs(media1.Texture),
                 "Precondition: RawImage renders SDK texture.");
 
-            var publishedEvents = new List<(ParticipantMediaTrackKind Kind, bool Enabled)>();
-            remote.PublishedMediaStateChanged += (_, kind, enabled) => publishedEvents.Add((kind, enabled));
-
             remote.SetIncomingVideoPreference(IncomingVideoPreference.Disabled);
 
             Assert.That(remote.IncomingVideoPreference, Is.EqualTo(IncomingVideoPreference.Disabled),
@@ -292,8 +291,6 @@ namespace StreamVideo.Tests.Editor
                 "Disposing VideoTrack on Disabled must clear SDK-owned RawImage texture to CLR null.");
             Assert.That(remote.IsVideoEnabled, Is.True,
                 "Local unsubscribe (Disabled) must keep publisher IsVideoEnabled true.");
-            Assert.That(publishedEvents, Is.Empty,
-                "Changing IncomingVideoPreference must not raise PublishedMediaStateChanged.");
 
             // Verify app fallback texture is NOT cleared on Disabled.
             var fallback = new Texture2D(16, 16);
@@ -401,7 +398,7 @@ namespace StreamVideo.Tests.Editor
                 "Sixth publisher IsVideoEnabled must remain true while publishing.");
         }
 
-        private async Task When_snapshot_unpublishes_video_expect_video_track_disposed_and_published_event_fired_Async()
+        private async Task When_snapshot_unpublishes_video_expect_video_track_disposed_and_target_cleared_Async()
         {
             await _harness.ConnectAndJoinAsync();
             var remote = await AddRemoteParticipantAsync("remote-snap", "user-snap",
@@ -415,9 +412,6 @@ namespace StreamVideo.Tests.Editor
             remote.Update();
             Assert.That(raw.texture, Is.SameAs(media.Texture),
                 "Precondition: RawImage renders live video.");
-
-            var publishedEvents = new List<(ParticipantMediaTrackKind Kind, bool Enabled)>();
-            remote.PublishedMediaStateChanged += (_, kind, enabled) => publishedEvents.Add((kind, enabled));
 
             _harness.Sfu.EnqueueEvent(new SfuEvent
             {
@@ -440,11 +434,9 @@ namespace StreamVideo.Tests.Editor
                 "ParticipantUpdated removing Video must dispose and clear VideoTrack.");
             Assert.That(ReferenceEquals(raw.texture, null), Is.True,
                 "ParticipantUpdated removing Video must clear SDK-owned render target.");
-            Assert.That(publishedEvents, Is.EqualTo(new[] { (ParticipantMediaTrackKind.Video, false) }),
-                "ParticipantUpdated removing Video must raise PublishedMediaStateChanged once.");
         }
 
-        private async Task When_remote_audio_state_changes_without_received_track_expect_flag_and_event_follow_publisher_Async()
+        private async Task When_remote_audio_state_changes_without_received_track_expect_flag_follows_publisher_Async()
         {
             await _harness.ConnectAndJoinAsync();
             var remote = await AddRemoteParticipantAsync("remote-audio", "user-audio", SfuTrackType.Audio);
@@ -453,9 +445,6 @@ namespace StreamVideo.Tests.Editor
                 "Precondition: no received audio track is attached.");
             Assert.That(remote.IsAudioEnabled, Is.True,
                 "Remote IsAudioEnabled must be true when Audio is in PublishedTracks even without AudioTrack.");
-
-            var events = new List<(ParticipantMediaTrackKind Kind, bool Enabled)>();
-            remote.PublishedMediaStateChanged += (_, kind, enabled) => events.Add((kind, enabled));
 
             _harness.Sfu.EnqueueEvent(new SfuEvent
             {
@@ -484,23 +473,13 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(remote.IsAudioEnabled, Is.True,
                 "TrackPublished(Audio) must set IsAudioEnabled back to true.");
-            Assert.That(events,
-                Is.EqualTo(new[]
-                {
-                    (ParticipantMediaTrackKind.Audio, false),
-                    (ParticipantMediaTrackKind.Audio, true)
-                }),
-                "PublishedMediaStateChanged must fire for remote audio mute and unmute without a received track.");
         }
 
-        private async Task When_local_background_suspended_expect_flags_unchanged_and_no_published_media_event_Async()
+        private async Task When_local_background_suspended_expect_flags_unchanged_Async()
         {
             var call = await _harness.ConnectAndJoinAsync();
             var local = call.GetLocalParticipant();
             _harness.Client.EnableMobilePauseForTests();
-
-            var events = new List<(ParticipantMediaTrackKind Kind, bool Enabled)>();
-            local.PublishedMediaStateChanged += (_, kind, enabled) => events.Add((kind, enabled));
 
             _harness.Client.AudioDeviceManager.SetEnabled(true);
             _harness.Client.VideoDeviceManager.SetEnabled(true);
@@ -508,15 +487,6 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(local.IsAudioEnabled, Is.True, "Local IsAudioEnabled must be true after enabling mic.");
             Assert.That(local.IsVideoEnabled, Is.True, "Local IsVideoEnabled must be true after enabling camera.");
-            Assert.That(events,
-                Is.EqualTo(new[]
-                {
-                    (ParticipantMediaTrackKind.Audio, true),
-                    (ParticipantMediaTrackKind.Video, true)
-                }),
-                "Enabling local mic and camera must emit PublishedMediaStateChanged.");
-
-            events.Clear();
 
             // Mobile background pause and resume must preserve local IsAudioEnabled/IsVideoEnabled as true.
             _harness.Client.OnApplicationPause(true);
@@ -528,16 +498,12 @@ namespace StreamVideo.Tests.Editor
                 "Mobile background suspension must keep local IsAudioEnabled true.");
             Assert.That(local.IsVideoEnabled, Is.True,
                 "Mobile background suspension must keep local IsVideoEnabled true.");
-            Assert.That(events, Is.Empty,
-                "Mobile background pause must not raise PublishedMediaStateChanged.");
 
             _harness.Client.OnApplicationPause(false);
             Assert.That(local.IsAudioEnabled, Is.True,
                 "Resuming from background must keep local IsAudioEnabled true.");
             Assert.That(local.IsVideoEnabled, Is.True,
                 "Resuming from background must keep local IsVideoEnabled true.");
-            Assert.That(events, Is.Empty,
-                "Resuming from background must not raise PublishedMediaStateChanged.");
 
             _harness.Client.AudioDeviceManager.SetEnabled(false);
             _harness.Client.VideoDeviceManager.SetEnabled(false);
@@ -545,13 +511,6 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(local.IsAudioEnabled, Is.False, "Disabling local mic must set IsAudioEnabled to false.");
             Assert.That(local.IsVideoEnabled, Is.False, "Disabling local camera must set IsVideoEnabled to false.");
-            Assert.That(events,
-                Is.EqualTo(new[]
-                {
-                    (ParticipantMediaTrackKind.Audio, false),
-                    (ParticipantMediaTrackKind.Video, false)
-                }),
-                "Disabling local mic and camera must emit PublishedMediaStateChanged.");
         }
 
         private async Task When_participant_updated_changes_published_tracks_expect_sorted_participants_reordered_Async()
@@ -638,7 +597,7 @@ namespace StreamVideo.Tests.Editor
                 "Rejected off-main-thread call must not mutate IncomingVideoPreference.");
         }
 
-        private async Task When_track_published_snapshot_drops_other_track_expect_video_track_cleared_and_published_event_fired_Async()
+        private async Task When_track_published_snapshot_drops_other_track_expect_video_track_cleared_Async()
         {
             await _harness.ConnectAndJoinAsync();
             var remote = await AddRemoteParticipantAsync("remote-pub-drop", "user-pub-drop", SfuTrackType.Video);
@@ -651,9 +610,6 @@ namespace StreamVideo.Tests.Editor
             remote.Update();
             Assert.That(raw.texture, Is.SameAs(media.Texture),
                 "Precondition: RawImage displays live video.");
-
-            var publishedEvents = new List<(ParticipantMediaTrackKind Kind, bool Enabled)>();
-            remote.PublishedMediaStateChanged += (_, kind, enabled) => publishedEvents.Add((kind, enabled));
 
             _harness.Sfu.EnqueueEvent(new SfuEvent
             {
@@ -681,13 +637,6 @@ namespace StreamVideo.Tests.Editor
                 "Embedded snapshot dropping Video on TrackPublished must dispose and clear VideoTrack.");
             Assert.That(ReferenceEquals(raw.texture, null), Is.True,
                 "Embedded snapshot dropping Video on TrackPublished must clear SDK-owned render target.");
-            Assert.That(publishedEvents,
-                Is.EqualTo(new[]
-                {
-                    (ParticipantMediaTrackKind.Audio, true),
-                    (ParticipantMediaTrackKind.Video, false)
-                }),
-                "PublishedMediaStateChanged must report both the added Audio track and the dropped Video track.");
         }
 
         private async Task When_fast_preference_toggle_before_subscription_sent_expect_video_track_recovered_Async()
@@ -746,9 +695,6 @@ namespace StreamVideo.Tests.Editor
             Assert.That(raw.texture, Is.SameAs(media.Texture),
                 "Precondition: managed binding displays live video.");
 
-            var publishedEvents = new List<(ParticipantMediaTrackKind Kind, bool Enabled)>();
-            remote.PublishedMediaStateChanged += (_, kind, enabled) => publishedEvents.Add((kind, enabled));
-
             // Enqueue unpublish and republish back-to-back before UpdateSubscriptions sends an unsubscribe.
             _harness.Sfu.EnqueueEvent(new SfuEvent
             {
@@ -777,16 +723,9 @@ namespace StreamVideo.Tests.Editor
                 "Fast remote unpublish/republish before unsubscribe RPC must recover the still-live VideoTrack.");
             Assert.That(raw.texture, Is.SameAs(media.Texture),
                 "Managed binding must resume rendering after fast unpublish/republish recovery.");
-            Assert.That(publishedEvents,
-                Is.EqualTo(new[]
-                {
-                    (ParticipantMediaTrackKind.Video, false),
-                    (ParticipantMediaTrackKind.Video, true)
-                }),
-                "PublishedMediaStateChanged must reflect both the unpublish and republish transitions.");
         }
 
-        private async Task When_remote_participant_leaves_with_empty_snapshot_expect_no_spurious_published_media_events_Async()
+        private async Task When_remote_participant_leaves_with_empty_snapshot_expect_no_spurious_track_events_Async()
         {
             var call = await _harness.ConnectAndJoinAsync();
             var remote = await AddRemoteParticipantAsync("remote-leave", "user-leave",
@@ -795,8 +734,8 @@ namespace StreamVideo.Tests.Editor
             var media = TryCreateSendingVideoTrack(160, 90);
             remote.SetTrack(PublicTrackType.Video, media, out _);
 
-            var publishedEvents = new List<(ParticipantMediaTrackKind Kind, bool Enabled)>();
-            remote.PublishedMediaStateChanged += (_, kind, enabled) => publishedEvents.Add((kind, enabled));
+            var trackEnabledEvents = 0;
+            remote.TrackIsEnabledChanged += (_, _) => trackEnabledEvents++;
 
             var leftSessionIds = new List<string>();
             call.ParticipantLeft += (sessionId, _) => leftSessionIds.Add(sessionId);
@@ -819,8 +758,188 @@ namespace StreamVideo.Tests.Editor
                 "ParticipantLeft must fire for the departing participant.");
             Assert.That(call.Participants.Any(p => p.SessionId == remote.SessionId), Is.False,
                 "Departing participant must be removed from call.Participants.");
-            Assert.That(publishedEvents, Is.Empty,
-                "ParticipantLeft with an empty PublishedTracks snapshot must not fire spurious PublishedMediaStateChanged events.");
+            Assert.That(trackEnabledEvents, Is.EqualTo(0),
+                "ParticipantLeft with an empty PublishedTracks snapshot must not fire spurious TrackIsEnabledChanged events.");
+        }
+
+        private async Task
+            When_late_video_stream_arrives_for_unselected_auto_or_unpublished_participant_expect_no_zombie_track_and_recovery_on_resubscribe_Async()
+        {
+            for (var i = 0; i < 6; i++)
+            {
+                _harness.Sfu.InitialParticipants.Add(new SfuParticipant
+                {
+                    SessionId = $"remote-{i}",
+                    UserId = $"user-{i}",
+                    TrackLookupPrefix = $"prefix-{i}",
+                    PublishedTracks = { SfuTrackType.Audio, SfuTrackType.Video }
+                });
+            }
+
+            var call = await _harness.ConnectAndJoinAsync();
+            var first = (StreamVideoCallParticipant)call.Participants.Single(p => p.SessionId == "remote-0");
+            var sixth = (StreamVideoCallParticipant)call.Participants.Single(p => p.SessionId == "remote-5");
+
+            var bindMethod = typeof(RtcSession).GetMethod(
+                "BindSubscriberStream",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(bindMethod, Is.Not.Null, "Expected internal RtcSession.BindSubscriberStream method.");
+
+            // Case 1: 6th publisher toggles Enabled -> Auto before a late OnTrack arrives while 5 slots are full.
+            sixth.SetIncomingVideoPreference(IncomingVideoPreference.Enabled);
+            sixth.SetIncomingVideoPreference(IncomingVideoPreference.Auto);
+
+            var sixthTrackAddedCount = 0;
+            sixth.TrackAdded += (_, _) => sixthTrackAddedCount++;
+
+            var sixthMedia = TryCreateSendingVideoTrack(160, 90);
+            var sixthStream = new MediaStream();
+            _disposables.Add(sixthStream);
+            sixthStream.AddTrack(sixthMedia);
+
+            var sixthBound = (bool)bindMethod.Invoke(
+                _harness.Session,
+                new object[] { sixth, "TRACK_TYPE_VIDEO", sixthStream });
+
+            Assert.That(sixthBound, Is.True,
+                "Late OnTrack for an unselected Auto participant must be handled and stashed rather than queued as pending.");
+            Assert.That(sixth.VideoTrack, Is.Null,
+                "Unselected Auto participant must keep VideoTrack null after a late OnTrack.");
+            Assert.That(sixthTrackAddedCount, Is.EqualTo(0),
+                "Ignored late OnTrack for an unselected Auto participant must not raise TrackAdded.");
+
+            // Re-enabling before UpdateSubscriptions sends an unsubscribe must recover the detached track.
+            sixth.SetIncomingVideoPreference(IncomingVideoPreference.Enabled);
+            Assert.That(sixth.VideoTrack, Is.Not.Null,
+                "Re-enabling before unsubscribe RPC must reattach the stashed late VideoTrack.");
+            Assert.That(sixthTrackAddedCount, Is.EqualTo(1),
+                "Reattaching the stashed late VideoTrack must raise TrackAdded.");
+
+            // Case 2: Auto-selected participant unpublishes Video before an in-flight OnTrack arrives.
+            _harness.Sfu.EnqueueEvent(new SfuEvent
+            {
+                TrackUnpublished = new TrackUnpublished
+                {
+                    UserId = first.UserId,
+                    SessionId = first.SessionId,
+                    Type = SfuTrackType.Video
+                }
+            });
+            await _harness.SettleAsync();
+
+            var firstTrackAddedCount = 0;
+            first.TrackAdded += (_, _) => firstTrackAddedCount++;
+
+            var firstMedia = TryCreateSendingVideoTrack(160, 90);
+            var firstStream = new MediaStream();
+            _disposables.Add(firstStream);
+            firstStream.AddTrack(firstMedia);
+
+            var firstBound = (bool)bindMethod.Invoke(
+                _harness.Session,
+                new object[] { first, "TRACK_TYPE_VIDEO", firstStream });
+
+            Assert.That(firstBound, Is.True,
+                "Late OnTrack arriving after TrackUnpublished must be handled and stashed rather than queued as pending.");
+            Assert.That(first.VideoTrack, Is.Null,
+                "Unpublished remote participant must keep VideoTrack null after a late OnTrack.");
+            Assert.That(firstTrackAddedCount, Is.EqualTo(0),
+                "Ignored late OnTrack after TrackUnpublished must not raise TrackAdded.");
+
+            // Republishing while still within the pre-unsubscribe window recovers the stashed track.
+            _harness.Sfu.EnqueueEvent(new SfuEvent
+            {
+                TrackPublished = new TrackPublished
+                {
+                    UserId = first.UserId,
+                    SessionId = first.SessionId,
+                    Type = SfuTrackType.Video
+                }
+            });
+            await _harness.SettleAsync();
+
+            Assert.That(first.VideoTrack, Is.Not.Null,
+                "Republishing before unsubscribe RPC must recover the stashed late VideoTrack.");
+            Assert.That(firstTrackAddedCount, Is.EqualTo(1),
+                "Recovering the stashed late VideoTrack on republish must raise TrackAdded.");
+        }
+
+        private async Task
+            When_reconnect_join_response_changes_published_tracks_expect_track_event_sees_full_roster_and_preserves_other_slots_Async()
+        {
+            var call = await _harness.ConnectAndJoinAsync();
+            var remote0 = await AddRemoteParticipantAsync("remote-0", "user-0", SfuTrackType.Audio, SfuTrackType.Video);
+            var remote1 = await AddRemoteParticipantAsync("remote-1", "user-1", SfuTrackType.Audio, SfuTrackType.Video);
+            var remote2 = await AddRemoteParticipantAsync("remote-2", "user-2", SfuTrackType.Audio, SfuTrackType.Video);
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            var media0 = TryCreateSendingVideoTrack(160, 90);
+            var media2 = TryCreateSendingVideoTrack(160, 90);
+            remote0.SetTrack(PublicTrackType.Video, media0, out _);
+            remote2.SetTrack(PublicTrackType.Video, media2, out _);
+
+            var observedParticipantCount = -1;
+            var observedRemote2InRoster = false;
+            var callbackInvocations = 0;
+            remote0.TrackIsEnabledChanged += (_, _) =>
+            {
+                callbackInvocations++;
+                observedParticipantCount = call.Participants.Count;
+                observedRemote2InRoster = call.Participants.Any(p => p.SessionId == remote2.SessionId);
+                // Re-entrant preference call reconciles subscriptions against ActiveCall.Participants.
+                remote0.SetIncomingVideoPreference(IncomingVideoPreference.Auto);
+            };
+
+            var local = (StreamVideoCallParticipant)call.GetLocalParticipant();
+            var reconnectState = new SfuCallState
+            {
+                ParticipantCount = new SfuParticipantCount { Total = 4 },
+                Participants =
+                {
+                    new SfuParticipant
+                    {
+                        SessionId = local.SessionId,
+                        UserId = local.UserId,
+                        TrackLookupPrefix = local.TrackLookupPrefix
+                    },
+                    new SfuParticipant
+                    {
+                        SessionId = remote0.SessionId,
+                        UserId = remote0.UserId,
+                        TrackLookupPrefix = remote0.TrackLookupPrefix,
+                        PublishedTracks = { SfuTrackType.Audio }
+                    },
+                    new SfuParticipant
+                    {
+                        SessionId = remote1.SessionId,
+                        UserId = remote1.UserId,
+                        TrackLookupPrefix = remote1.TrackLookupPrefix,
+                        PublishedTracks = { SfuTrackType.Audio, SfuTrackType.Video }
+                    },
+                    new SfuParticipant
+                    {
+                        SessionId = remote2.SessionId,
+                        UserId = remote2.UserId,
+                        TrackLookupPrefix = remote2.TrackLookupPrefix,
+                        PublishedTracks = { SfuTrackType.Audio, SfuTrackType.Video }
+                    }
+                }
+            };
+
+            ((StreamCall)call).UpdateFromSfu(new JoinResponse { CallState = reconnectState });
+
+            Assert.That(callbackInvocations, Is.EqualTo(1),
+                "TrackIsEnabledChanged must fire once when reconnect JoinResponse drops remote-0's published video.");
+            Assert.That(observedParticipantCount, Is.EqualTo(4),
+                "Callbacks during reconnect JoinResponse must observe the complete rebuilt call.Participants roster.");
+            Assert.That(observedRemote2InRoster, Is.True,
+                "Later participants in JoinResponse must already be present in call.Participants when earlier callbacks fire.");
+            Assert.That(remote0.IsVideoEnabled, Is.False,
+                "remote-0 must report IsVideoEnabled false after reconnect snapshot drops Video.");
+            Assert.That(remote0.VideoTrack, Is.Null,
+                "remote-0 VideoTrack must be cleared after reconnect snapshot drops Video.");
+            Assert.That(remote2.VideoTrack, Is.Not.Null,
+                "Re-entrant reconciliation during reconnect JoinResponse must preserve remote-2's auto-selected VideoTrack.");
         }
 
         private async Task<StreamVideoCallParticipant> AddRemoteParticipantAsync(

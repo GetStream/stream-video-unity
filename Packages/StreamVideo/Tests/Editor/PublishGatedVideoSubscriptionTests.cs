@@ -425,8 +425,6 @@ namespace StreamVideo.Tests.Editor
 
             var callsAfterJoin = _session.UpdateSubscriptionsCallCount;
             var pausedParticipant = _session.ActiveCall.Participants.Single(p => p.SessionId == "remote-1");
-            var publishedEvents = new List<(ParticipantMediaTrackKind Kind, bool Enabled)>();
-            pausedParticipant.PublishedMediaStateChanged += (_, kind, enabled) => publishedEvents.Add((kind, enabled));
 
             InvokeInboundStateNotification(new InboundStateNotification
             {
@@ -450,8 +448,6 @@ namespace StreamVideo.Tests.Editor
                 "Server pause must not trigger an UpdateSubscriptions RPC or churn subscriptions.");
             Assert.That(pausedParticipant.IsVideoEnabled, Is.True,
                 "Server pause must keep publisher IsVideoEnabled true.");
-            Assert.That(publishedEvents, Is.Empty,
-                "Server pause must not raise PublishedMediaStateChanged.");
 
             // Even when an unrelated subscription update runs, the server-paused publisher retains its auto slot
             _session.UpdateIncomingAudioRequested("remote-5", false);
@@ -525,12 +521,12 @@ namespace StreamVideo.Tests.Editor
         }
 
         [UnityTest]
-        public IEnumerator When_six_publishers_join_expect_sixth_reports_video_enabled_and_emits_media_events()
-            => When_six_publishers_join_expect_sixth_reports_video_enabled_and_emits_media_events_Async()
+        public IEnumerator When_six_publishers_join_expect_sixth_reports_video_enabled_without_received_track()
+            => When_six_publishers_join_expect_sixth_reports_video_enabled_without_received_track_Async()
                 .RunAsIEnumerator();
 
         private async Task
-            When_six_publishers_join_expect_sixth_reports_video_enabled_and_emits_media_events_Async()
+            When_six_publishers_join_expect_sixth_reports_video_enabled_without_received_track_Async()
         {
             SetupJoinedCallFromSfuSnapshot(CreatePublishingRemoteRoster(6));
             await SendUpdateSubscriptionsAsync();
@@ -545,10 +541,7 @@ namespace StreamVideo.Tests.Editor
             Assert.That(sixth.IncomingVideoPreference, Is.EqualTo(IncomingVideoPreference.Auto),
                 "Default IncomingVideoPreference must be Auto.");
 
-            var publishedEvents = new List<(ParticipantMediaTrackKind Kind, bool Enabled, bool FlagAtCallback)>();
             var receivedTrackEvents = 0;
-            sixth.PublishedMediaStateChanged += (p, kind, enabled) =>
-                publishedEvents.Add((kind, enabled, p.IsVideoEnabled));
             sixth.TrackIsEnabledChanged += (_, _) => receivedTrackEvents++;
 
             InvokeTrackUnpublished(new TrackUnpublished
@@ -560,8 +553,6 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(sixth.IsVideoEnabled, Is.False,
                 "Unpublishing camera video must flip the sixth publisher's IsVideoEnabled to false.");
-            Assert.That(publishedEvents, Is.EqualTo(new[] { (ParticipantMediaTrackKind.Video, false, false) }),
-                "PublishedMediaStateChanged must fire with false even when VideoTrack is null.");
             Assert.That(receivedTrackEvents, Is.EqualTo(0),
                 "TrackIsEnabledChanged must not fire when there is no received track.");
 
@@ -574,13 +565,6 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(sixth.IsVideoEnabled, Is.True,
                 "Republishing camera video must flip the sixth publisher's IsVideoEnabled back to true.");
-            Assert.That(publishedEvents,
-                Is.EqualTo(new[]
-                {
-                    (ParticipantMediaTrackKind.Video, false, false),
-                    (ParticipantMediaTrackKind.Video, true, true)
-                }),
-                "PublishedMediaStateChanged must fire with true when the unsubscribed publisher re-enables video.");
             Assert.That(receivedTrackEvents, Is.EqualTo(0),
                 "TrackIsEnabledChanged must still not fire while VideoTrack remains null.");
         }

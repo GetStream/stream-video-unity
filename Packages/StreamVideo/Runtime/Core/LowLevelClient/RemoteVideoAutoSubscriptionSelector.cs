@@ -122,19 +122,10 @@ namespace StreamVideo.Core.LowLevelClient
         /// explicit override, then fills any open auto slots from <paramref name="publishingRemoteSessionIds"/>
         /// in order without evicting still-publishing sticky selections.
         /// </summary>
-        internal void Reconcile(IReadOnlyList<string> publishingRemoteSessionIds,
-            List<string> removedAutoSelectedSessionIds = null)
+        internal void Reconcile(IReadOnlyList<string> publishingRemoteSessionIds)
         {
             if (publishingRemoteSessionIds == null || publishingRemoteSessionIds.Count == 0)
             {
-                if (removedAutoSelectedSessionIds != null && _autoSelectedSessionIds.Count > 0)
-                {
-                    foreach (var sessionId in _autoSelectedSessionIds)
-                    {
-                        removedAutoSelectedSessionIds.Add(sessionId);
-                    }
-                }
-
                 _autoSelectedSessionIds.Clear();
                 return;
             }
@@ -162,9 +153,7 @@ namespace StreamVideo.Core.LowLevelClient
 
                 for (var i = 0; i < _tempToRemove.Count; i++)
                 {
-                    var removedSessionId = _tempToRemove[i];
-                    _autoSelectedSessionIds.Remove(removedSessionId);
-                    removedAutoSelectedSessionIds?.Add(removedSessionId);
+                    _autoSelectedSessionIds.Remove(_tempToRemove[i]);
                 }
 
                 _tempPublishingSet.Clear();

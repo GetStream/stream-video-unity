@@ -26,7 +26,6 @@ namespace StreamVideo.Core.StatefulModels
     {
         public event ParticipantTrackChangedHandler TrackAdded;
         public event ParticipantTrackChangedHandler TrackIsEnabledChanged;
-        public event ParticipantPublishedMediaStateChangedHandler PublishedMediaStateChanged;
         
         public event Action<float> AudioLevelChanged;
         public event Action<bool> IsSpeakingChanged;
@@ -44,7 +43,7 @@ namespace StreamVideo.Core.StatefulModels
                     return LowLevelClient.RtcSession.PublisherScreenShareTrackIsEnabled;
                 }
 
-                return IsRemotePublishedMediaEnabled(TrackType.ScreenShare);
+                return IsPublishingTrack(TrackType.ScreenShare);
             }
         }
 
@@ -57,7 +56,7 @@ namespace StreamVideo.Core.StatefulModels
                     return LowLevelClient.RtcSession.PublisherVideoTrackIsEnabled;
                 }
 
-                return IsRemotePublishedMediaEnabled(TrackType.Video);
+                return IsPublishingTrack(TrackType.Video);
             }
         }
 
@@ -70,7 +69,7 @@ namespace StreamVideo.Core.StatefulModels
                     return LowLevelClient.RtcSession.PublisherAudioTrackIsEnabled;
                 }
 
-                return IsRemotePublishedMediaEnabled(TrackType.Audio);
+                return IsPublishingTrack(TrackType.Audio);
             }
         }
 
@@ -107,31 +106,13 @@ namespace StreamVideo.Core.StatefulModels
 
         internal void AddPublishedTrack(TrackType trackType)
         {
-            var wasEnabled = !IsLocalParticipant && IsRemotePublishedMediaEnabled(trackType);
             if (!_publishedTracks.Contains(trackType))
             {
                 _publishedTracks.Add(trackType);
             }
-
-            _publisherMutedTracks.Remove(trackType);
-
-            if (!IsLocalParticipant)
-            {
-                RaisePublishedMediaStateIfChanged(trackType, wasEnabled);
-            }
         }
 
-        internal void RemovePublishedTrack(TrackType trackType)
-        {
-            var wasEnabled = !IsLocalParticipant && IsRemotePublishedMediaEnabled(trackType);
-            _publishedTracks.Remove(trackType);
-            _publisherMutedTracks.Remove(trackType);
-
-            if (!IsLocalParticipant)
-            {
-                RaisePublishedMediaStateIfChanged(trackType, wasEnabled);
-            }
-        }
+        internal void RemovePublishedTrack(TrackType trackType) => _publishedTracks.Remove(trackType);
 
         public bool IsSpeaking
         {
@@ -357,45 +338,98 @@ namespace StreamVideo.Core.StatefulModels
             ConnectionQuality = connectionQualityInfo.ConnectionQuality.ToPublicEnum();
         }
 
-        private bool ApplySfuParticipant(Participant dto, bool includeRealtimeMediaState)
+        internal readonly struct SfuSnapshotDiff
+        {
+            internal SfuSnapshotDiff(bool shouldSyncTracks, bool wasAudio, bool wasVideo, bool wasScreenShare,
+                bool wasScreenShareAudio, bool includeRealtimeMediaState, bool nextIsSpeaking, float nextAudioLevel)
+            {
+                ShouldSyncTracks = shouldSyncTracks;
+                WasAudio = wasAudio;
+                WasVideo = wasVideo;
+                WasScreenShare = wasScreenShare;
+                WasScreenShareAudio = wasScreenShareAudio;
+                IncludeRealtimeMediaState = includeRealtimeMediaState;
+                NextIsSpeaking = nextIsSpeaking;
+                NextAudioLevel = nextAudioLevel;
+            }
+
+            internal bool ShouldSyncTracks { get; }
+            internal bool WasAudio { get; }
+            internal bool WasVideo { get; }
+            internal bool WasScreenShare { get; }
+            internal bool WasScreenShareAudio { get; }
+            internal bool IncludeRealtimeMediaState { get; }
+            internal bool NextIsSpeaking { get; }
+            internal float NextAudioLevel { get; }
+        }
+
+        internal bool ApplySfuSnapshotDeferred(Participant dto, bool includeRealtimeMediaState,
+            out SfuSnapshotDiff diff)
         {
             var trackPublishedDiff = _hasAppliedSfuSnapshot && !IsLocalParticipant;
-            var wasAudio = trackPublishedDiff && IsRemotePublishedMediaEnabled(TrackType.Audio);
-            var wasVideo = trackPublishedDiff && IsRemotePublishedMediaEnabled(TrackType.Video);
-            var wasScreenShare = trackPublishedDiff && IsRemotePublishedMediaEnabled(TrackType.ScreenShare);
-            var wasScreenShareAudio = trackPublishedDiff && IsRemotePublishedMediaEnabled(TrackType.ScreenShareAudio);
+            var wasAudio = trackPublishedDiff && IsPublishingTrack(TrackType.Audio);
+            var wasVideo = trackPublishedDiff && IsPublishingTrack(TrackType.Video);
+            var wasScreenShare = trackPublishedDiff && IsPublishingTrack(TrackType.ScreenShare);
+            var wasScreenShareAudio = trackPublishedDiff && IsPublishingTrack(TrackType.ScreenShareAudio);
 
             ApplySfuParticipantFields(dto, includeRealtimeMediaState);
 
-            if (!trackPublishedDiff || IsLocalParticipant)
+            diff = new SfuSnapshotDiff(
+                shouldSyncTracks: trackPublishedDiff && !IsLocalParticipant,
+                wasAudio: wasAudio,
+                wasVideo: wasVideo,
+                wasScreenShare: wasScreenShare,
+                wasScreenShareAudio: wasScreenShareAudio,
+                includeRealtimeMediaState: includeRealtimeMediaState,
+                nextIsSpeaking: dto.IsSpeaking,
+                nextAudioLevel: dto.AudioLevel);
+
+            if (!diff.ShouldSyncTracks)
             {
                 return false;
             }
 
-            var anyPublishedChanged =
-                wasAudio != IsRemotePublishedMediaEnabled(TrackType.Audio)
-                || wasVideo != IsRemotePublishedMediaEnabled(TrackType.Video)
-                || wasScreenShare != IsRemotePublishedMediaEnabled(TrackType.ScreenShare)
-                || wasScreenShareAudio != IsRemotePublishedMediaEnabled(TrackType.ScreenShareAudio);
+            return wasAudio != IsPublishingTrack(TrackType.Audio)
+                   || wasVideo != IsPublishingTrack(TrackType.Video)
+                   || wasScreenShare != IsPublishingTrack(TrackType.ScreenShare)
+                   || wasScreenShareAudio != IsPublishingTrack(TrackType.ScreenShareAudio);
+        }
 
-            SyncReceivedTracksAfterSnapshotDiff(wasAudio, wasVideo, wasScreenShare, wasScreenShareAudio);
-            RaisePublishedMediaChanges(wasAudio, wasVideo, wasScreenShare, wasScreenShareAudio);
+        internal void CompleteSfuSnapshotSync(SfuSnapshotDiff diff)
+        {
+            if (diff.IncludeRealtimeMediaState)
+            {
+                IsSpeaking = diff.NextIsSpeaking;
+                AudioLevel = diff.NextAudioLevel;
+            }
+
+            if (diff.ShouldSyncTracks && !IsLocalParticipant)
+            {
+                SyncReceivedTracksAfterSnapshotDiff(diff.WasAudio, diff.WasVideo, diff.WasScreenShare,
+                    diff.WasScreenShareAudio);
+            }
+        }
+
+        private bool ApplySfuParticipant(Participant dto, bool includeRealtimeMediaState)
+        {
+            var anyPublishedChanged = ApplySfuSnapshotDeferred(dto, includeRealtimeMediaState, out var diff);
+            CompleteSfuSnapshotSync(diff);
             return anyPublishedChanged;
         }
 
         private void SyncReceivedTracksAfterSnapshotDiff(bool wasAudio, bool wasVideo, bool wasScreenShare,
             bool wasScreenShareAudio)
         {
-            var audioNow = IsRemotePublishedMediaEnabled(TrackType.Audio);
+            var audioNow = IsPublishingTrack(TrackType.Audio);
             if (wasAudio != audioNow)
             {
-                NotifyReceivedTrackPublisherEnabled(TrackType.Audio, audioNow);
+                NotifyTrackEnabled(TrackType.Audio, audioNow);
             }
 
-            var videoNow = IsRemotePublishedMediaEnabled(TrackType.Video);
+            var videoNow = IsPublishingTrack(TrackType.Video);
             if (wasVideo != videoNow)
             {
-                NotifyReceivedTrackPublisherEnabled(TrackType.Video, videoNow);
+                NotifyTrackEnabled(TrackType.Video, videoNow);
                 if (!videoNow)
                 {
                     ClearTrackPausedByServer(TrackType.Video);
@@ -403,20 +437,20 @@ namespace StreamVideo.Core.StatefulModels
                 }
             }
 
-            var screenShareNow = IsRemotePublishedMediaEnabled(TrackType.ScreenShare);
+            var screenShareNow = IsPublishingTrack(TrackType.ScreenShare);
             if (wasScreenShare != screenShareNow)
             {
-                NotifyReceivedTrackPublisherEnabled(TrackType.ScreenShare, screenShareNow);
+                NotifyTrackEnabled(TrackType.ScreenShare, screenShareNow);
                 if (!screenShareNow)
                 {
                     ClearTrackPausedByServer(TrackType.ScreenShare);
                 }
             }
 
-            var screenShareAudioNow = IsRemotePublishedMediaEnabled(TrackType.ScreenShareAudio);
+            var screenShareAudioNow = IsPublishingTrack(TrackType.ScreenShareAudio);
             if (wasScreenShareAudio != screenShareAudioNow)
             {
-                NotifyReceivedTrackPublisherEnabled(TrackType.ScreenShareAudio, screenShareAudioNow);
+                NotifyTrackEnabled(TrackType.ScreenShareAudio, screenShareAudioNow);
             }
         }
 
@@ -425,14 +459,11 @@ namespace StreamVideo.Core.StatefulModels
             UserId = dto.UserId;
             SessionId = dto.SessionId;
             _publishedTracks.TryReplaceEnumsFromDtoCollection(dto.PublishedTracks, TrackTypeExt.ToPublicEnum);
-            _publisherMutedTracks.Clear();
             TrackLookupPrefix = dto.TrackLookupPrefix;
 
             if (includeRealtimeMediaState)
             {
                 ConnectionQuality = dto.ConnectionQuality.ToPublicEnum();
-                IsSpeaking = dto.IsSpeaking;
-                AudioLevel = dto.AudioLevel;
             }
 
             Name = dto.Name;
@@ -443,10 +474,10 @@ namespace StreamVideo.Core.StatefulModels
 
         internal void ApplyRemoteTrackPublished(TrackType type, Participant participantSfuDto)
         {
-            var wasAudio = IsRemotePublishedMediaEnabled(TrackType.Audio);
-            var wasVideo = IsRemotePublishedMediaEnabled(TrackType.Video);
-            var wasScreenShare = IsRemotePublishedMediaEnabled(TrackType.ScreenShare);
-            var wasScreenShareAudio = IsRemotePublishedMediaEnabled(TrackType.ScreenShareAudio);
+            var wasAudio = IsPublishingTrack(TrackType.Audio);
+            var wasVideo = IsPublishingTrack(TrackType.Video);
+            var wasScreenShare = IsPublishingTrack(TrackType.ScreenShare);
+            var wasScreenShareAudio = IsPublishingTrack(TrackType.ScreenShareAudio);
 
             if (participantSfuDto != null)
             {
@@ -460,20 +491,18 @@ namespace StreamVideo.Core.StatefulModels
                     _publishedTracks.Add(type);
                 }
 
-                _publisherMutedTracks.Remove(type);
-                NotifyReceivedTrackPublisherEnabled(type, true);
+                NotifyTrackEnabled(type, true);
             }
 
             SyncReceivedTracksAfterSnapshotDiff(wasAudio, wasVideo, wasScreenShare, wasScreenShareAudio);
-            RaisePublishedMediaChanges(wasAudio, wasVideo, wasScreenShare, wasScreenShareAudio);
         }
 
         internal void ApplyRemoteTrackUnpublished(TrackType type, Participant participantSfuDto)
         {
-            var wasAudio = IsRemotePublishedMediaEnabled(TrackType.Audio);
-            var wasVideo = IsRemotePublishedMediaEnabled(TrackType.Video);
-            var wasScreenShare = IsRemotePublishedMediaEnabled(TrackType.ScreenShare);
-            var wasScreenShareAudio = IsRemotePublishedMediaEnabled(TrackType.ScreenShareAudio);
+            var wasAudio = IsPublishingTrack(TrackType.Audio);
+            var wasVideo = IsPublishingTrack(TrackType.Video);
+            var wasScreenShare = IsPublishingTrack(TrackType.ScreenShare);
+            var wasScreenShareAudio = IsPublishingTrack(TrackType.ScreenShareAudio);
 
             if (participantSfuDto != null)
             {
@@ -483,8 +512,7 @@ namespace StreamVideo.Core.StatefulModels
             if (type != TrackType.Unspecified)
             {
                 _publishedTracks.Remove(type);
-                _publisherMutedTracks.Remove(type);
-                NotifyReceivedTrackPublisherEnabled(type, false);
+                NotifyTrackEnabled(type, false);
                 ClearTrackPausedByServer(type);
 
                 if (type == TrackType.Video)
@@ -494,7 +522,6 @@ namespace StreamVideo.Core.StatefulModels
             }
 
             SyncReceivedTracksAfterSnapshotDiff(wasAudio, wasVideo, wasScreenShare, wasScreenShareAudio);
-            RaisePublishedMediaChanges(wasAudio, wasVideo, wasScreenShare, wasScreenShareAudio);
         }
 
         internal void ClearVideoTrack(bool requireFreshFrameOnReattach = false)
@@ -515,16 +542,6 @@ namespace StreamVideo.Core.StatefulModels
                 LowLevelClient?.RtcSession?.RememberDetachedVideoTrack(SessionId, nativeTrack,
                     requireFreshFrameOnReattach);
             }
-        }
-
-        internal void NotifyLocalPublishedMediaStateChanged(TrackType trackType, bool isEnabled)
-        {
-            if (_isDisposed || !TryToPublicMediaTrackKind(trackType, out var kind))
-            {
-                return;
-            }
-
-            PublishedMediaStateChanged.SafeInvoke(this, kind, isEnabled, Logs);
         }
 
         internal void Update()
@@ -638,23 +655,6 @@ namespace StreamVideo.Core.StatefulModels
         // This is only called for remote participants
         internal void NotifyTrackEnabled(TrackType type, bool enabled)
         {
-            var wasPublishedEnabled = IsRemotePublishedMediaEnabled(type);
-
-            if (enabled)
-            {
-                _publisherMutedTracks.Remove(type);
-            }
-            else if (IsPublishingTrack(type))
-            {
-                _publisherMutedTracks.Add(type);
-            }
-
-            NotifyReceivedTrackPublisherEnabled(type, enabled);
-            RaisePublishedMediaStateIfChanged(type, wasPublishedEnabled);
-        }
-
-        private void NotifyReceivedTrackPublisherEnabled(TrackType type, bool enabled)
-        {
             var streamTrack = GetStreamTrack(type);
             if (streamTrack == null)
             {
@@ -742,7 +742,6 @@ namespace StreamVideo.Core.StatefulModels
         #region Sfu State
 
         private readonly List<TrackType> _publishedTracks = new List<TrackType>();
-        private readonly HashSet<TrackType> _publisherMutedTracks = new HashSet<TrackType>();
         private readonly HashSet<TrackType> _pausedTracks = new HashSet<TrackType>();
         private readonly List<string> _roles = new List<string>();
         private bool _hasAppliedSfuSnapshot;
@@ -750,54 +749,6 @@ namespace StreamVideo.Core.StatefulModels
         private bool _isSpeaking;
 
         #endregion
-
-        private bool IsRemotePublishedMediaEnabled(TrackType trackType)
-            => IsPublishingTrack(trackType) && !_publisherMutedTracks.Contains(trackType);
-
-        private void RaisePublishedMediaChanges(bool wasAudio, bool wasVideo, bool wasScreenShare,
-            bool wasScreenShareAudio)
-        {
-            RaisePublishedMediaStateIfChanged(TrackType.Audio, wasAudio);
-            RaisePublishedMediaStateIfChanged(TrackType.Video, wasVideo);
-            RaisePublishedMediaStateIfChanged(TrackType.ScreenShare, wasScreenShare);
-            RaisePublishedMediaStateIfChanged(TrackType.ScreenShareAudio, wasScreenShareAudio);
-        }
-
-        private void RaisePublishedMediaStateIfChanged(TrackType trackType, bool wasEnabled)
-        {
-            if (_isDisposed || !TryToPublicMediaTrackKind(trackType, out var kind))
-            {
-                return;
-            }
-
-            var isEnabled = IsRemotePublishedMediaEnabled(trackType);
-            if (isEnabled != wasEnabled)
-            {
-                PublishedMediaStateChanged.SafeInvoke(this, kind, isEnabled, Logs);
-            }
-        }
-
-        private static bool TryToPublicMediaTrackKind(TrackType trackType, out ParticipantMediaTrackKind kind)
-        {
-            switch (trackType)
-            {
-                case TrackType.Audio:
-                    kind = ParticipantMediaTrackKind.Audio;
-                    return true;
-                case TrackType.Video:
-                    kind = ParticipantMediaTrackKind.Video;
-                    return true;
-                case TrackType.ScreenShare:
-                    kind = ParticipantMediaTrackKind.ScreenShare;
-                    return true;
-                case TrackType.ScreenShareAudio:
-                    kind = ParticipantMediaTrackKind.ScreenShareAudio;
-                    return true;
-                default:
-                    kind = default;
-                    return false;
-            }
-        }
 
         private BaseStreamTrack GetStreamTrack(TrackType type)
         {

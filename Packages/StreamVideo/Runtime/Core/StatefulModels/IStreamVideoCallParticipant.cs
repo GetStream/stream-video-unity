@@ -25,24 +25,12 @@ namespace StreamVideo.Core.StatefulModels
         /// (for example, publisher enabled/disabled a subscribed track or the Stream Server (SFU) paused/resumed it).
         /// </summary>
         /// <remarks>
-        /// This event only fires for received tracks currently attached to this participant. To observe publisher-side
-        /// media state independently of subscription or SFU bandwidth pauses (including when <see cref="VideoTrack"/>
-        /// is <c>null</c>), subscribe to <see cref="PublishedMediaStateChanged"/>.
+        /// This event only fires for received tracks currently attached to this participant. For publisher-side media
+        /// state independent of subscription or SFU bandwidth pauses (including when <see cref="VideoTrack"/> is
+        /// <c>null</c>), read <see cref="IsVideoEnabled"/>, <see cref="IsAudioEnabled"/>, and
+        /// <see cref="IsScreenSharing"/>.
         /// </remarks>
         event ParticipantTrackChangedHandler TrackIsEnabledChanged;
-
-        /// <summary>
-        /// A participant's publisher-side media state changed for a given <see cref="ParticipantMediaTrackKind"/>.
-        /// </summary>
-        /// <remarks>
-        /// Reflects whether the participant is publishing audio, camera video, screen share, or screen-share audio,
-        /// independently of whether this device is subscribed to the track or whether the Stream Server (SFU) paused
-        /// delivery due to bandwidth constraints. Fires even when <see cref="VideoTrack"/> is <c>null</c> (for example,
-        /// a sixth remote camera publisher in <see cref="IncomingVideoPreference.Auto"/> mode or a participant with
-        /// <see cref="IncomingVideoPreference.Disabled"/>). Mobile background suspension does not change the local
-        /// participant's published flags or raise this event.
-        /// </remarks>
-        event ParticipantPublishedMediaStateChangedHandler PublishedMediaStateChanged;
         
         /// <summary>
         /// Event notifying that the value of <see cref="AudioLevel"/> changed for this participant. The event callback contains the current value of <see cref="AudioLevel"/>
@@ -106,6 +94,12 @@ namespace StreamVideo.Core.StatefulModels
         /// </summary>
         bool IsLocalParticipant { get; }
         IStreamVideoUser User { get; set; }
+
+        /// <summary>
+        /// Received remote camera video track, or <c>null</c> for the local participant, when this device is not
+        /// subscribed to this participant's camera video (for example <see cref="IncomingVideoPreference.Disabled"/>
+        /// or beyond the automatic camera limit), or after the remote participant unpublishes camera video.
+        /// </summary>
         StreamVideoTrack VideoTrack { get; }
         StreamAudioTrack AudioTrack { get; }
         StreamScreenShareTrack ScreenShareTrack { get; }

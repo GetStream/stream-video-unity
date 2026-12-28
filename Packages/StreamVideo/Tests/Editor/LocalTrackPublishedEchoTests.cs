@@ -170,16 +170,22 @@ namespace StreamVideo.Tests.Editor
             });
             _harness.Sfu.LocalParticipantIndex = 1;
             var call = await _harness.ConnectAndJoinAsync();
+            Assert.That(call.SortedParticipants.First().SessionId, Is.EqualTo("remote-session"),
+                "Before local video is enabled the cached order should reflect the original muted roster.");
+
             _harness.Client.VideoDeviceManager.SetEnabled(true);
             await _harness.SettleAsync();
-            Assert.That(call.SortedParticipants.First().SessionId, Is.EqualTo("remote-session"),
-                "Before the echo the cached order should still reflect the original muted roster.");
+            Assert.That(call.SortedParticipants.First(), Is.SameAs(GetLocalParticipant()),
+                "Enabling local video must immediately refresh sorting so the local participant comes first.");
 
             EnqueueLocalTrackPublished(SfuTrackType.Video);
             await _harness.SettleAsync();
 
             Assert.That(call.SortedParticipants.First(), Is.SameAs(GetLocalParticipant()),
-                "The publish echo must refresh sorting so the participant with video comes first.");
+                "The publish echo must keep sorting refreshed with the participant publishing video first.");
+            Assert.That(((StreamVideoCallParticipant)GetLocalParticipant()).IsPublishingTrack(PublicTrackType.Video),
+                Is.True,
+                "The local publish echo must record Video in PublishedTracks.");
         }
 
         private async Task When_local_track_unpublished_by_moderation_or_revoked_permission_expect_local_tracks_disabled_Async()

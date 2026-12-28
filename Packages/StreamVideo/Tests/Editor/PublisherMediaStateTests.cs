@@ -20,6 +20,7 @@ using UnityEngine.UI;
 using Object = UnityEngine.Object;
 using PublicTrackType = StreamVideo.Core.Models.Sfu.TrackType;
 using SfuCallState = StreamVideo.v1.Sfu.Models.CallState;
+using SfuError = StreamVideo.v1.Sfu.Models.Error;
 using SfuParticipant = StreamVideo.v1.Sfu.Models.Participant;
 using SfuParticipantCount = StreamVideo.v1.Sfu.Models.ParticipantCount;
 using SfuTrackType = StreamVideo.v1.Sfu.Models.TrackType;
@@ -146,6 +147,21 @@ namespace StreamVideo.Tests.Editor
         [UnityTest]
         public IEnumerator When_reconnect_join_response_changes_published_tracks_expect_track_event_sees_full_roster_and_preserves_other_slots()
             => When_reconnect_join_response_changes_published_tracks_expect_track_event_sees_full_roster_and_preserves_other_slots_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_reenabling_while_unsubscribe_rpc_in_flight_expect_detached_track_not_reattached_and_error_recovers()
+            => When_reenabling_while_unsubscribe_rpc_in_flight_expect_detached_track_not_reattached_and_error_recovers_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_auto_slot_freed_by_unpublish_expect_waiting_detached_track_reattached()
+            => When_auto_slot_freed_by_unpublish_expect_waiting_detached_track_reattached_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_reconnect_join_response_stops_multiple_videos_with_reentrant_preference_call_expect_all_track_events_fired()
+            => When_reconnect_join_response_stops_multiple_videos_with_reentrant_preference_call_expect_all_track_events_fired_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
         private async Task When_server_pauses_video_and_screenshare_expect_publisher_flags_true_and_last_frame_held_Async()
@@ -940,6 +956,224 @@ namespace StreamVideo.Tests.Editor
                 "remote-0 VideoTrack must be cleared after reconnect snapshot drops Video.");
             Assert.That(remote2.VideoTrack, Is.Not.Null,
                 "Re-entrant reconciliation during reconnect JoinResponse must preserve remote-2's auto-selected VideoTrack.");
+        }
+
+        private async Task
+            When_reenabling_while_unsubscribe_rpc_in_flight_expect_detached_track_not_reattached_and_error_recovers_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var remote = await AddRemoteParticipantAsync("remote-inflight", "user-inflight",
+                SfuTrackType.Audio, SfuTrackType.Video);
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            var media = TryCreateSendingVideoTrack(160, 90);
+            remote.SetTrack(PublicTrackType.Video, media, out _);
+
+            var trackAddedCount = 0;
+            remote.TrackAdded += (_, _) => trackAddedCount++;
+
+            // Part 1: Unsubscribe RPC succeeds; re-enabling while in flight must NOT reattach the old track.
+            var successGate = _harness.Sfu.GateNextUpdateSubscriptions();
+            try
+            {
+                var sentBeforeDisable = _harness.Sfu.UpdateSubscriptionsRequests.Count;
+                remote.SetIncomingVideoPreference(IncomingVideoPreference.Disabled);
+                await _harness.AdvanceSecondsAsync(0.2);
+
+                Assert.That(_harness.Sfu.UpdateSubscriptionsRequests.Count, Is.EqualTo(sentBeforeDisable + 1),
+                    "Unsubscribe UpdateSubscriptions RPC should now be in flight.");
+
+                remote.SetIncomingVideoPreference(IncomingVideoPreference.Enabled);
+
+                Assert.That(remote.VideoTrack, Is.Null,
+                    "Re-enabling while an unsubscribe RPC is in flight must not reattach the detached VideoTrack.");
+                Assert.That(trackAddedCount, Is.EqualTo(0),
+                    "Re-enabling while an unsubscribe RPC is in flight must not fire TrackAdded for the unsubscribed track.");
+            }
+            finally
+            {
+                successGate.TrySetResult(true);
+            }
+
+            await _harness.SettleAsync();
+            await _harness.AdvanceSecondsAsync(0.2);
+            Assert.That(remote.VideoTrack, Is.Null,
+                "After the unsubscribe RPC succeeds, VideoTrack must remain null until a fresh OnTrack arrives.");
+            Assert.That(trackAddedCount, Is.EqualTo(0),
+                "No stale TrackAdded should fire after the unsubscribe RPC succeeds.");
+            Assert.That(
+                _harness.Sfu.UpdateSubscriptionsRequests.Last().Tracks.Any(t =>
+                    t.SessionId == remote.SessionId && t.TrackType == SfuTrackType.Video),
+                Is.True,
+                "A follow-up UpdateSubscriptions RPC must re-subscribe to remote video.");
+
+            // Part 2: Unsubscribe RPC fails; re-enabling while in flight recovers the still-live track once the error returns.
+            var media2 = TryCreateSendingVideoTrack(160, 90);
+            remote.SetTrack(PublicTrackType.Video, media2, out _);
+            trackAddedCount = 0;
+
+            var errorGate = _harness.Sfu.GateNextUpdateSubscriptions();
+            _harness.Sfu.UpdateSubscriptionsErrors.Enqueue(new SfuError
+            {
+                Code = ErrorCode.InternalServerError,
+                Message = "Simulated UpdateSubscriptions rejection",
+                ShouldRetry = false
+            });
+
+            try
+            {
+                var sentBeforeErrorDisable = _harness.Sfu.UpdateSubscriptionsRequests.Count;
+                remote.SetIncomingVideoPreference(IncomingVideoPreference.Disabled);
+                await _harness.AdvanceSecondsAsync(0.2);
+
+                Assert.That(_harness.Sfu.UpdateSubscriptionsRequests.Count, Is.EqualTo(sentBeforeErrorDisable + 1),
+                    "Failing unsubscribe UpdateSubscriptions RPC should now be in flight.");
+
+                remote.SetIncomingVideoPreference(IncomingVideoPreference.Enabled);
+
+                Assert.That(remote.VideoTrack, Is.Null,
+                    "VideoTrack must stay null while the unsubscribe RPC is still in flight.");
+                Assert.That(trackAddedCount, Is.EqualTo(0),
+                    "TrackAdded must not fire before the in-flight unsubscribe RPC resolves.");
+            }
+            finally
+            {
+                errorGate.TrySetResult(true);
+            }
+
+            await _harness.SettleAsync();
+            Assert.That(remote.VideoTrack, Is.Not.Null,
+                "When the unsubscribe RPC fails, a participant re-enabled during flight must recover its still-live VideoTrack.");
+            Assert.That(trackAddedCount, Is.EqualTo(1),
+                "Recovering the detached VideoTrack after a failed unsubscribe RPC must raise TrackAdded.");
+        }
+
+        private async Task When_auto_slot_freed_by_unpublish_expect_waiting_detached_track_reattached_Async()
+        {
+            for (var i = 0; i < 6; i++)
+            {
+                _harness.Sfu.InitialParticipants.Add(new SfuParticipant
+                {
+                    SessionId = $"remote-{i}",
+                    UserId = $"user-{i}",
+                    TrackLookupPrefix = $"prefix-{i}",
+                    PublishedTracks = { SfuTrackType.Audio, SfuTrackType.Video }
+                });
+            }
+
+            var call = await _harness.ConnectAndJoinAsync();
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            var first = (StreamVideoCallParticipant)call.Participants.Single(p => p.SessionId == "remote-0");
+            var sixth = (StreamVideoCallParticipant)call.Participants.Single(p => p.SessionId == "remote-5");
+
+            // Give the 6th publisher a live track via Enabled, then return to Auto before UpdateSubscriptions runs
+            // so its live native track is stashed in the pre-unsubscribe detached cache.
+            sixth.SetIncomingVideoPreference(IncomingVideoPreference.Enabled);
+            var sixthMedia = TryCreateSendingVideoTrack(160, 90);
+            sixth.SetTrack(PublicTrackType.Video, sixthMedia, out _);
+
+            var sixthTrackAddedCount = 0;
+            sixth.TrackAdded += (_, _) => sixthTrackAddedCount++;
+
+            sixth.SetIncomingVideoPreference(IncomingVideoPreference.Auto);
+            Assert.That(sixth.VideoTrack, Is.Null,
+                "Precondition: returning 6th publisher to Auto while 5 slots are full detaches VideoTrack.");
+
+            // remote-0 unpublishes Video, freeing a sticky auto slot before UpdateSubscriptions unsubscribes remote-5.
+            _harness.Sfu.EnqueueEvent(new SfuEvent
+            {
+                TrackUnpublished = new TrackUnpublished
+                {
+                    UserId = first.UserId,
+                    SessionId = first.SessionId,
+                    Type = SfuTrackType.Video
+                }
+            });
+            await _harness.SettleAsync();
+
+            Assert.That(sixth.VideoTrack, Is.Not.Null,
+                "Freeing an auto slot on TrackUnpublished must promote the waiting participant and reattach its detached VideoTrack.");
+            Assert.That(sixthTrackAddedCount, Is.EqualTo(1),
+                "Reattaching the promoted participant's detached VideoTrack must raise TrackAdded.");
+        }
+
+        private async Task
+            When_reconnect_join_response_stops_multiple_videos_with_reentrant_preference_call_expect_all_track_events_fired_Async()
+        {
+            var call = await _harness.ConnectAndJoinAsync();
+            var remote0 = await AddRemoteParticipantAsync("remote-0", "user-0", SfuTrackType.Audio, SfuTrackType.Video);
+            var remote1 = await AddRemoteParticipantAsync("remote-1", "user-1", SfuTrackType.Audio, SfuTrackType.Video);
+            var remote2 = await AddRemoteParticipantAsync("remote-2", "user-2", SfuTrackType.Audio, SfuTrackType.Video);
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            var media0 = TryCreateSendingVideoTrack(160, 90);
+            var media1 = TryCreateSendingVideoTrack(160, 90);
+            var media2 = TryCreateSendingVideoTrack(160, 90);
+            remote0.SetTrack(PublicTrackType.Video, media0, out _);
+            remote1.SetTrack(PublicTrackType.Video, media1, out _);
+            remote2.SetTrack(PublicTrackType.Video, media2, out _);
+
+            var remote0Events = new List<bool>();
+            var remote1Events = new List<bool>();
+            remote0.TrackIsEnabledChanged += (_, track) =>
+            {
+                remote0Events.Add(track.IsEnabled);
+                // Re-entrant reconcile while remote-1 is still awaiting CompleteSfuSnapshotSync.
+                remote0.SetIncomingVideoPreference(IncomingVideoPreference.Auto);
+                // remote-2 is still publishing Video, so explicitly disabling it must still clear its track.
+                remote2.SetIncomingVideoPreference(IncomingVideoPreference.Disabled);
+            };
+            remote1.TrackIsEnabledChanged += (_, track) => remote1Events.Add(track.IsEnabled);
+
+            var local = (StreamVideoCallParticipant)call.GetLocalParticipant();
+            var reconnectState = new SfuCallState
+            {
+                ParticipantCount = new SfuParticipantCount { Total = 4 },
+                Participants =
+                {
+                    new SfuParticipant
+                    {
+                        SessionId = local.SessionId,
+                        UserId = local.UserId,
+                        TrackLookupPrefix = local.TrackLookupPrefix
+                    },
+                    new SfuParticipant
+                    {
+                        SessionId = remote0.SessionId,
+                        UserId = remote0.UserId,
+                        TrackLookupPrefix = remote0.TrackLookupPrefix,
+                        PublishedTracks = { SfuTrackType.Audio }
+                    },
+                    new SfuParticipant
+                    {
+                        SessionId = remote1.SessionId,
+                        UserId = remote1.UserId,
+                        TrackLookupPrefix = remote1.TrackLookupPrefix,
+                        PublishedTracks = { SfuTrackType.Audio }
+                    },
+                    new SfuParticipant
+                    {
+                        SessionId = remote2.SessionId,
+                        UserId = remote2.UserId,
+                        TrackLookupPrefix = remote2.TrackLookupPrefix,
+                        PublishedTracks = { SfuTrackType.Audio, SfuTrackType.Video }
+                    }
+                }
+            };
+
+            ((StreamCall)call).UpdateFromSfu(new JoinResponse { CallState = reconnectState });
+
+            Assert.That(remote0Events, Is.EqualTo(new[] { false }),
+                "remote-0 must fire TrackIsEnabledChanged(false) when reconnect snapshot drops Video.");
+            Assert.That(remote1Events, Is.EqualTo(new[] { false }),
+                "Re-entrant reconcile from remote-0's callback must not swallow remote-1's TrackIsEnabledChanged(false).");
+            Assert.That(remote0.VideoTrack, Is.Null,
+                "remote-0 VideoTrack must be cleared after reconnect snapshot drops Video.");
+            Assert.That(remote1.VideoTrack, Is.Null,
+                "remote-1 VideoTrack must be cleared after its TrackIsEnabledChanged(false) completes.");
+            Assert.That(remote2.VideoTrack, Is.Null,
+                "remote-2 VideoTrack must still be cleared when remote-0's callback explicitly disables it.");
         }
 
         private async Task<StreamVideoCallParticipant> AddRemoteParticipantAsync(

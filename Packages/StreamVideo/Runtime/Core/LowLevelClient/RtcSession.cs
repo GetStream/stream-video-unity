@@ -1619,6 +1619,7 @@ namespace StreamVideo.Core.LowLevelClient
         {
             _videoResolutionByParticipantSessionId.Remove(participantSessionId);
             _remoteVideoSubscriptionSelector.RemoveParticipant(participantSessionId);
+            _detachedLiveVideoBySessionId.Remove(participantSessionId);
             _incomingAudioRequestedByParticipantSessionId.Remove(participantSessionId);
             QueueTracksSubscriptionRequest();
         }
@@ -2404,6 +2405,8 @@ namespace StreamVideo.Core.LowLevelClient
             = new Dictionary<string, DetachedVideoTrackEntry>();
         private readonly List<string> _tempReattachSessionIds = new List<string>();
         private readonly HashSet<string> _tempSubscribedVideoSessionIds = new HashSet<string>();
+        private readonly HashSet<string> _inFlightSubscribedVideoSessionIds = new HashSet<string>();
+        private bool _hasInFlightSubscriptionTracks;
 
         private readonly Dictionary<string, bool> _incomingAudioRequestedByParticipantSessionId
             = new Dictionary<string, bool>();
@@ -2564,6 +2567,8 @@ namespace StreamVideo.Core.LowLevelClient
             _detachedLiveVideoBySessionId.Clear();
             _tempReattachSessionIds.Clear();
             _tempSubscribedVideoSessionIds.Clear();
+            _inFlightSubscribedVideoSessionIds.Clear();
+            _hasInFlightSubscriptionTracks = false;
             _incomingAudioRequestedByParticipantSessionId.Clear();
             _tracerManager?.Clear();
 
@@ -2668,6 +2673,7 @@ namespace StreamVideo.Core.LowLevelClient
 
             _trackSubscriptionRequestInProgress = true;
             var generationAtSend = _trackSubscriptionGeneration;
+            var sessionVersionAtSend = SessionVersion;
 
             try
             {
@@ -2680,13 +2686,32 @@ namespace StreamVideo.Core.LowLevelClient
                 };
                 request.Tracks.AddRange(tracks);
 
+                _inFlightSubscribedVideoSessionIds.Clear();
+                for (var i = 0; i < tracks.Count; i++)
+                {
+                    var track = tracks[i];
+                    if (track.TrackType == SfuTrackType.Video && !string.IsNullOrEmpty(track.SessionId))
+                    {
+                        _inFlightSubscribedVideoSessionIds.Add(track.SessionId);
+                    }
+                }
+
+                _hasInFlightSubscriptionTracks = true;
+
 #if STREAM_DEBUG_ENABLED
                 _logs.Info($"Request SFU - UpdateSubscriptionsRequest\n{_serializer.Serialize(request)}");
 #endif
 
                 var response = await SendUpdateSubscriptionsAsync(request, cancellationToken);
 
-                if (ActiveCall == null || CallState == CallingState.Leaving || CallState == CallingState.Left)
+                if (SessionVersion == sessionVersionAtSend)
+                {
+                    _hasInFlightSubscriptionTracks = false;
+                    _inFlightSubscribedVideoSessionIds.Clear();
+                }
+
+                if (ActiveCall == null || CallState == CallingState.Leaving || CallState == CallingState.Left
+                    || SessionVersion != sessionVersionAtSend)
                 {
                     //Ignore if call ended during this request
                     return;
@@ -2695,6 +2720,7 @@ namespace StreamVideo.Core.LowLevelClient
                 if (response?.Error != null)
                 {
                     _logs.Error(response.Error.Message);
+                    TryReattachDetachedVideoTracks();
                     return;
                 }
 
@@ -2707,11 +2733,27 @@ namespace StreamVideo.Core.LowLevelClient
             }
             catch (Exception)
             {
+                if (SessionVersion == sessionVersionAtSend)
+                {
+                    _hasInFlightSubscriptionTracks = false;
+                    _inFlightSubscribedVideoSessionIds.Clear();
+                    if (ActiveCall != null && CallState != CallingState.Leaving && CallState != CallingState.Left)
+                    {
+                        TryReattachDetachedVideoTracks();
+                    }
+                }
+
                 _trackSubscriptionRequested = true;
                 throw;
             }
             finally
             {
+                if (SessionVersion == sessionVersionAtSend)
+                {
+                    _hasInFlightSubscriptionTracks = false;
+                    _inFlightSubscribedVideoSessionIds.Clear();
+                }
+
                 _trackSubscriptionRequestInProgress = false;
                 _lastTrackSubscriptionRequestTime = _timeService.Time;
             }
@@ -2837,6 +2879,7 @@ namespace StreamVideo.Core.LowLevelClient
             {
                 if (participants[i] is StreamVideoCallParticipant remoteParticipant
                     && !remoteParticipant.IsLocalParticipant
+                    && !remoteParticipant.HasPendingVideoUnpublishSync
                     && remoteParticipant.VideoTrack != null
                     && !ShouldSubscribeToVideoTrack(remoteParticipant))
                 {
@@ -2944,6 +2987,11 @@ namespace StreamVideo.Core.LowLevelClient
                 if (!IsLiveVideoTrack(detached.Track))
                 {
                     _detachedLiveVideoBySessionId.Remove(sessionId);
+                    continue;
+                }
+
+                if (_hasInFlightSubscriptionTracks && !_inFlightSubscribedVideoSessionIds.Contains(sessionId))
+                {
                     continue;
                 }
 
@@ -3535,6 +3583,11 @@ namespace StreamVideo.Core.LowLevelClient
                 }
 
                 ActiveCall?.NotifyTrackStateChanged(participant, type, isEnabled: false);
+                if (!participant.IsLocalParticipant)
+                {
+                    ReconcileRemoteVideoSubscriptions();
+                    TryReattachDetachedVideoTracks();
+                }
             }
 
             QueueTracksSubscriptionRequest();
@@ -4424,6 +4477,8 @@ namespace StreamVideo.Core.LowLevelClient
             _videoResolutionByParticipantSessionId.Remove(participantLeft.Participant.SessionId);
             _remoteVideoSubscriptionSelector.RemoveParticipant(participantLeft.Participant.SessionId);
             _detachedLiveVideoBySessionId.Remove(participantLeft.Participant.SessionId);
+            ReconcileRemoteVideoSubscriptions();
+            TryReattachDetachedVideoTracks();
 
             QueueTracksSubscriptionRequest();
         }
@@ -5250,6 +5305,8 @@ namespace StreamVideo.Core.LowLevelClient
             Subscriber = null;
             _firstSubscriberAnswer = FirstSubscriberAnswer.Pending;
             _detachedLiveVideoBySessionId.Clear();
+            _inFlightSubscribedVideoSessionIds.Clear();
+            _hasInFlightSubscriptionTracks = false;
             return subscriber;
         }
 

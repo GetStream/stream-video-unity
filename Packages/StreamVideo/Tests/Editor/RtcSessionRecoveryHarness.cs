@@ -258,6 +258,7 @@ namespace StreamVideo.Tests.Editor
         public ErrorCode? NextIceRestartErrorCode { get; set; }
         public int RetryableAnswerErrorsLeft { get; set; }
         public Queue<SfuError> MuteStateErrors { get; } = new Queue<SfuError>();
+        public Queue<SfuError> UpdateSubscriptionsErrors { get; } = new Queue<SfuError>();
         public List<SfuParticipant> InitialParticipants { get; } = new List<SfuParticipant>();
         public int LocalParticipantIndex { get; set; }
         public HashSet<string> BrokenEdges { get; } = new HashSet<string>(StringComparer.Ordinal);
@@ -343,6 +344,16 @@ namespace StreamVideo.Tests.Editor
         {
             var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             _muteStateGates.Enqueue(gate);
+            return gate;
+        }
+
+        /// <summary>
+        /// Holds the next UpdateSubscriptions call until the returned completion source is resolved or cancelled.
+        /// </summary>
+        public TaskCompletionSource<bool> GateNextUpdateSubscriptions()
+        {
+            var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _updateSubscriptionsGates.Enqueue(gate);
             return gate;
         }
 
@@ -524,6 +535,8 @@ namespace StreamVideo.Tests.Editor
         private readonly Queue<(HttpStatusCode status, string code)> _muteHttpFailures
             = new Queue<(HttpStatusCode, string)>();
         private readonly Queue<TaskCompletionSource<bool>> _muteStateGates
+            = new Queue<TaskCompletionSource<bool>>();
+        private readonly Queue<TaskCompletionSource<bool>> _updateSubscriptionsGates
             = new Queue<TaskCompletionSource<bool>>();
         private int _stalledUpdateMuteStatesLeft;
         private int _stalledSetPublisherLeft;
@@ -743,7 +756,19 @@ namespace StreamVideo.Tests.Editor
                 else if (path.EndsWith("/UpdateSubscriptions", StringComparison.Ordinal))
                 {
                     _owner.UpdateSubscriptionsRequests.Add(UpdateSubscriptionsRequest.Parser.ParseFrom(payload));
-                    responseMessage = new UpdateSubscriptionsResponse();
+                    if (_owner._updateSubscriptionsGates.Count > 0)
+                    {
+                        var gate = _owner._updateSubscriptionsGates.Dequeue();
+                        using var registration = cancellationToken.Register(() => gate.TrySetCanceled(cancellationToken));
+                        await gate.Task;
+                    }
+
+                    responseMessage = new UpdateSubscriptionsResponse
+                    {
+                        Error = _owner.UpdateSubscriptionsErrors.Count > 0
+                            ? _owner.UpdateSubscriptionsErrors.Dequeue()
+                            : null
+                    };
                 }
                 else if (path.EndsWith("/UpdateMuteStates", StringComparison.Ordinal))
                 {

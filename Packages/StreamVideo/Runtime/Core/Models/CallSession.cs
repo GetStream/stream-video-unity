@@ -126,55 +126,65 @@ namespace StreamVideo.Core.Models
                 // Apply snapshot fields before replacing _participants or raising track/media callbacks so listeners
                 // never observe a half-rebuilt Participants roster during reconnect JoinResponse.
                 // dto.CallState.Participants may not contain all participants
-                foreach (var dtoParticipant in dto.Participants)
+                try
                 {
-                    var sessionId = dtoParticipant?.SessionId;
-                    if (!string.IsNullOrEmpty(sessionId) && tempNewSessionIds.Contains(sessionId))
+                    foreach (var dtoParticipant in dto.Participants)
                     {
-                        continue;
+                        var sessionId = dtoParticipant?.SessionId;
+                        if (!string.IsNullOrEmpty(sessionId) && tempNewSessionIds.Contains(sessionId))
+                        {
+                            continue;
+                        }
+
+                        StreamVideoCallParticipant participant;
+                        if (!string.IsNullOrEmpty(sessionId) && cache.CallParticipants.TryGet(sessionId, out var existing))
+                        {
+                            existing.ApplySfuSnapshotDeferred(dtoParticipant, includeRealtimeMediaState: true, out var diff);
+                            pendingDiffs.Add((existing, diff));
+                            participant = existing;
+                        }
+                        else
+                        {
+                            participant = cache.TryCreateOrUpdate(dtoParticipant);
+                        }
+
+                        if (tempNewSessionIds.Add(participant.SessionId))
+                        {
+                            nextParticipants.Add(participant);
+                        }
                     }
 
-                    StreamVideoCallParticipant participant;
-                    if (!string.IsNullOrEmpty(sessionId) && cache.CallParticipants.TryGet(sessionId, out var existing))
+                    // Treat SFU as the most updated source of truth for participants
+                    _participants.Clear();
+                    _participants.AddRange(nextParticipants);
+
+                    foreach (var prevId in tempPrevSessionIds)
                     {
-                        existing.ApplySfuSnapshotDeferred(dtoParticipant, includeRealtimeMediaState: true, out var diff);
-                        pendingDiffs.Add((existing, diff));
-                        participant = existing;
-                    }
-                    else
-                    {
-                        participant = cache.TryCreateOrUpdate(dtoParticipant);
+                        if (!tempNewSessionIds.Contains(prevId))
+                        {
+                            // Look up userId from cache before the participant is cleaned up
+                            var userId = cache.CallParticipants.TryGet(prevId, out var removedP)
+                                ? removedP.UserId
+                                : string.Empty;
+                            tempRemovedParticipants.Add((prevId, userId));
+                            cache.CallParticipants.TryRemove(prevId);
+                        }
                     }
 
-                    if (tempNewSessionIds.Add(participant.SessionId))
+                    ((IStateLoadableFrom<SfuParticipantCount, ParticipantCount>)ParticipantCount).LoadFromDto(
+                        dto.ParticipantCount, cache);
+
+                    foreach (var (participant, diff) in pendingDiffs)
                     {
-                        nextParticipants.Add(participant);
+                        participant.CompleteSfuSnapshotSync(diff);
                     }
                 }
-
-                // Treat SFU as the most updated source of truth for participants
-                _participants.Clear();
-                _participants.AddRange(nextParticipants);
-
-                foreach (var prevId in tempPrevSessionIds)
+                finally
                 {
-                    if (!tempNewSessionIds.Contains(prevId))
+                    for (var i = 0; i < pendingDiffs.Count; i++)
                     {
-                        // Look up userId from cache before the participant is cleaned up
-                        var userId = cache.CallParticipants.TryGet(prevId, out var removedP)
-                            ? removedP.UserId
-                            : string.Empty;
-                        tempRemovedParticipants.Add((prevId, userId));
-                        cache.CallParticipants.TryRemove(prevId);
+                        pendingDiffs[i].participant.ClearPendingVideoUnpublishSync();
                     }
-                }
-
-                ((IStateLoadableFrom<SfuParticipantCount, ParticipantCount>)ParticipantCount).LoadFromDto(
-                    dto.ParticipantCount, cache);
-
-                foreach (var (participant, diff) in pendingDiffs)
-                {
-                    participant.CompleteSfuSnapshotSync(diff);
                 }
 
                 foreach (var (sessionId, userId) in tempRemovedParticipants)

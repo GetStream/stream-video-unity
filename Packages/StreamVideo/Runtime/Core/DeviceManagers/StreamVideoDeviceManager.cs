@@ -70,32 +70,47 @@ namespace StreamVideo.Core.DeviceManagers
             
             var deviceChanged = SelectedDevice != device;
             var newInstanceNeeded = IsNewInstanceNeeded(device, requestedResolution, requestedFPS);
-            
-            if (_activeCamera != null && _driver.IsPlaying(_activeCamera))
+            var effectiveEnable = enable && HasCapturePermission;
+            var keepPlayingSameCamera = !newInstanceNeeded
+                && !deviceChanged
+                && _activeCamera != null
+                && effectiveEnable
+                && RtcSession.IsPublisherVideoPublished
+                && _driver.IsPlaying(_activeCamera);
+
+            var invalidated = false;
+            if (!keepPlayingSameCamera && _activeCamera != null && _driver.IsPlaying(_activeCamera))
             {
                 _driver.Stop(_activeCamera);
+                invalidated = true;
             }
 
             if (newInstanceNeeded)
             {
                 _activeCamera = _driver.Create(device.Name, (int)requestedResolution.Width, (int)requestedResolution.Height, requestedFPS);
                 SelectedDevice = device;
-                RtcSession.NotifyLocalCameraSourceChanged();
+                invalidated = true;
             }
-            else
+            else if (deviceChanged)
             {
-                if (deviceChanged)
-                {
-                    _activeCamera.deviceName = device.Name;
-                    SelectedDevice = device;
-                    RtcSession.NotifyLocalCameraSourceChanged();
-                }
+                _activeCamera.deviceName = device.Name;
+                SelectedDevice = device;
+                invalidated = true;
             }
-            
-            var effectiveEnable = enable && HasCapturePermission;
+
+            if (invalidated)
+            {
+                InvalidateLocalCameraCapture();
+            }
+
             if (RtcSession.IsPublisherVideoPublished && effectiveEnable && _activeCamera != null && !_driver.IsPlaying(_activeCamera))
             {
                 //OnSetEnabled will not trigger because IsEnabled value didn't change
+                if (!invalidated)
+                {
+                    InvalidateLocalCameraCapture();
+                }
+
                 _driver.Play(_activeCamera);
                 Client.SetCameraInputSource(_activeCamera);
             }
@@ -335,6 +350,12 @@ namespace StreamVideo.Core.DeviceManagers
         }
 #endif
 
+        private void InvalidateLocalCameraCapture()
+        {
+            RtcSession.Publisher?.InvalidateVideoOrientation();
+            RtcSession.NotifyLocalCameraSourceChanged();
+        }
+
         private void UpdateVideoHandling()
         {
 #if STREAM_IOS_CAMERA_PAUSE_DEFERRAL
@@ -348,12 +369,14 @@ namespace StreamVideo.Core.DeviceManagers
             var capture = RtcSession.IsPublisherVideoPublished;
             if (capture && !_driver.IsPlaying(_activeCamera))
             {
+                InvalidateLocalCameraCapture();
                 _driver.Play(_activeCamera);
                 Client.SetCameraInputSource(_activeCamera);
             }
 
             if (!capture)
             {
+                RtcSession.Publisher?.InvalidateVideoOrientation();
                 _driver.Stop(_activeCamera);
             }
         }
@@ -418,6 +441,7 @@ namespace StreamVideo.Core.DeviceManagers
 
             if (!_driver.IsPlaying(_activeCamera))
             {
+                InvalidateLocalCameraCapture();
                 _driver.Play(_activeCamera);
             }
 
@@ -448,6 +472,7 @@ namespace StreamVideo.Core.DeviceManagers
                 _resumeCameraRestarted = true;
                 _resumeCameraWindowStart = now;
                 _driver.Stop(_activeCamera);
+                InvalidateLocalCameraCapture();
                 _driver.Play(_activeCamera);
                 return;
             }
@@ -479,6 +504,7 @@ namespace StreamVideo.Core.DeviceManagers
             {
                 _driver.Stop(replacement);
                 _driver.Destroy(replacement);
+                InvalidateLocalCameraCapture();
                 _driver.Play(previous);
                 return;
             }

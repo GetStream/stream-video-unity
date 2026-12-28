@@ -17,6 +17,8 @@ namespace StreamVideo.Core.LowLevelClient
     {
         public const string ShaderName = "Hidden/StreamVideo/PublisherVideoRotation";
         public const string ShaderResourcesPath = "StreamVideo/PublisherVideoRotation";
+        // WebCamTexture reports 16x16 until the device delivers its first frame.
+        internal const int WebCamPlaceholderSize = 16;
 
         public bool IsSupported
         {
@@ -33,7 +35,8 @@ namespace StreamVideo.Core.LowLevelClient
         /// </summary>
         public static bool TryGetUprightOrientation(WebCamTexture camera, out int rotation, out bool verticallyMirrored)
         {
-            if (!CameraOrientationDebug.CanReadWebCamOrientation(camera))
+            if (camera == null || !camera.isPlaying
+                || camera.width <= WebCamPlaceholderSize || camera.height <= WebCamPlaceholderSize)
             {
                 rotation = 0;
                 verticallyMirrored = false;
@@ -43,6 +46,23 @@ namespace StreamVideo.Core.LowLevelClient
             rotation = PersonMaskOrientation.NormalizeClockwiseDegrees(camera.videoRotationAngle);
             verticallyMirrored = camera.videoVerticallyMirrored;
             return true;
+        }
+
+        internal static WebCamFrameSnapshot CaptureSnapshot(WebCamTexture camera)
+        {
+            if (camera == null)
+            {
+                return default;
+            }
+
+            var isPlaying = camera.isPlaying;
+            var width = camera.width;
+            var height = camera.height;
+            var didUpdate = isPlaying && camera.didUpdateThisFrame;
+            var hasValidSize = isPlaying && width > WebCamPlaceholderSize && height > WebCamPlaceholderSize;
+            var rotation = hasValidSize ? camera.videoRotationAngle : 0;
+            var verticallyMirrored = hasValidSize && camera.videoVerticallyMirrored;
+            return new WebCamFrameSnapshot(isPlaying, didUpdate, width, height, rotation, verticallyMirrored);
         }
 
         public static bool IsSideways(int rotation) => rotation == 90 || rotation == 270;
@@ -192,5 +212,187 @@ namespace StreamVideo.Core.LowLevelClient
             rt.SmartDestroy();
             rt = null;
         }
+    }
+
+    /// <summary>
+    /// Snapshot of a <see cref="WebCamTexture"/> frame used to gate rendering until its
+    /// size and orientation metadata have settled after a start, toggle, switch, or resume.
+    /// </summary>
+    internal readonly struct WebCamFrameSnapshot : IEquatable<WebCamFrameSnapshot>
+    {
+        public WebCamFrameSnapshot(bool isPlaying, bool didUpdateThisFrame, int width, int height,
+            int rotation, bool verticallyMirrored)
+        {
+            IsPlaying = isPlaying;
+            DidUpdateThisFrame = didUpdateThisFrame;
+            Width = width;
+            Height = height;
+            Rotation = PersonMaskOrientation.NormalizeClockwiseDegrees(rotation);
+            VerticallyMirrored = verticallyMirrored;
+        }
+
+        public bool IsPlaying { get; }
+        public bool DidUpdateThisFrame { get; }
+        public int Width { get; }
+        public int Height { get; }
+        public int Rotation { get; }
+        public bool VerticallyMirrored { get; }
+
+        public bool HasValidDimensions
+            => Width > PublisherVideoRotator.WebCamPlaceholderSize
+               && Height > PublisherVideoRotator.WebCamPlaceholderSize;
+
+        public bool MatchesOrientationAndSize(WebCamFrameSnapshot other)
+            => Width == other.Width
+               && Height == other.Height
+               && Rotation == other.Rotation
+               && VerticallyMirrored == other.VerticallyMirrored;
+
+        public bool Equals(WebCamFrameSnapshot other)
+            => IsPlaying == other.IsPlaying
+               && DidUpdateThisFrame == other.DidUpdateThisFrame
+               && MatchesOrientationAndSize(other);
+
+        public override bool Equals(object obj) => obj is WebCamFrameSnapshot other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                var hash = IsPlaying.GetHashCode();
+                hash = (hash * 397) ^ DidUpdateThisFrame.GetHashCode();
+                hash = (hash * 397) ^ Width;
+                hash = (hash * 397) ^ Height;
+                hash = (hash * 397) ^ Rotation;
+                hash = (hash * 397) ^ VerticallyMirrored.GetHashCode();
+                return hash;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gates publisher blits and local preview rendering until a <see cref="WebCamTexture"/> delivers
+    /// consecutive fresh frames with stable dimensions, <see cref="WebCamTexture.videoRotationAngle"/>,
+    /// and <see cref="WebCamTexture.videoVerticallyMirrored"/>.
+    /// Prevents transient mirrored, upside-down, or double-flipped frames right after enabling,
+    /// toggling, switching, or resuming the camera.
+    /// </summary>
+    internal sealed class WebCamOrientationGate
+    {
+        internal const int RequiredStableFrames = 2;
+
+        internal bool IsSettled => _isSettled;
+        internal int Rotation => _rotation;
+        internal bool VerticallyMirrored => _verticallyMirrored;
+
+        /// <summary>
+        /// Resets the gate so the next frames must re-settle before rendering is allowed.
+        /// Call when the camera is stopped, disabled, suspended, switched, or restarted.
+        /// </summary>
+        /// <param name="ignoreNextUpdate">
+        /// When true, the first observation after reset cannot count toward stability.
+        /// Guards against a stale <see cref="WebCamTexture.didUpdateThisFrame"/> left over from before
+        /// a stop, pause, or toggle on the same frame.
+        /// </param>
+        internal void Reset(bool ignoreNextUpdate = true)
+        {
+            _isSettled = false;
+            _hasCandidate = false;
+            _stableFrameCount = 0;
+            _ignoreNextUpdate = ignoreNextUpdate;
+            _rotation = 0;
+            _verticallyMirrored = false;
+        }
+
+        /// <summary>
+        /// Clears all state including the tracked camera reference.
+        /// </summary>
+        internal void Clear(bool ignoreNextUpdate = false)
+        {
+            _trackedCamera = null;
+            Reset(ignoreNextUpdate);
+        }
+
+        /// <summary>
+        /// Observes a camera frame and returns true once orientation metadata is safe to render.
+        /// Automatically resets when <paramref name="cameraKey"/> changes to a different camera instance
+        /// or when playback stops.
+        /// </summary>
+        internal bool TryObserve(object cameraKey, WebCamFrameSnapshot snapshot, out int rotation,
+            out bool verticallyMirrored)
+        {
+            if (!ReferenceEquals(_trackedCamera, cameraKey))
+            {
+                var preserveIgnore = _trackedCamera == null && _ignoreNextUpdate;
+                _trackedCamera = cameraKey;
+                Reset(ignoreNextUpdate: preserveIgnore);
+            }
+
+            if (!snapshot.IsPlaying || !snapshot.HasValidDimensions)
+            {
+                Reset(ignoreNextUpdate: false);
+                rotation = 0;
+                verticallyMirrored = false;
+                return false;
+            }
+
+            if (_isSettled)
+            {
+                _rotation = snapshot.Rotation;
+                _verticallyMirrored = snapshot.VerticallyMirrored;
+                rotation = _rotation;
+                verticallyMirrored = _verticallyMirrored;
+                return true;
+            }
+
+            if (_ignoreNextUpdate)
+            {
+                _ignoreNextUpdate = false;
+                rotation = 0;
+                verticallyMirrored = false;
+                return false;
+            }
+
+            if (!snapshot.DidUpdateThisFrame)
+            {
+                rotation = 0;
+                verticallyMirrored = false;
+                return false;
+            }
+
+            if (!_hasCandidate || !_candidate.MatchesOrientationAndSize(snapshot))
+            {
+                _candidate = snapshot;
+                _hasCandidate = true;
+                _stableFrameCount = 1;
+                rotation = 0;
+                verticallyMirrored = false;
+                return false;
+            }
+
+            _stableFrameCount++;
+            if (_stableFrameCount < RequiredStableFrames)
+            {
+                rotation = 0;
+                verticallyMirrored = false;
+                return false;
+            }
+
+            _isSettled = true;
+            _rotation = snapshot.Rotation;
+            _verticallyMirrored = snapshot.VerticallyMirrored;
+            rotation = _rotation;
+            verticallyMirrored = _verticallyMirrored;
+            return true;
+        }
+
+        private object _trackedCamera;
+        private bool _isSettled;
+        private bool _hasCandidate;
+        private WebCamFrameSnapshot _candidate;
+        private int _stableFrameCount;
+        private bool _ignoreNextUpdate;
+        private int _rotation;
+        private bool _verticallyMirrored;
     }
 }

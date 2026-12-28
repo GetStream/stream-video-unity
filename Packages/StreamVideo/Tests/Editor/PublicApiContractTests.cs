@@ -720,6 +720,119 @@ namespace StreamVideo.Tests.Editor
         }
 
         [UnityTest]
+        public IEnumerator When_call_left_during_disconnect_starts_reentrant_join_expect_new_call_preserved_and_old_handle_invalidated()
+            => When_call_left_during_disconnect_starts_reentrant_join_expect_new_call_preserved_and_old_handle_invalidated_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_call_left_during_disconnect_starts_reentrant_join_expect_new_call_preserved_and_old_handle_invalidated_Async()
+        {
+            using var harness = new RtcSessionRecoveryHarness();
+            var firstCall = await harness.ConnectAndJoinAsync("call-dc-first");
+
+            var handleValidInCallLeaving = false;
+            CallLeaveReason? observedReason = null;
+            IStreamVideoUser localUserInCallLeft = harness.Client.LocalUser;
+            Task<IStreamCall> reentrantJoinTask = null;
+
+            harness.Client.CallLeaving += leavingCall =>
+            {
+                if (leavingCall.Id == "call-dc-first")
+                {
+                    leavingCall.SetBackgroundFilter(null);
+                    handleValidInCallLeaving = true;
+                }
+            };
+            harness.Client.CallLeft += (call, reason) =>
+            {
+                if (call.Id == "call-dc-first")
+                {
+                    observedReason = reason;
+                    localUserInCallLeft = harness.Client.LocalUser;
+                    reentrantJoinTask = harness.Client.JoinCallAsync(
+                        StreamCallType.Default, "call-dc-second", new JoinCallOptions { Create = true });
+                }
+            };
+
+            await harness.Client.DisconnectAsync();
+
+            Assert.That(handleValidInCallLeaving, Is.True,
+                "Old call handle must remain valid inside CallLeaving during DisconnectAsync.");
+            Assert.That(observedReason, Is.EqualTo(CallLeaveReason.ClientDisconnected),
+                "DisconnectAsync must raise CallLeft with CallLeaveReason.ClientDisconnected.");
+            Assert.That(localUserInCallLeft, Is.Null,
+                "DisconnectAsync must clear LocalUser before CallLeft handlers run.");
+            Assert.That(reentrantJoinTask, Is.Not.Null,
+                "CallLeft handler must have started re-entrant JoinCallAsync.");
+
+            var secondCall = await reentrantJoinTask;
+            await harness.SettleAsync();
+
+            Assert.Throws<InvalidOperationException>(() => firstCall.LeaveAsync(),
+                "Old call handle from the disconnected session must be invalidated.");
+            Assert.That(secondCall, Is.Not.Null,
+                "Re-entrant JoinCallAsync from CallLeft during DisconnectAsync must succeed.");
+            Assert.That(secondCall.Id, Is.EqualTo("call-dc-second"));
+            Assert.That(harness.Client.ActiveCall, Is.SameAs(secondCall),
+                "ActiveCall must point to the newly joined call after DisconnectAsync finishes.");
+
+            var secondStreamCall = (StreamCall)secondCall;
+            Assert.That(secondStreamCall.Cache.Calls.TryGet(secondCall.Cid, out var cachedSecond), Is.True,
+                "DisconnectAsync must not remove the re-entrant call from the cache.");
+            Assert.That(cachedSecond, Is.SameAs(secondCall));
+            Assert.That(secondStreamCall.Cache.Calls.TryGet(firstCall.Cid, out _), Is.False,
+                "Old call must have been evicted from the cache before CallLeft ran.");
+
+            // Newly joined handle must remain valid (not invalidated by DisconnectAsync's finally).
+            secondCall.SetBackgroundFilter(null);
+            await secondCall.LeaveAsync();
+            Assert.That(harness.Client.ActiveCall, Is.Null);
+        }
+
+        [UnityTest]
+        public IEnumerator When_disconnected_handler_reconnects_during_disconnect_without_active_call_expect_new_session_preserved()
+            => When_disconnected_handler_reconnects_during_disconnect_without_active_call_expect_new_session_preserved_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_disconnected_handler_reconnects_during_disconnect_without_active_call_expect_new_session_preserved_Async()
+        {
+            using var harness = new RtcSessionRecoveryHarness();
+            var credentials = new AuthCredentials(
+                "test-api-key",
+                "user-1",
+                StreamVideoClient.CreateDeveloperAuthToken("user-1"));
+            await harness.Client.ConnectUserAsync(credentials);
+
+            var oldCall = await harness.Client.GetCallAsync(StreamCallType.Default, "call-before-dc");
+            Assert.That(oldCall, Is.Not.Null);
+
+            IStreamVideoUser localUserInDisconnected = harness.Client.LocalUser;
+            Task<IStreamVideoUser> reconnectTask = null;
+            harness.Client.Disconnected += _ =>
+            {
+                if (reconnectTask == null)
+                {
+                    localUserInDisconnected = harness.Client.LocalUser;
+                    reconnectTask = harness.Client.ConnectUserAsync(credentials);
+                }
+            };
+
+            await harness.Client.DisconnectAsync();
+
+            Assert.That(localUserInDisconnected, Is.Null,
+                "DisconnectAsync without an active call must clear LocalUser before Disconnected handlers run.");
+            Assert.That(reconnectTask, Is.Not.Null,
+                "Disconnected handler must have started re-entrant ConnectUserAsync.");
+
+            var reconnectedUser = await reconnectTask;
+            Assert.That(reconnectedUser, Is.Not.Null);
+            Assert.That(harness.Client.LocalUser, Is.SameAs(reconnectedUser),
+                "DisconnectAsync must not null LocalUser set by a re-entrant ConnectUserAsync.");
+            Assert.That(harness.Client.IsConnected, Is.True);
+            Assert.Throws<InvalidOperationException>(() => oldCall.LeaveAsync(),
+                "Handles from before DisconnectAsync must still be invalidated.");
+        }
+
+        [UnityTest]
         public IEnumerator When_sfu_or_peer_connection_drops_expect_client_disconnected_not_raised()
             => When_sfu_or_peer_connection_drops_expect_client_disconnected_not_raised_Async().RunAsIEnumerator();
 

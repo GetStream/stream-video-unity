@@ -240,10 +240,8 @@ namespace StreamVideo.Core
             }
 
             ClearWatchedCalls();
-            Interlocked.Increment(ref _handleSessionGeneration);
-            ReleaseAllParticipantMediaBindings();
-            _cache.Clear();
-            LocalUser = null;
+            Volatile.Write(ref _pendingDisconnectResetToken, 0);
+            ResetSessionState();
             _backgroundAudio.Dispose();
             CapturePermissionRequests.CancelPending();
             _captureCoroutineRunner = null;
@@ -502,16 +500,14 @@ namespace StreamVideo.Core
         {
             ThrowIfDisposed();
             ClearWatchedCalls();
+            var disconnectResetToken = BeginPendingDisconnectReset();
             try
             {
                 await InternalLowLevelClient.DisconnectAsync();
             }
             finally
             {
-                Interlocked.Increment(ref _handleSessionGeneration);
-                ReleaseAllParticipantMediaBindings();
-                _cache.Clear();
-                LocalUser = null;
+                TryConsumePendingDisconnectReset(disconnectResetToken);
             }
         }
 
@@ -849,6 +845,8 @@ namespace StreamVideo.Core
         private readonly HashSet<string> _watchedCallCids = new HashSet<string>();
         private int _watchSessionGeneration;
         private int _handleSessionGeneration;
+        private int _disconnectResetTokenSequence;
+        private int _pendingDisconnectResetToken;
         private int _watchConnectionGeneration;
         private string _lastConnectedConnectionId;
 
@@ -1344,6 +1342,10 @@ namespace StreamVideo.Core
         private void OnRtcCallLeft(IStreamCall call, CallLeaveReason reason)
         {
             UntrackWatchedCall(call?.Cid);
+            // Reset disconnected session state before CallLeft handlers run so re-entrant
+            // JoinCallAsync/ConnectUserAsync calls started in CallLeft keep their new cache
+            // entries, participant bindings, LocalUser, and handle generation.
+            TryConsumePendingDisconnectReset();
             if (call != null)
             {
                 CallLeft.SafeInvoke(call, reason, _logs);
@@ -1354,6 +1356,13 @@ namespace StreamVideo.Core
         {
             _lastConnectedConnectionId = null;
             Interlocked.Increment(ref _watchConnectionGeneration);
+            // When disconnecting with no active/pending call, CallLeft will not fire; reset
+            // before Disconnected handlers run so re-entrant ConnectUserAsync is not wiped.
+            if (!HasActiveOrPendingCall())
+            {
+                TryConsumePendingDisconnectReset();
+            }
+
             Disconnected.SafeInvoke(DisconnectReason.CoordinatorWsDisconnected, _logs);
         }
 
@@ -1415,11 +1424,59 @@ namespace StreamVideo.Core
             if (hasPreviousUser && (authProvider.UserId != userId || authProvider.ApiKey != apiKey))
             {
                 ClearWatchedCalls();
-                Interlocked.Increment(ref _handleSessionGeneration);
-                ReleaseAllParticipantMediaBindings();
-                _cache.Clear();
-                LocalUser = null;
+                ResetSessionState();
             }
+        }
+
+        private int BeginPendingDisconnectReset()
+        {
+            var token = Interlocked.Increment(ref _disconnectResetTokenSequence);
+            if (token == 0)
+            {
+                token = Interlocked.Increment(ref _disconnectResetTokenSequence);
+            }
+
+            return Interlocked.CompareExchange(ref _pendingDisconnectResetToken, token, 0) == 0 ? token : 0;
+        }
+
+        private void TryConsumePendingDisconnectReset()
+        {
+            if (Interlocked.Exchange(ref _pendingDisconnectResetToken, 0) != 0)
+            {
+                ResetSessionState();
+            }
+        }
+
+        private void TryConsumePendingDisconnectReset(int expectedToken)
+        {
+            if (expectedToken != 0 &&
+                Interlocked.CompareExchange(ref _pendingDisconnectResetToken, 0, expectedToken) == expectedToken)
+            {
+                ResetSessionState();
+            }
+        }
+
+        private void ResetSessionState()
+        {
+            Interlocked.Increment(ref _handleSessionGeneration);
+            ReleaseAllParticipantMediaBindings();
+            _cache.Clear();
+            LocalUser = null;
+        }
+
+        private bool HasActiveOrPendingCall()
+        {
+            if (ActiveCall != null)
+            {
+                return true;
+            }
+
+            var rtcSession = InternalLowLevelClient.RtcSession;
+            var callState = rtcSession.CallState;
+            return rtcSession.IsJoinInProgress
+                   || (callState != CallingState.Unknown
+                       && callState != CallingState.Idle
+                       && callState != CallingState.Left);
         }
 
         private void ClearWatchedCalls()

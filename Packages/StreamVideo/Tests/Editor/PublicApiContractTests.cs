@@ -216,12 +216,12 @@ namespace StreamVideo.Tests.Editor
                 ["existing"] = "original",
             });
 
-            Assert.ThrowsAsync<ArgumentException>(async () => await data.SetManyAsync(new (string key, object value)[]
+            Assert.Throws<ArgumentException>(() => data.SetManyAsync(new (string key, object value)[]
             {
                 ("existing", "mutated"),
                 ("brand_new", 123),
                 (null, "invalid"),
-            }), "SetManyAsync must throw ArgumentException when any entry has a null key.");
+            }).GetAwaiter().GetResult(), "SetManyAsync must throw ArgumentException when any entry has a null key.");
 
             Assert.That(syncCalls, Is.EqualTo(0),
                 "Server sync callback must not run when SetManyAsync input validation fails.");
@@ -776,7 +776,7 @@ namespace StreamVideo.Tests.Editor
             await callB.StopScreenShareAsync();
 
             // StartScreenShareAsync on non-active callB must throw InvalidOperationException.
-            Assert.ThrowsAsync<InvalidOperationException>(
+            Assert.Throws<InvalidOperationException>(
                 () => callB.StartScreenShareAsync(),
                 "StartScreenShareAsync on a non-active call must throw InvalidOperationException.");
 
@@ -831,7 +831,8 @@ namespace StreamVideo.Tests.Editor
                 "Dispose must clear the cache.");
             Assert.Throws<ObjectDisposedException>(() => user2Call.LeaveAsync(),
                 "Using a call handle after client Dispose must throw ObjectDisposedException.");
-            Assert.ThrowsAsync<ObjectDisposedException>(() => env.Client.GetCallAsync(StreamCallType.Default, "x"),
+            Assert.Throws<ObjectDisposedException>(
+                () => env.Client.GetCallAsync(StreamCallType.Default, "x").GetAwaiter().GetResult(),
                 "Calling client methods after Dispose must throw ObjectDisposedException.");
         }
 

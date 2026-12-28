@@ -14,7 +14,15 @@ namespace StreamVideo.Core.State
         public bool ContainsKey(string key) => _customData.ContainsKey(key);
 
         public TType Get<TType>(string key)
-            => _serializer.TryConvertTo<TType>(_customData[key], out var value) ? value : default;
+        {
+            var rawValue = _customData[key];
+            if (rawValue is TType castedType)
+            {
+                return castedType;
+            }
+
+            return _serializer.TryConvertTo<TType>(rawValue, out var value) ? value : default;
+        }
 
         public bool TryGet<TType>(string key, out TType value)
         {

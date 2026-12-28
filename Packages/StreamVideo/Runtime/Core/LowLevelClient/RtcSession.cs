@@ -403,7 +403,7 @@ namespace StreamVideo.Core.LowLevelClient
             _serializer = serializer;
             _timeService = timeService;
             _lowLevelClient = lowLevelClient;
-            _config = config;
+            _config = config?.Clone() ?? StreamClientConfig.Default;
             _networkMonitor = networkMonitor;
             _sfuWebSocketFactory = sfuWebSocketFactory ?? throw new ArgumentNullException(nameof(sfuWebSocketFactory));
 

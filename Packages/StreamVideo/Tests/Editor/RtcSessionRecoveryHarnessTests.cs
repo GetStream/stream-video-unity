@@ -50,6 +50,12 @@ namespace StreamVideo.Tests.Editor
             _harness = null;
         }
 
+        private void RecreateHarness(StreamClientConfig config)
+        {
+            _harness?.Dispose();
+            _harness = new RtcSessionRecoveryHarness(config);
+        }
+
         // R-01a: SFU WS closed unexpectedly while both peer connections are healthy -> FAST reconnect
         [UnityTest]
         public IEnumerator When_r01_sfu_ws_closes_unexpectedly_with_healthy_pcs_expect_fast_reconnect_keeps_session_and_pcs()
@@ -1322,7 +1328,7 @@ namespace StreamVideo.Tests.Editor
         private async Task When_reconnect_timeout_elapses_expect_reconnecting_failed_then_call_left_Async()
         {
             const float timeoutSeconds = 20;
-            _harness.Config.ReconnectTimeoutSeconds = timeoutSeconds;
+            RecreateHarness(new StreamClientConfig { ReconnectTimeoutSeconds = timeoutSeconds });
             await _harness.ConnectAndJoinAsync();
             var callEndedCount = 0;
             _harness.Client.CallLeft += (_, __) => callEndedCount++;
@@ -1475,7 +1481,7 @@ namespace StreamVideo.Tests.Editor
         private async Task When_device_stays_offline_past_reconnect_timeout_expect_reconnecting_failed_then_call_left_Async()
         {
             const float timeoutSeconds = 20;
-            _harness.Config.ReconnectTimeoutSeconds = timeoutSeconds;
+            RecreateHarness(new StreamClientConfig { ReconnectTimeoutSeconds = timeoutSeconds });
             await _harness.ConnectAndJoinAsync();
             var callEndedCount = 0;
             _harness.Client.CallLeft += (_, __) => callEndedCount++;
@@ -1504,7 +1510,7 @@ namespace StreamVideo.Tests.Editor
         private async Task When_recovery_fails_then_device_goes_offline_expect_timeout_measured_from_connection_loss_Async()
         {
             const float timeoutSeconds = 20;
-            _harness.Config.ReconnectTimeoutSeconds = timeoutSeconds;
+            RecreateHarness(new StreamClientConfig { ReconnectTimeoutSeconds = timeoutSeconds });
             await _harness.ConnectAndJoinAsync();
             var gaveUpAt = RecordGiveUpTime();
 
@@ -1536,7 +1542,7 @@ namespace StreamVideo.Tests.Editor
         private async Task When_call_recovers_between_two_offline_periods_expect_reconnect_timeout_restarts_Async()
         {
             const float timeoutSeconds = 20;
-            _harness.Config.ReconnectTimeoutSeconds = timeoutSeconds;
+            RecreateHarness(new StreamClientConfig { ReconnectTimeoutSeconds = timeoutSeconds });
             await _harness.ConnectAndJoinAsync();
             var callEndedCount = 0;
             _harness.Client.CallLeft += (_, __) => callEndedCount++;

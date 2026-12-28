@@ -1494,8 +1494,16 @@ namespace StreamVideo.Tests.Editor
             var defaultProp = typeof(StreamClientConfig).GetProperty(nameof(StreamClientConfig.Default));
             Assert.That(defaultProp.SetMethod, Is.Null,
                 "StreamClientConfig.Default must not have a public setter.");
-            Assert.That(StreamClientConfig.Default, Is.SameAs(StreamClientConfig.Default),
-                "StreamClientConfig.Default must return a stable cached default instance.");
+            var defaultFirst = StreamClientConfig.Default;
+            var defaultSecond = StreamClientConfig.Default;
+            Assert.That(defaultFirst, Is.Not.Null,
+                "StreamClientConfig.Default must return a non-null default configuration.");
+            Assert.That(defaultFirst, Is.Not.SameAs(defaultSecond),
+                "StreamClientConfig.Default must return a fresh instance on each access.");
+            Assert.That(defaultFirst.Audio, Is.Not.SameAs(defaultSecond.Audio),
+                "StreamClientConfig.Default must not share a mutable Audio config across accesses.");
+            Assert.That(defaultFirst.Video, Is.Not.SameAs(defaultSecond.Video),
+                "StreamClientConfig.Default must not share a mutable Video config across accesses.");
             Assert.That(Enum.GetValues(typeof(DisconnectReason)),
                 Is.EqualTo(new[] { DisconnectReason.CoordinatorWsDisconnected }),
                 "DisconnectReason must only expose CoordinatorWsDisconnected.");

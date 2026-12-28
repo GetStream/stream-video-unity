@@ -71,11 +71,12 @@ namespace StreamVideo.Core.LowLevelClient
         {
             var factory = new StreamDependenciesFactory();
 
-            config ??= StreamClientConfig.Default;
-            var logs = factory.CreateLogger(config.LogLevel.ToLogLevel());
+            var snapshot = config?.Clone() ?? StreamClientConfig.Default;
+            var isDebugMode = snapshot.LogLevel.IsDebugEnabled();
+            var logs = factory.CreateLogger(snapshot.LogLevel.ToLogLevel());
             var applicationInfo = factory.CreateApplicationInfo();
             var coordinatorWebSocket
-                = factory.CreateWebsocketClient(logs, isDebugMode: config.LogLevel.IsDebugEnabled(), debugTag: "Coordinator");
+                = factory.CreateWebsocketClient(logs, isDebugMode: isDebugMode, debugTag: "Coordinator");
 
             var httpClient = factory.CreateHttpClient();
             var serializer = factory.CreateSerializer();
@@ -83,10 +84,10 @@ namespace StreamVideo.Core.LowLevelClient
             var networkMonitor = factory.CreateNetworkMonitor();
 
             return new StreamVideoLowLevelClient(coordinatorWebSocket, SfuWebSocketFactory, httpClient,
-                serializer, timeService, networkMonitor, applicationInfo, logs, config);
-            
+                serializer, timeService, networkMonitor, applicationInfo, logs, snapshot);
+
             IWebsocketClient SfuWebSocketFactory()
-                => factory.CreateWebsocketClient(logs, isDebugMode: config.LogLevel.IsDebugEnabled(), debugTag: "SFU");
+                => factory.CreateWebsocketClient(logs, isDebugMode: isDebugMode, debugTag: "SFU");
         }
 
         //StreamTodo: add video SDK docs link
@@ -135,7 +136,7 @@ namespace StreamVideo.Core.LowLevelClient
             _networkMonitor = networkMonitor ?? throw new ArgumentNullException(nameof(networkMonitor));
             _applicationInfo = applicationInfo ?? throw new ArgumentNullException(nameof(applicationInfo));
             _logs = logs ?? throw new ArgumentNullException(nameof(logs));
-            _config = config ?? throw new ArgumentNullException(nameof(config));
+            _config = (config ?? throw new ArgumentNullException(nameof(config))).Clone();
 
             _logs.Prefix = "[Stream Video] ";
 

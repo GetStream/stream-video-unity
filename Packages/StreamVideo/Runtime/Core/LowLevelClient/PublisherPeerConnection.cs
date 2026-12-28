@@ -125,7 +125,7 @@ namespace StreamVideo.Core.LowLevelClient
             : base(logs, StreamPeerType.Publisher, iceServers, tracer, serializer, sfuClient)
         {
             _mediaInputProvider = mediaInputProvider ?? throw new ArgumentNullException(nameof(mediaInputProvider));
-            _audioConfig = audioConfig ?? throw new ArgumentNullException(nameof(audioConfig));
+            _audioConfig = (audioConfig ?? throw new ArgumentNullException(nameof(audioConfig))).Clone();
             _publisherVideoSettings = publisherVideoSettings ??
                                       throw new ArgumentNullException(nameof(publisherVideoSettings));
             _backgroundFilterController = backgroundFilterController;
@@ -145,7 +145,7 @@ namespace StreamVideo.Core.LowLevelClient
             : base(logs, StreamPeerType.Publisher, tracer, serializer, sfuClient)
         {
             _mediaInputProvider = mediaInputProvider ?? throw new ArgumentNullException(nameof(mediaInputProvider));
-            _audioConfig = audioConfig ?? throw new ArgumentNullException(nameof(audioConfig));
+            _audioConfig = (audioConfig ?? throw new ArgumentNullException(nameof(audioConfig))).Clone();
             _publisherVideoSettings = publisherVideoSettings ??
                                       throw new ArgumentNullException(nameof(publisherVideoSettings));
             _backgroundFilterController = backgroundFilterController;

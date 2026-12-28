@@ -1099,17 +1099,28 @@ namespace StreamVideo.Core
                 return;
             }
 
-            call.NotifyEnded();
-
             var activeOrJoiningCid = CurrentOrJoiningCallCid;
             if (activeOrJoiningCid == null || call.Cid != activeOrJoiningCid)
             {
                 _logs.Warning(
                     $"Ignoring call.ended event for `{call.Cid}` because active call is `{activeOrJoiningCid}`.");
+                call.NotifyEnded();
                 return;
             }
 
-            LeaveCallAsync(call, CallLeaveReason.CallEndedByServer).LogIfFailed();
+            LeaveAndNotifyEndedAsync(call).LogIfFailed();
+        }
+
+        private async Task LeaveAndNotifyEndedAsync(StreamCall call)
+        {
+            try
+            {
+                await LeaveCallAsync(call, CallLeaveReason.CallEndedByServer);
+            }
+            finally
+            {
+                call.NotifyEnded();
+            }
         }
 
         private void OnInternalCallAcceptedEvent(CallAcceptedEventInternalDTO eventData)

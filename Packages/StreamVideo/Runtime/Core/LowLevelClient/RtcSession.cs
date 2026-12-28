@@ -1896,7 +1896,7 @@ namespace StreamVideo.Core.LowLevelClient
 
             var request = ScreenShareCaptureSize.CreateRequest(
                 screensharing.TargetResolution,
-                options != null && options.IncludeAudio);
+                includeAudio: false);
 
             var previousGeneration = ScreenShare.StartGeneration;
             var startTask = ScreenShare.StartAsync(request, cancellationToken);
@@ -2183,7 +2183,7 @@ namespace StreamVideo.Core.LowLevelClient
                             {
                                 if (rejection.Strategy == WebsocketReconnectStrategy.Disconnect)
                                 {
-                                    await StopAsync("SFU instructed to disconnect");
+                                    await StopAsync("SFU instructed to disconnect", CallLeaveReason.ConnectionFailed);
                                     return;
                                 }
                                 RequireRecovery(rejection.Strategy);

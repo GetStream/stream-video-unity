@@ -46,6 +46,8 @@ using StreamVideo.v1.Sfu.Models;
 using Unity.WebRTC;
 using UnityEngine;
 using UnityEngine.TestTools;
+using AudioSettings = StreamVideo.Core.Models.AudioSettings;
+using ParticipantCount = StreamVideo.Core.Models.Sfu.ParticipantCount;
 using SfuParticipant = StreamVideo.v1.Sfu.Models.Participant;
 
 namespace StreamVideo.Tests.Editor
@@ -164,6 +166,40 @@ namespace StreamVideo.Tests.Editor
                 "Unrelated existing keys must remain untouched.");
             Assert.That(data.Get<string>("unrelated_concurrent"), Is.EqualTo("preserved"),
                 "Keys added concurrently while SetManyAsync failed must not be clobbered by rollback.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_failed_set_async_races_with_same_value_accepted_write_expect_accepted_write_preserved()
+            => When_failed_set_async_races_with_same_value_accepted_write_expect_accepted_write_preserved_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_failed_set_async_races_with_same_value_accepted_write_expect_accepted_write_preserved_Async()
+        {
+            var firstSyncTcs = new TaskCompletionSource<bool>();
+            var callCount = 0;
+            var data = new StreamCustomData(_serializer, () =>
+            {
+                callCount++;
+                return callCount == 1 ? firstSyncTcs.Task : Task.CompletedTask;
+            });
+
+            var failedWrite = data.SetAsync("flag", "same-value");
+            await data.SetAsync("flag", "same-value");
+
+            firstSyncTcs.SetException(new InvalidOperationException("First write failed"));
+
+            try
+            {
+                await failedWrite;
+                Assert.Fail("Failed SetAsync must rethrow the server sync exception.");
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            Assert.That(data.ContainsKey("flag"), Is.True,
+                "Failed rollback must not remove a key overwritten by a newer accepted write with the same value.");
+            Assert.That(data.Get<string>("flag"), Is.EqualTo("same-value"));
         }
 
         [Test]
@@ -422,12 +458,12 @@ namespace StreamVideo.Tests.Editor
             await env.ConnectAsync();
 
             env.SetNextHttpResponse(new HttpResponse(false, 404,
-                "{\"code\":16,\"status_code\":404,\"message\":\"Can't find call\"}"));
+                "{\"code\":16,\"StatusCode\":404,\"message\":\"Can't find call\"}"));
             var notFound = await env.Client.GetCallAsync(StreamCallType.Default, "missing-call");
             Assert.That(notFound, Is.Null, "GetCallAsync must return null on HTTP 404 / Stream code 16.");
 
             env.SetNextHttpResponse(new HttpResponse(false, 500,
-                "{\"code\":1000,\"status_code\":500,\"message\":\"Internal server error\"}"));
+                "{\"code\":1000,\"StatusCode\":500,\"message\":\"Internal server error\"}"));
             StreamApiException caught = null;
             try
             {
@@ -556,6 +592,59 @@ namespace StreamVideo.Tests.Editor
             Assert.That(secondCall.Id, Is.EqualTo("call-second"));
             Assert.That(harness.Client.ActiveCall, Is.SameAs(secondCall),
                 "ActiveCall must point to the newly joined call after re-entrant JoinCallAsync.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_active_call_ended_event_fires_expect_call_left_before_ended_and_reentrant_join_succeeds()
+            => When_active_call_ended_event_fires_expect_call_left_before_ended_and_reentrant_join_succeeds_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_active_call_ended_event_fires_expect_call_left_before_ended_and_reentrant_join_succeeds_Async()
+        {
+            using var harness = new RtcSessionRecoveryHarness();
+            var firstCall = await harness.ConnectAndJoinAsync("call-ended-first");
+
+            var events = new List<string>();
+            CallLeaveReason? observedReason = null;
+            IStreamCall activeCallDuringEnded = firstCall;
+            Task leaveTask = null;
+            Task<IStreamCall> reentrantJoinTask = null;
+
+            harness.Client.CallLeft += (call, reason) =>
+            {
+                if (call.Id == "call-ended-first")
+                {
+                    observedReason = reason;
+                    events.Add("left");
+                }
+            };
+            firstCall.Ended += () =>
+            {
+                events.Add("ended");
+                activeCallDuringEnded = harness.Client.ActiveCall;
+                leaveTask = firstCall.LeaveAsync();
+                reentrantJoinTask = harness.Client.JoinCallAsync(
+                    StreamCallType.Default, "call-ended-second", new JoinCallOptions { Create = true });
+            };
+
+            harness.Coordinator.SendCallEndedEvent(firstCall.Cid);
+            await harness.SettleAsync();
+
+            Assert.That(events, Is.EqualTo(new[] { "left", "ended" }),
+                "Active call teardown and CallLeft must complete before IStreamCall.Ended fires.");
+            Assert.That(activeCallDuringEnded, Is.Null,
+                "ActiveCall must already be null when IStreamCall.Ended fires for the active call.");
+            Assert.That(observedReason, Is.EqualTo(CallLeaveReason.CallEndedByServer),
+                "Calling LeaveAsync inside IStreamCall.Ended must not overwrite CallLeaveReason.CallEndedByServer.");
+            Assert.That(leaveTask, Is.Not.Null);
+            await leaveTask;
+            Assert.That(reentrantJoinTask, Is.Not.Null, "IStreamCall.Ended handler must have started re-entrant join.");
+
+            var secondCall = await reentrantJoinTask;
+            Assert.That(secondCall, Is.Not.Null, "Re-entrant JoinCallAsync from IStreamCall.Ended must succeed.");
+            Assert.That(secondCall.Id, Is.EqualTo("call-ended-second"));
+            Assert.That(harness.Client.ActiveCall, Is.SameAs(secondCall),
+                "ActiveCall must point to the newly joined call after re-entrant join from IStreamCall.Ended.");
         }
 
         [UnityTest]
@@ -1380,7 +1469,7 @@ namespace StreamVideo.Tests.Editor
             private readonly ILogs _logs;
             private readonly IWebsocketClient _coordinatorWs;
             private readonly Queue<byte[]> _wsMessages;
-            private HttpResponse _nextHttpResponse;
+            private HttpResponse? _nextHttpResponse;
             private bool _wsConnected;
             private string _connectingUserId;
             private int _connSeq;

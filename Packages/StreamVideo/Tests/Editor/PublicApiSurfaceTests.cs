@@ -100,6 +100,19 @@ namespace StreamVideo.Tests.Editor
                 "IStreamVideoCallParticipant.ScreenShareAudioTrack must be typed as StreamScreenShareAudioTrack.");
         }
 
+        [Test]
+        public void When_inspecting_screen_share_options_expect_no_include_audio_member()
+        {
+            const BindingFlags anyMember = BindingFlags.Instance | BindingFlags.Static |
+                                           BindingFlags.Public | BindingFlags.NonPublic;
+            var optionsType = typeof(ScreenShareOptions);
+            Assert.That(optionsType.IsSealed, Is.True, "ScreenShareOptions must remain sealed.");
+            Assert.That(optionsType.GetProperty("IncludeAudio", anyMember), Is.Null,
+                "ScreenShareOptions must not expose IncludeAudio while screen-share audio publishing is unsupported.");
+            Assert.That(optionsType.GetField("IncludeAudio", anyMember), Is.Null,
+                "ScreenShareOptions must not declare an IncludeAudio field.");
+        }
+
         private static readonly string[] ForbiddenNamespacePrefixes =
         {
             "Unity.WebRTC",

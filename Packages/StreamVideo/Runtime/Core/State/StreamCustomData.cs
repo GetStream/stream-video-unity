@@ -40,8 +40,10 @@ namespace StreamVideo.Core.State
                 throw new ArgumentNullException(nameof(key));
             }
 
+            var writeVersion = ++_writeVersion;
             var existed = _customData.TryGetValue(key, out var previousValue);
             _customData[key] = value;
+            _keyWriteVersions[key] = writeVersion;
 
             try
             {
@@ -49,7 +51,7 @@ namespace StreamVideo.Core.State
             }
             catch
             {
-                RollbackKey(key, existed, previousValue, value);
+                RollbackKey(key, existed, previousValue, value, writeVersion);
                 throw;
             }
         }
@@ -72,6 +74,7 @@ namespace StreamVideo.Core.State
                 entries.Add(entry);
             }
 
+            var writeVersion = ++_writeVersion;
             var snapshots = new Dictionary<string, KeyRollbackSnapshot>(entries.Count);
             for (var i = 0; i < entries.Count; i++)
             {
@@ -88,6 +91,7 @@ namespace StreamVideo.Core.State
                 }
 
                 _customData[key] = value;
+                _keyWriteVersions[key] = writeVersion;
             }
 
             try
@@ -98,7 +102,8 @@ namespace StreamVideo.Core.State
             {
                 foreach (var entry in snapshots)
                 {
-                    RollbackKey(entry.Key, entry.Value.Existed, entry.Value.PreviousValue, entry.Value.AttemptedValue);
+                    RollbackKey(entry.Key, entry.Value.Existed, entry.Value.PreviousValue, entry.Value.AttemptedValue,
+                        writeVersion);
                 }
 
                 throw;
@@ -118,7 +123,9 @@ namespace StreamVideo.Core.State
         /// </summary>
         internal void ReplaceAllWith(Dictionary<string, object> source)
         {
+            var snapshotVersion = ++_writeVersion;
             _customData.Clear();
+            _keyWriteVersions.Clear();
             if (source == null)
             {
                 return;
@@ -127,14 +134,19 @@ namespace StreamVideo.Core.State
             foreach (var keyValuePair in source)
             {
                 _customData[keyValuePair.Key] = keyValuePair.Value;
+                _keyWriteVersions[keyValuePair.Key] = snapshotVersion;
             }
         }
 
-        private void RollbackKey(string key, bool existed, object previousValue, object attemptedValue)
+        private void RollbackKey(string key, bool existed, object previousValue, object attemptedValue,
+            long writeVersion)
         {
-            // Only revert keys that still hold the value written by this failed call so we never
-            // clobber a concurrent write or server update to another key or a newer value.
-            if (!_customData.TryGetValue(key, out var currentValue) || !Equals(currentValue, attemptedValue))
+            // Only revert keys still owned by this failed write so we never clobber a
+            // concurrent write (even with the same value) or a newer server snapshot.
+            if (!_keyWriteVersions.TryGetValue(key, out var currentVersion) ||
+                currentVersion != writeVersion ||
+                !_customData.TryGetValue(key, out var currentValue) ||
+                !Equals(currentValue, attemptedValue))
             {
                 return;
             }
@@ -142,10 +154,12 @@ namespace StreamVideo.Core.State
             if (existed)
             {
                 _customData[key] = previousValue;
+                _keyWriteVersions[key] = ++_writeVersion;
             }
             else
             {
                 _customData.Remove(key);
+                _keyWriteVersions.Remove(key);
             }
         }
 
@@ -164,6 +178,8 @@ namespace StreamVideo.Core.State
         }
 
         private readonly Dictionary<string, object> _customData = new Dictionary<string, object>();
+        private readonly Dictionary<string, long> _keyWriteVersions = new Dictionary<string, long>();
+        private long _writeVersion;
         private readonly ISerializer _serializer;
         private readonly Func<Task> _customDataServerSyncCallback;
     }

@@ -466,7 +466,8 @@ namespace StreamVideo.Core.StatefulModels
         Task StartScreenShareAsync(CancellationToken cancellationToken = default);
 
         /// <summary>
-        /// Same as <see cref="StartScreenShareAsync(CancellationToken)"/> with optional share audio.
+        /// Same as <see cref="StartScreenShareAsync(CancellationToken)"/> with <paramref name="options"/>
+        /// reserved for future 1.x options; screen-share audio publishing is not supported in 1.0.
         /// </summary>
         Task StartScreenShareAsync(ScreenShareOptions options, CancellationToken cancellationToken = default);
 

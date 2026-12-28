@@ -7,9 +7,13 @@
             <ui:VisualElement class="start-call__intro">
                 <ui:VisualElement class="start-call__hero" />
                 <ui:Label text="Stream Video Calling" class="start-call__title font-semibold" />
-                <ui:Label text="Start a new call or join a meeting by entering the call ID." class="start-call__subtitle" />
+                <ui:Label name="start-call-subtitle" text="Start a new call or join a meeting by entering the call ID." class="start-call__subtitle" />
             </ui:VisualElement>
             <ui:VisualElement class="start-call__form">
+                <ui:VisualElement class="call-type-selector">
+                    <ui:Button name="call-type-default-button" text="Default" class="btn call-type-selector__button is-selected" />
+                    <ui:Button name="call-type-livestream-button" text="Livestream" class="btn call-type-selector__button call-type-selector__button--last" />
+                </ui:VisualElement>
                 <ui:VisualElement class="start-call__join-row">
                     <ui:VisualElement name="call-id-field" class="call-id-field">
                         <ui:TextField name="call-id-input" class="call-id-field__input" />

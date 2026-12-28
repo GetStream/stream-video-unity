@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using StreamVideo.Core.StatefulModels;
 
 namespace StreamVideo.Core.LowLevelClient
 {
@@ -40,6 +41,53 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             return _explicitVideoBySessionId.TryGetValue(sessionId, out enabled);
+        }
+
+        internal IncomingVideoPreference GetPreference(string sessionId)
+        {
+            if (TryGetExplicit(sessionId, out var enabled))
+            {
+                return enabled ? IncomingVideoPreference.Enabled : IncomingVideoPreference.Disabled;
+            }
+
+            return IncomingVideoPreference.Auto;
+        }
+
+        internal void SetPreference(string sessionId, IncomingVideoPreference preference)
+        {
+            if (string.IsNullOrEmpty(sessionId))
+            {
+                return;
+            }
+
+            switch (preference)
+            {
+                case IncomingVideoPreference.Auto:
+                    ClearExplicit(sessionId);
+                    break;
+                case IncomingVideoPreference.Enabled:
+                    SetExplicit(sessionId, true);
+                    break;
+                case IncomingVideoPreference.Disabled:
+                    SetExplicit(sessionId, false);
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(preference), preference,
+                        $"Unsupported {nameof(IncomingVideoPreference)} value.");
+            }
+        }
+
+        /// <summary>
+        /// Clears any explicit override for a participant so it returns to automatic slot selection.
+        /// </summary>
+        internal void ClearExplicit(string sessionId)
+        {
+            if (string.IsNullOrEmpty(sessionId))
+            {
+                return;
+            }
+
+            _explicitVideoBySessionId.Remove(sessionId);
         }
 
         /// <summary>

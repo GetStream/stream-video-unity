@@ -114,35 +114,76 @@ namespace StreamVideo.Core.Models
             using (new HashSetPoolScope<string>(out var tempPrevSessionIds))
             using (new ListPoolScope<(string sessionId, string userId)>(out var tempRemovedParticipants))
             using (new HashSetPoolScope<string>(out var tempNewSessionIds))
+            using (new ListPoolScope<StreamVideoCallParticipant>(out var nextParticipants))
+            using (new ListPoolScope<(StreamVideoCallParticipant participant, StreamVideoCallParticipant.SfuSnapshotDiff diff)>(
+                       out var pendingDiffs))
             {
                 foreach (var p in _participants)
                 {
                     tempPrevSessionIds.Add(p.SessionId);
                 }
 
-                // Treat SFU as the most updated source of truth for participants
-                _participants.Clear();
-
+                // Apply snapshot fields before replacing _participants or raising track/media callbacks so listeners
+                // never observe a half-rebuilt Participants roster during reconnect JoinResponse.
                 // dto.CallState.Participants may not contain all participants
-                foreach (var dtoParticipant in dto.Participants)
+                try
                 {
-                    var participant = cache.TryCreateOrUpdate(dtoParticipant);
-                    if (tempNewSessionIds.Add(participant.SessionId))
+                    foreach (var dtoParticipant in dto.Participants)
                     {
-                        _participants.Add(participant);
+                        var sessionId = dtoParticipant?.SessionId;
+                        if (!string.IsNullOrEmpty(sessionId) && tempNewSessionIds.Contains(sessionId))
+                        {
+                            continue;
+                        }
+
+                        StreamVideoCallParticipant participant;
+                        if (!string.IsNullOrEmpty(sessionId) && cache.CallParticipants.TryGet(sessionId, out var existing))
+                        {
+                            existing.ApplySfuSnapshotDeferred(dtoParticipant, includeRealtimeMediaState: true, out var diff);
+                            pendingDiffs.Add((existing, diff));
+                            participant = existing;
+                        }
+                        else
+                        {
+                            participant = cache.TryCreateOrUpdate(dtoParticipant);
+                        }
+
+                        if (tempNewSessionIds.Add(participant.SessionId))
+                        {
+                            nextParticipants.Add(participant);
+                        }
+                    }
+
+                    // Treat SFU as the most updated source of truth for participants
+                    _participants.Clear();
+                    _participants.AddRange(nextParticipants);
+
+                    foreach (var prevId in tempPrevSessionIds)
+                    {
+                        if (!tempNewSessionIds.Contains(prevId))
+                        {
+                            // Look up userId from cache before the participant is cleaned up
+                            var userId = cache.CallParticipants.TryGet(prevId, out var removedP)
+                                ? removedP.UserId
+                                : string.Empty;
+                            tempRemovedParticipants.Add((prevId, userId));
+                            cache.CallParticipants.TryRemove(prevId);
+                        }
+                    }
+
+                    ((IStateLoadableFrom<SfuParticipantCount, ParticipantCount>)ParticipantCount).LoadFromDto(
+                        dto.ParticipantCount, cache);
+
+                    foreach (var (participant, diff) in pendingDiffs)
+                    {
+                        participant.CompleteSfuSnapshotSync(diff);
                     }
                 }
-
-                foreach (var prevId in tempPrevSessionIds)
+                finally
                 {
-                    if (!tempNewSessionIds.Contains(prevId))
+                    for (var i = 0; i < pendingDiffs.Count; i++)
                     {
-                        // Look up userId from cache before the participant is cleaned up
-                        var userId = cache.CallParticipants.TryGet(prevId, out var removedP)
-                            ? removedP.UserId
-                            : string.Empty;
-                        tempRemovedParticipants.Add((prevId, userId));
-                        cache.CallParticipants.TryRemove(prevId);
+                        pendingDiffs[i].participant.ClearPendingVideoUnpublishSync();
                     }
                 }
 
@@ -159,9 +200,6 @@ namespace StreamVideo.Core.Models
                     }
                 }
             }
-
-            ((IStateLoadableFrom<SfuParticipantCount, ParticipantCount>)ParticipantCount).LoadFromDto(
-                dto.ParticipantCount, cache);
         }
 
         internal void UpdateFromSfu(ParticipantJoined participantJoined, ICache cache)
@@ -201,13 +239,21 @@ namespace StreamVideo.Core.Models
 
         internal void UpdateFromSfu(ParticipantLeft participantLeft, ICache cache)
         {
-            var participant = cache.TryCreateOrUpdate(participantLeft.Participant);
-
-            if (!participant.IsLocalParticipant && _participants.Remove(participant))
+            var sessionId = participantLeft?.Participant?.SessionId;
+            if (string.IsNullOrEmpty(sessionId))
             {
-                ParticipantRemoved?.Invoke(participantLeft.Participant.SessionId,
-                    participantLeft.Participant.UserId);
-                cache.CallParticipants.TryRemove(participantLeft.Participant.SessionId);
+                return;
+            }
+
+            if (!cache.CallParticipants.TryGet(sessionId, out var participant))
+            {
+                participant = _participants.Find(p => p.SessionId == sessionId);
+            }
+
+            if (participant != null && !participant.IsLocalParticipant && _participants.Remove(participant))
+            {
+                ParticipantRemoved?.Invoke(sessionId, participantLeft.Participant.UserId);
+                cache.CallParticipants.TryRemove(sessionId);
             }
         }
 

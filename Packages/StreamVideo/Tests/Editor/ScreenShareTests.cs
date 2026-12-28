@@ -244,6 +244,40 @@ namespace StreamVideo.Tests.Editor
         }
 
         [UnityTest]
+        public IEnumerator When_local_screenshare_starts_and_stops_expect_local_flag_updated_for_both_stop_paths()
+            => When_local_screenshare_starts_and_stops_expect_local_flag_updated_for_both_stop_paths_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_local_screenshare_starts_and_stops_expect_local_flag_updated_for_both_stop_paths_Async()
+        {
+            _capturer.IsSupported = true;
+            var call = JoinCall(screenShareCapability: true, screensharingEnabled: true);
+            var local = call.Participants.Single(p => p.IsLocalParticipant);
+
+            await _session.StartScreenShareAsync(null, default);
+            Assert.That(local.IsScreenSharing, Is.True,
+                "Local participant must report IsScreenSharing while sharing.");
+
+            await _session.StopScreenShareAsync();
+            Assert.That(local.IsScreenSharing, Is.False,
+                "Local participant must not report IsScreenSharing after explicit stop.");
+
+            await _session.StartScreenShareAsync(null, default);
+            Assert.That(local.IsScreenSharing, Is.True,
+                "Local participant must report IsScreenSharing after restarting share.");
+
+            _capturer.Stop();
+            Assert.That(local.IsScreenSharing, Is.False,
+                "Local participant must not report IsScreenSharing after external capturer stop.");
+
+            await _session.StopScreenShareAsync();
+            await DrainSfuRpcsAsync();
+
+            Assert.That(local.IsScreenSharing, Is.False,
+                "Stopping an already idle share must keep IsScreenSharing false.");
+        }
+
+        [UnityTest]
         public IEnumerator When_server_mute_expect_local_share_stops_and_camera_stays()
             => When_server_mute_expect_local_share_stops_and_camera_stays_Async().RunAsIEnumerator();
 

@@ -59,7 +59,7 @@ namespace StreamVideo.Tests.Runtime
                     Assert.That(ReferenceEquals(rawImage.texture, null), Is.True,
                         "RawImage.texture should be null before remote video exists.");
 
-                    await SelectCameraThatDeliversFramesAsync(clientA.Client);
+                    await TestUtils.SelectCameraThatDeliversFramesAsync(clientA.Client);
 
                     var (received, elapsed) = await WaitForConditionAsync(
                         () => rawImage.enabled && rawImage.texture != null && rawImage.texture.width > 0,
@@ -75,7 +75,7 @@ namespace StreamVideo.Tests.Runtime
                         "RawImage should automatically receive the remote texture and enable once the first frame arrives. " +
                         "Waited " + elapsed.TotalSeconds + "s.");
 
-                    // Publisher turns camera off -> target clears and disables.
+                    // Publisher turns camera off -> target clears, disables, and unsubscribe RPC completes on SFU.
                     clientA.Client.VideoDeviceManager.SetEnabled(false);
                     var (cleared, clearElapsed) = await WaitForConditionAsync(
                         () => !rawImage.enabled && ReferenceEquals(rawImage.texture, null),
@@ -84,13 +84,22 @@ namespace StreamVideo.Tests.Runtime
                         "RawImage should clear and disable when remote publisher turns camera off. Waited " +
                         clearElapsed.TotalSeconds + "s.");
 
-                    // Publisher re-enables -> UI Toolkit Image receives video cleanly.
+                    await TestUtils.WaitForUnsubscribeRpcToSettleAsync(clientB.Client, remoteParticipant);
+
+                    // Publisher re-enables -> VideoTrack recovers and UI Toolkit Image receives video cleanly.
                     using (remoteParticipant.SetVideoRenderTarget(uiImage))
                     {
                         clientA.Client.VideoDeviceManager.SetEnabled(true);
                         var (uiReceived, uiElapsed) = await WaitForConditionAsync(
-                            () => uiImage.image != null && uiImage.image.width > 0,
+                            () => remoteParticipant.VideoTrack != null
+                                  && remoteParticipant.VideoTrack.IsEnabled
+                                  && uiImage.image != null
+                                  && uiImage.image.width > 0,
                             timeoutMs: 15000);
+                        Assert.That(remoteParticipant.VideoTrack, Is.Not.Null,
+                            "Remote participant VideoTrack should recover after publisher re-enables camera past SFU unsubscribe.");
+                        Assert.That(remoteParticipant.VideoTrack.IsEnabled, Is.True,
+                            "Recovered remote VideoTrack should be enabled.");
                         Assert.That(uiReceived, Is.True,
                             "UI Toolkit Image should receive remote video after publisher re-enables camera. Waited " +
                             uiElapsed.TotalSeconds + "s.");
@@ -125,7 +134,7 @@ namespace StreamVideo.Tests.Runtime
                 Assert.That(audioSource.isPlaying, Is.False,
                     "Binding local audio must be a no-op and never start playback.");
 
-                await SelectCameraThatDeliversFramesAsync(client.Client);
+                await TestUtils.SelectCameraThatDeliversFramesAsync(client.Client);
 
                 var (ready, elapsed) = await WaitForConditionAsync(
                     () => rawImage.enabled && rawImage.texture != null && rawImage.texture.width > 16,
@@ -144,42 +153,6 @@ namespace StreamVideo.Tests.Runtime
             {
                 Object.Destroy(host);
             }
-        }
-
-        private static async Task SelectCameraThatDeliversFramesAsync(IStreamVideoClient client)
-        {
-            var manager = client.VideoDeviceManager;
-            foreach (var device in manager.EnumerateDevices())
-            {
-                foreach (var resolution in CandidateResolutions())
-                {
-                    manager.SelectDevice(device, resolution, enable: true);
-                    var texture = manager.GetSelectedDeviceWebCamTexture();
-                    var (delivering, _) = await WaitForConditionAsync(
-                        () => texture != null && texture.width > 16 && texture.height > 16,
-                        timeoutMs: 2000);
-                    if (!delivering)
-                    {
-                        continue;
-                    }
-
-                    return;
-                }
-            }
-
-            Assert.Ignore("No camera delivered frames at a supported resolution in this player.");
-        }
-
-        private static VideoResolution[] CandidateResolutions()
-        {
-            return new[]
-            {
-                VideoResolution.Res_720p,
-                VideoResolution.Res_480p,
-                VideoResolution.Res_360p,
-                VideoResolution.Res_240p,
-                new VideoResolution(160, 120),
-            };
         }
     }
 }

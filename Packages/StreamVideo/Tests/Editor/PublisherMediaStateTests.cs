@@ -171,6 +171,46 @@ namespace StreamVideo.Tests.Editor
             => When_auto_slot_freed_by_coordinator_participant_left_expect_waiting_detached_track_reattached_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
+        [UnityTest]
+        public IEnumerator When_remote_republishes_video_after_unsubscribe_rpc_succeeds_expect_video_track_recovered_on_resubscribe()
+            => When_remote_republishes_video_after_unsubscribe_rpc_succeeds_expect_video_track_recovered_on_resubscribe_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_fresh_ontrack_arrives_before_resubscribe_rpc_completes_expect_no_double_track_added_and_new_track_kept()
+            => When_fresh_ontrack_arrives_before_resubscribe_rpc_completes_expect_no_double_track_added_and_new_track_kept_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_detached_video_track_ends_before_resubscribe_expect_stale_entry_discarded_and_track_stays_null()
+            => When_detached_video_track_ends_before_resubscribe_expect_stale_entry_discarded_and_track_stays_null_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_resubscribe_rpc_returns_error_expect_video_track_stays_null_until_retry_succeeds()
+            => When_resubscribe_rpc_returns_error_expect_video_track_stays_null_until_retry_succeeds_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_disabled_again_while_resubscribe_rpc_in_flight_expect_stale_resubscribe_does_not_reattach_and_unsubscribes()
+            => When_disabled_again_while_resubscribe_rpc_in_flight_expect_stale_resubscribe_does_not_reattach_and_unsubscribes_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_auto_slot_opens_after_sixth_publisher_unsubscribed_expect_promoted_participant_recovers_on_resubscribe()
+            => When_auto_slot_opens_after_sixth_publisher_unsubscribed_expect_promoted_participant_recovers_on_resubscribe_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_reentrant_preference_disable_inside_resubscribe_track_added_expect_followup_unsubscribe_runs_and_other_tracks_reattach()
+            => When_reentrant_preference_disable_inside_resubscribe_track_added_expect_followup_unsubscribe_runs_and_other_tracks_reattach_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_fast_reconnect_join_response_republishes_unsubscribed_video_expect_video_track_recovered()
+            => When_fast_reconnect_join_response_republishes_unsubscribed_video_expect_video_track_recovered_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
         private async Task When_server_pauses_video_and_screenshare_expect_publisher_flags_true_and_last_frame_held_Async()
         {
             await _harness.ConnectAndJoinAsync();
@@ -692,15 +732,49 @@ namespace StreamVideo.Tests.Editor
             Assert.That(raw.texture, Is.SameAs(media.Texture),
                 "Managed binding must resume displaying video after fast preference recovery.");
 
-            // Once UpdateSubscriptions actually sends without this participant's Video, do NOT re-attach the old track.
+            // Once UpdateSubscriptions succeeds without this participant's Video, re-enabling waits for the
+            // follow-up re-subscribe RPC and then reattaches the live track with requireFreshFrame upgraded to true.
             remote.SetIncomingVideoPreference(IncomingVideoPreference.Disabled);
             await _harness.AdvanceSecondsAsync(0.2);
             Assert.That(remote.VideoTrack, Is.Null,
-                "VideoTrack must remain null after unsubscribe RPC is sent.");
+                "VideoTrack must remain null after unsubscribe RPC succeeds.");
+            Assert.That(GetDetachedVideoTrackUnsubscribedOnSfu(remote.SessionId), Is.True,
+                "Successful unsubscribe RPC must mark the detached entry as unsubscribed on the SFU.");
+            Assert.That(GetDetachedVideoTrackRequireFreshFrame(remote.SessionId), Is.True,
+                "Successful unsubscribe RPC must upgrade RequireFreshFrame so pre-unsubscribe frames cannot flash.");
 
-            remote.SetIncomingVideoPreference(IncomingVideoPreference.Enabled);
-            Assert.That(remote.VideoTrack, Is.Null,
-                "After the SFU has been sent an unsubscribe, re-enabling must wait for a fresh OnTrack instead of reattaching the unsubscribed track.");
+            var trackAddedCount = 0;
+            remote.TrackAdded += (_, _) => trackAddedCount++;
+
+            var resubscribeGate = _harness.Sfu.GateNextUpdateSubscriptions();
+            try
+            {
+                remote.SetIncomingVideoPreference(IncomingVideoPreference.Enabled);
+                Assert.That(remote.VideoTrack, Is.Null,
+                    "After the SFU confirmed an unsubscribe, re-enabling must wait for the follow-up re-subscribe RPC before reattaching.");
+                Assert.That(trackAddedCount, Is.EqualTo(0),
+                    "TrackAdded must not fire before the re-subscribe RPC completes.");
+
+                await _harness.AdvanceSecondsAsync(0.2);
+                Assert.That(remote.VideoTrack, Is.Null,
+                    "VideoTrack must remain null while the re-subscribe RPC is still in flight.");
+                Assert.That(trackAddedCount, Is.EqualTo(0),
+                    "TrackAdded must not fire while the re-subscribe RPC is still in flight.");
+            }
+            finally
+            {
+                resubscribeGate.TrySetResult(true);
+            }
+
+            await _harness.SettleAsync();
+            remote.Update();
+
+            Assert.That(remote.VideoTrack, Is.Not.Null,
+                "Once the follow-up re-subscribe RPC succeeds, the live detached VideoTrack must be reattached.");
+            Assert.That(trackAddedCount, Is.EqualTo(1),
+                "Reattaching the detached VideoTrack after re-subscribe must raise TrackAdded once.");
+            Assert.That(raw.texture, Is.SameAs(media.Texture),
+                "Managed binding must resume displaying video after post-unsubscribe re-subscribe recovery.");
         }
 
         private async Task When_fast_remote_unpublish_republish_before_subscription_sent_expect_video_track_recovered_Async()
@@ -1003,16 +1077,25 @@ namespace StreamVideo.Tests.Editor
             }
 
             await _harness.SettleAsync();
-            await _harness.AdvanceSecondsAsync(0.2);
             Assert.That(remote.VideoTrack, Is.Null,
-                "After the unsubscribe RPC succeeds, VideoTrack must remain null until a fresh OnTrack arrives.");
+                "After the unsubscribe RPC succeeds, VideoTrack must remain null until the follow-up re-subscribe RPC completes.");
             Assert.That(trackAddedCount, Is.EqualTo(0),
-                "No stale TrackAdded should fire after the unsubscribe RPC succeeds.");
+                "No TrackAdded should fire when only the unsubscribe RPC has completed.");
+            Assert.That(GetDetachedVideoTrackUnsubscribedOnSfu(remote.SessionId), Is.True,
+                "Successful unsubscribe RPC must mark the detached entry as unsubscribed on the SFU.");
+            Assert.That(GetDetachedVideoTrackRequireFreshFrame(remote.SessionId), Is.True,
+                "Successful unsubscribe RPC must require a fresh frame on reattach.");
+
+            await _harness.AdvanceSecondsAsync(0.2);
             Assert.That(
                 _harness.Sfu.UpdateSubscriptionsRequests.Last().Tracks.Any(t =>
                     t.SessionId == remote.SessionId && t.TrackType == SfuTrackType.Video),
                 Is.True,
                 "A follow-up UpdateSubscriptions RPC must re-subscribe to remote video.");
+            Assert.That(remote.VideoTrack, Is.Not.Null,
+                "Once the follow-up re-subscribe RPC succeeds, the live detached VideoTrack must be reattached.");
+            Assert.That(trackAddedCount, Is.EqualTo(1),
+                "Reattaching the detached VideoTrack on follow-up re-subscribe must raise TrackAdded once.");
 
             // Part 2: Unsubscribe RPC fails; re-enabling while in flight recovers the still-live track once the error returns.
             var media2 = TryCreateSendingVideoTrack(160, 90);
@@ -1253,21 +1336,569 @@ namespace StreamVideo.Tests.Editor
                 "SortedParticipants must already exclude the departed participant when TrackAdded fires for the promoted participant.");
         }
 
+        private async Task
+            When_remote_republishes_video_after_unsubscribe_rpc_succeeds_expect_video_track_recovered_on_resubscribe_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var remote = await AddRemoteParticipantAsync("remote-p5", "user-p5",
+                SfuTrackType.Audio, SfuTrackType.Video);
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            var media = TryCreateSendingVideoTrack(160, 90);
+            remote.SetTrack(PublicTrackType.Video, media, out _);
+
+            var raw = CreateRawImage("RemoteP5Raw", initiallyEnabled: false);
+            using var handle = remote.SetVideoRenderTarget(raw);
+            Assert.That(raw.texture, Is.SameAs(media.Texture),
+                "Precondition: managed binding displays live remote video.");
+
+            var trackAddedCount = 0;
+            remote.TrackAdded += (_, _) => trackAddedCount++;
+
+            // Remote publisher turns video off (or backgrounds mobile app) and unsubscribe RPC completes on SFU.
+            _harness.Sfu.EnqueueEvent(new SfuEvent
+            {
+                TrackUnpublished = new TrackUnpublished
+                {
+                    UserId = remote.UserId,
+                    SessionId = remote.SessionId,
+                    Type = SfuTrackType.Video
+                }
+            });
+            await _harness.SettleAsync();
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            Assert.That(remote.IsVideoEnabled, Is.False,
+                "TrackUnpublished must set remote IsVideoEnabled to false.");
+            Assert.That(remote.VideoTrack, Is.Null,
+                "TrackUnpublished must clear VideoTrack.");
+            Assert.That(ReferenceEquals(raw.texture, null), Is.True,
+                "Managed RawImage must clear while remote video is unpublished.");
+            Assert.That(GetDetachedVideoTrackUnsubscribedOnSfu(remote.SessionId), Is.True,
+                "Unsubscribe RPC must retain the live track marked as unsubscribed on the SFU.");
+            Assert.That(GetDetachedVideoTrackRequireFreshFrame(remote.SessionId), Is.True,
+                "Unsubscribed detached video track must require a fresh frame on reattach.");
+
+            // Remote publisher resumes video; SFU reuses the existing receiver without emitting a new OnTrack.
+            var resubscribeGate = _harness.Sfu.GateNextUpdateSubscriptions();
+            try
+            {
+                _harness.Sfu.EnqueueEvent(new SfuEvent
+                {
+                    TrackPublished = new TrackPublished
+                    {
+                        UserId = remote.UserId,
+                        SessionId = remote.SessionId,
+                        Type = SfuTrackType.Video
+                    }
+                });
+                await _harness.SettleAsync();
+
+                Assert.That(remote.IsVideoEnabled, Is.True,
+                    "TrackPublished must immediately flip remote IsVideoEnabled back to true.");
+                Assert.That(remote.VideoTrack, Is.Null,
+                    "VideoTrack must remain null until the follow-up re-subscribe RPC completes.");
+                Assert.That(trackAddedCount, Is.EqualTo(0),
+                    "TrackAdded must not fire before the re-subscribe RPC completes.");
+
+                await _harness.AdvanceSecondsAsync(0.2);
+                Assert.That(remote.VideoTrack, Is.Null,
+                    "VideoTrack must remain null while the re-subscribe RPC is in flight.");
+            }
+            finally
+            {
+                resubscribeGate.TrySetResult(true);
+            }
+
+            await _harness.SettleAsync();
+            remote.Update();
+
+            Assert.That(remote.VideoTrack, Is.Not.Null,
+                "Once the re-subscribe RPC succeeds, VideoTrack must recover without requiring a new OnTrack.");
+            Assert.That(remote.VideoTrack.IsEnabled, Is.True,
+                "Recovered VideoTrack must report IsEnabled true.");
+            Assert.That(trackAddedCount, Is.EqualTo(1),
+                "Recovering VideoTrack after re-subscribe must raise TrackAdded once.");
+            Assert.That(raw.texture, Is.SameAs(media.Texture),
+                "Managed binding must resume rendering once VideoTrack recovers.");
+        }
+
+        private async Task
+            When_fresh_ontrack_arrives_before_resubscribe_rpc_completes_expect_no_double_track_added_and_new_track_kept_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var remote = await AddRemoteParticipantAsync("remote-fresh", "user-fresh",
+                SfuTrackType.Audio, SfuTrackType.Video);
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            var oldMedia = TryCreateSendingVideoTrack(160, 90);
+            remote.SetTrack(PublicTrackType.Video, oldMedia, out _);
+
+            _harness.Sfu.EnqueueEvent(new SfuEvent
+            {
+                TrackUnpublished = new TrackUnpublished
+                {
+                    UserId = remote.UserId,
+                    SessionId = remote.SessionId,
+                    Type = SfuTrackType.Video
+                }
+            });
+            await _harness.SettleAsync();
+            await _harness.AdvanceSecondsAsync(0.2);
+            Assert.That(GetDetachedVideoTrackUnsubscribedOnSfu(remote.SessionId), Is.True,
+                "Precondition: old track is retained as unsubscribed on the SFU.");
+
+            var trackAddedCount = 0;
+            remote.TrackAdded += (_, _) => trackAddedCount++;
+
+            var bindMethod = typeof(RtcSession).GetMethod(
+                "BindSubscriberStream",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(bindMethod, Is.Not.Null, "Expected internal RtcSession.BindSubscriberStream method.");
+
+            var newMedia = TryCreateSendingVideoTrack(320, 180);
+            var newStream = new MediaStream();
+            _disposables.Add(newStream);
+            newStream.AddTrack(newMedia);
+
+            var resubscribeGate = _harness.Sfu.GateNextUpdateSubscriptions();
+            try
+            {
+                _harness.Sfu.EnqueueEvent(new SfuEvent
+                {
+                    TrackPublished = new TrackPublished
+                    {
+                        UserId = remote.UserId,
+                        SessionId = remote.SessionId,
+                        Type = SfuTrackType.Video
+                    }
+                });
+                await _harness.SettleAsync();
+                await _harness.AdvanceSecondsAsync(0.2);
+
+                // SFU renegotiates and delivers a brand-new OnTrack while the re-subscribe RPC is in flight.
+                var bound = (bool)bindMethod.Invoke(
+                    _harness.Session,
+                    new object[] { remote, "TRACK_TYPE_VIDEO", newStream });
+                Assert.That(bound, Is.True, "Fresh OnTrack should bind cleanly.");
+                Assert.That(((StreamVideoTrack)remote.VideoTrack).NativeTrack, Is.SameAs(newMedia),
+                    "Fresh OnTrack must attach the new native VideoStreamTrack.");
+                Assert.That(trackAddedCount, Is.EqualTo(1),
+                    "Fresh OnTrack must raise TrackAdded once.");
+                Assert.That(HasDetachedVideoTrack(remote.SessionId), Is.False,
+                    "Attaching a fresh OnTrack must discard the old detached entry.");
+            }
+            finally
+            {
+                resubscribeGate.TrySetResult(true);
+            }
+
+            await _harness.SettleAsync();
+
+            Assert.That(((StreamVideoTrack)remote.VideoTrack).NativeTrack, Is.SameAs(newMedia),
+                "Completing the re-subscribe RPC must keep the fresh OnTrack and never overwrite it with the old detached track.");
+            Assert.That(trackAddedCount, Is.EqualTo(1),
+                "Completing the re-subscribe RPC must not double-fire TrackAdded when a fresh OnTrack already attached.");
+        }
+
+        private async Task
+            When_detached_video_track_ends_before_resubscribe_expect_stale_entry_discarded_and_track_stays_null_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var remote = await AddRemoteParticipantAsync("remote-ended", "user-ended",
+                SfuTrackType.Audio, SfuTrackType.Video);
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            var media = TryCreateSendingVideoTrack(160, 90);
+            remote.SetTrack(PublicTrackType.Video, media, out _);
+
+            _harness.Sfu.EnqueueEvent(new SfuEvent
+            {
+                TrackUnpublished = new TrackUnpublished
+                {
+                    UserId = remote.UserId,
+                    SessionId = remote.SessionId,
+                    Type = SfuTrackType.Video
+                }
+            });
+            await _harness.SettleAsync();
+            await _harness.AdvanceSecondsAsync(0.2);
+            Assert.That(HasDetachedVideoTrack(remote.SessionId), Is.True,
+                "Precondition: live detached track is retained after unsubscribe.");
+
+            // Simulate WebRTC ending the native track while unsubscribed.
+            media.Stop();
+            Assert.That(media.ReadyState, Is.EqualTo(TrackState.Ended),
+                "Precondition: stopped native track must report TrackState.Ended.");
+
+            var trackAddedCount = 0;
+            remote.TrackAdded += (_, _) => trackAddedCount++;
+
+            _harness.Sfu.EnqueueEvent(new SfuEvent
+            {
+                TrackPublished = new TrackPublished
+                {
+                    UserId = remote.UserId,
+                    SessionId = remote.SessionId,
+                    Type = SfuTrackType.Video
+                }
+            });
+            await _harness.SettleAsync();
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            Assert.That(remote.VideoTrack, Is.Null,
+                "An ended detached native VideoStreamTrack must not be reattached on re-subscribe.");
+            Assert.That(trackAddedCount, Is.EqualTo(0),
+                "Ended detached track must not fire TrackAdded.");
+            Assert.That(HasDetachedVideoTrack(remote.SessionId), Is.False,
+                "Ended detached track entry must be pruned after subscription sync.");
+        }
+
+        private async Task
+            When_resubscribe_rpc_returns_error_expect_video_track_stays_null_until_retry_succeeds_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var remote = await AddRemoteParticipantAsync("remote-resub-err", "user-resub-err",
+                SfuTrackType.Audio, SfuTrackType.Video);
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            var media = TryCreateSendingVideoTrack(160, 90);
+            remote.SetTrack(PublicTrackType.Video, media, out _);
+
+            _harness.Sfu.EnqueueEvent(new SfuEvent
+            {
+                TrackUnpublished = new TrackUnpublished
+                {
+                    UserId = remote.UserId,
+                    SessionId = remote.SessionId,
+                    Type = SfuTrackType.Video
+                }
+            });
+            await _harness.SettleAsync();
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            var trackAddedCount = 0;
+            remote.TrackAdded += (_, _) => trackAddedCount++;
+
+            // First re-subscribe RPC fails with an SFU error; retry succeeds.
+            _harness.Sfu.UpdateSubscriptionsErrors.Enqueue(new SfuError
+            {
+                Code = ErrorCode.InternalServerError,
+                Message = "Simulated re-subscribe rejection",
+                ShouldRetry = true
+            });
+
+            var sentBeforeRepublish = _harness.Sfu.UpdateSubscriptionsRequests.Count;
+            _harness.Sfu.EnqueueEvent(new SfuEvent
+            {
+                TrackPublished = new TrackPublished
+                {
+                    UserId = remote.UserId,
+                    SessionId = remote.SessionId,
+                    Type = SfuTrackType.Video
+                }
+            });
+            await _harness.SettleAsync();
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            Assert.That(_harness.Sfu.UpdateSubscriptionsRequests.Count, Is.EqualTo(sentBeforeRepublish + 1),
+                "First failing re-subscribe RPC should have been attempted.");
+            Assert.That(remote.VideoTrack, Is.Null,
+                "VideoTrack must remain null when the re-subscribe RPC fails on an unsubscribed track.");
+            Assert.That(trackAddedCount, Is.EqualTo(0),
+                "Failed re-subscribe RPC must not raise TrackAdded.");
+            Assert.That(GetDetachedVideoTrackUnsubscribedOnSfu(remote.SessionId), Is.True,
+                "Failed re-subscribe RPC must keep UnsubscribedOnSfu true.");
+
+            // Next debounce tick retries and succeeds.
+            await _harness.AdvanceSecondsAsync(0.2);
+            Assert.That(_harness.Sfu.UpdateSubscriptionsRequests.Count, Is.GreaterThanOrEqualTo(sentBeforeRepublish + 2),
+                "A retry UpdateSubscriptions RPC should run after the error.");
+            Assert.That(remote.VideoTrack, Is.Not.Null,
+                "VideoTrack must recover once the retried re-subscribe RPC succeeds.");
+            Assert.That(trackAddedCount, Is.EqualTo(1),
+                "TrackAdded must fire once after the retry succeeds.");
+        }
+
+        private async Task
+            When_disabled_again_while_resubscribe_rpc_in_flight_expect_stale_resubscribe_does_not_reattach_and_unsubscribes_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var remote = await AddRemoteParticipantAsync("remote-toggle-back", "user-toggle-back",
+                SfuTrackType.Audio, SfuTrackType.Video);
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            var media = TryCreateSendingVideoTrack(160, 90);
+            remote.SetTrack(PublicTrackType.Video, media, out _);
+
+            remote.SetIncomingVideoPreference(IncomingVideoPreference.Disabled);
+            await _harness.AdvanceSecondsAsync(0.2);
+            Assert.That(GetDetachedVideoTrackUnsubscribedOnSfu(remote.SessionId), Is.True,
+                "Precondition: track is unsubscribed on the SFU.");
+
+            var trackAddedCount = 0;
+            remote.TrackAdded += (_, _) => trackAddedCount++;
+
+            var resubscribeGate = _harness.Sfu.GateNextUpdateSubscriptions();
+            try
+            {
+                var sentBeforeEnable = _harness.Sfu.UpdateSubscriptionsRequests.Count;
+                remote.SetIncomingVideoPreference(IncomingVideoPreference.Enabled);
+                await _harness.AdvanceSecondsAsync(0.2);
+                Assert.That(_harness.Sfu.UpdateSubscriptionsRequests.Count, Is.EqualTo(sentBeforeEnable + 1),
+                    "Re-subscribe RPC should be in flight.");
+
+                // User disables again while the re-subscribe RPC is still in flight.
+                remote.SetIncomingVideoPreference(IncomingVideoPreference.Disabled);
+            }
+            finally
+            {
+                resubscribeGate.TrySetResult(true);
+            }
+
+            await _harness.SettleAsync();
+            Assert.That(remote.VideoTrack, Is.Null,
+                "Completing a stale re-subscribe RPC must not reattach VideoTrack when preference is now Disabled.");
+            Assert.That(trackAddedCount, Is.EqualTo(0),
+                "Stale re-subscribe RPC must not fire TrackAdded when preference is now Disabled.");
+
+            // Follow-up unsubscribe RPC must run and omit remote video.
+            await _harness.AdvanceSecondsAsync(0.2);
+            Assert.That(
+                _harness.Sfu.UpdateSubscriptionsRequests.Last().Tracks.Any(t =>
+                    t.SessionId == remote.SessionId && t.TrackType == SfuTrackType.Video),
+                Is.False,
+                "A follow-up UpdateSubscriptions RPC must unsubscribe remote video again.");
+            Assert.That(remote.VideoTrack, Is.Null,
+                "VideoTrack must remain null after the follow-up unsubscribe RPC.");
+            Assert.That(GetDetachedVideoTrackUnsubscribedOnSfu(remote.SessionId), Is.True,
+                "Detached entry must return to UnsubscribedOnSfu=true after the follow-up unsubscribe RPC.");
+        }
+
+        private async Task
+            When_auto_slot_opens_after_sixth_publisher_unsubscribed_expect_promoted_participant_recovers_on_resubscribe_Async()
+        {
+            for (var i = 0; i < 6; i++)
+            {
+                _harness.Sfu.InitialParticipants.Add(new SfuParticipant
+                {
+                    SessionId = $"remote-{i}",
+                    UserId = $"user-{i}",
+                    TrackLookupPrefix = $"prefix-{i}",
+                    PublishedTracks = { SfuTrackType.Audio, SfuTrackType.Video }
+                });
+            }
+
+            var call = await _harness.ConnectAndJoinAsync();
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            var first = (StreamVideoCallParticipant)call.Participants.Single(p => p.SessionId == "remote-0");
+            var sixth = (StreamVideoCallParticipant)call.Participants.Single(p => p.SessionId == "remote-5");
+
+            sixth.SetIncomingVideoPreference(IncomingVideoPreference.Enabled);
+            await _harness.AdvanceSecondsAsync(0.2);
+            var sixthMedia = TryCreateSendingVideoTrack(160, 90);
+            sixth.SetTrack(PublicTrackType.Video, sixthMedia, out _);
+
+            // Return 6th participant to Auto and let the unsubscribe RPC complete on the SFU.
+            sixth.SetIncomingVideoPreference(IncomingVideoPreference.Auto);
+            await _harness.AdvanceSecondsAsync(0.2);
+            Assert.That(sixth.VideoTrack, Is.Null,
+                "6th participant VideoTrack must be null after returning to Auto without a free slot.");
+            Assert.That(GetDetachedVideoTrackUnsubscribedOnSfu(sixth.SessionId), Is.True,
+                "6th participant detached track must be marked UnsubscribedOnSfu after unsubscribe RPC.");
+            Assert.That(GetDetachedVideoTrackRequireFreshFrame(sixth.SessionId), Is.True,
+                "6th participant detached track must require a fresh frame after unsubscribe RPC.");
+
+            var sixthTrackAddedCount = 0;
+            sixth.TrackAdded += (_, _) => sixthTrackAddedCount++;
+
+            var resubscribeGate = _harness.Sfu.GateNextUpdateSubscriptions();
+            try
+            {
+                _harness.Sfu.EnqueueEvent(new SfuEvent
+                {
+                    TrackUnpublished = new TrackUnpublished
+                    {
+                        UserId = first.UserId,
+                        SessionId = first.SessionId,
+                        Type = SfuTrackType.Video
+                    }
+                });
+                await _harness.SettleAsync();
+
+                Assert.That(sixth.VideoTrack, Is.Null,
+                    "Promoted 6th participant must wait for the follow-up re-subscribe RPC before reattaching.");
+                Assert.That(sixthTrackAddedCount, Is.EqualTo(0),
+                    "Promoted 6th participant must not raise TrackAdded before re-subscribe RPC completes.");
+
+                await _harness.AdvanceSecondsAsync(0.2);
+            }
+            finally
+            {
+                resubscribeGate.TrySetResult(true);
+            }
+
+            await _harness.SettleAsync();
+
+            Assert.That(
+                _harness.Sfu.UpdateSubscriptionsRequests.Last().Tracks.Any(t =>
+                    t.SessionId == sixth.SessionId && t.TrackType == SfuTrackType.Video),
+                Is.True,
+                "Follow-up UpdateSubscriptions RPC must subscribe to the promoted 6th participant's video.");
+            Assert.That(sixth.VideoTrack, Is.Not.Null,
+                "Promoted 6th participant must recover its live detached VideoTrack once the re-subscribe RPC succeeds.");
+            Assert.That(sixthTrackAddedCount, Is.EqualTo(1),
+                "Promoted 6th participant recovery must raise TrackAdded once.");
+        }
+
+        private async Task
+            When_reentrant_preference_disable_inside_resubscribe_track_added_expect_followup_unsubscribe_runs_and_other_tracks_reattach_Async()
+        {
+            await _harness.ConnectAndJoinAsync();
+            var remote1 = await AddRemoteParticipantAsync("remote-reent-1", "user-reent-1",
+                SfuTrackType.Audio, SfuTrackType.Video);
+            var remote2 = await AddRemoteParticipantAsync("remote-reent-2", "user-reent-2",
+                SfuTrackType.Audio, SfuTrackType.Video);
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            var media1 = TryCreateSendingVideoTrack(160, 90);
+            var media2 = TryCreateSendingVideoTrack(160, 90);
+            remote1.SetTrack(PublicTrackType.Video, media1, out _);
+            remote2.SetTrack(PublicTrackType.Video, media2, out _);
+
+            remote1.SetIncomingVideoPreference(IncomingVideoPreference.Disabled);
+            remote2.SetIncomingVideoPreference(IncomingVideoPreference.Disabled);
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            Assert.That(GetDetachedVideoTrackUnsubscribedOnSfu(remote1.SessionId), Is.True,
+                "Precondition: remote1 is unsubscribed on the SFU.");
+            Assert.That(GetDetachedVideoTrackUnsubscribedOnSfu(remote2.SessionId), Is.True,
+                "Precondition: remote2 is unsubscribed on the SFU.");
+
+            // Re-entrantly disable remote1 inside its own TrackAdded handler during multi-track reattachment.
+            remote1.TrackAdded += (_, _) => remote1.SetIncomingVideoPreference(IncomingVideoPreference.Disabled);
+
+            var sentBeforeEnable = _harness.Sfu.UpdateSubscriptionsRequests.Count;
+            remote1.SetIncomingVideoPreference(IncomingVideoPreference.Enabled);
+            remote2.SetIncomingVideoPreference(IncomingVideoPreference.Enabled);
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            Assert.That(_harness.Sfu.UpdateSubscriptionsRequests.Count, Is.EqualTo(sentBeforeEnable + 1),
+                "Re-subscribe RPC including both remotes should have completed.");
+            Assert.That(remote1.VideoTrack, Is.Null,
+                "Re-entrant Disabled inside TrackAdded must clear remote1's VideoTrack.");
+            Assert.That(remote2.VideoTrack, Is.Not.Null,
+                "Re-entrant SetIncomingVideoPreference inside remote1.TrackAdded must not abort reattaching remote2.");
+
+            // The re-entrant preference change must have kept a follow-up unsubscribe RPC queued.
+            await _harness.AdvanceSecondsAsync(0.2);
+            Assert.That(_harness.Sfu.UpdateSubscriptionsRequests.Count, Is.GreaterThanOrEqualTo(sentBeforeEnable + 2),
+                "Re-entrant Disabled inside TrackAdded must trigger a follow-up UpdateSubscriptions RPC.");
+            Assert.That(
+                _harness.Sfu.UpdateSubscriptionsRequests.Last().Tracks.Any(t =>
+                    t.SessionId == remote1.SessionId && t.TrackType == SfuTrackType.Video),
+                Is.False,
+                "Follow-up UpdateSubscriptions RPC must omit remote1's video.");
+            Assert.That(
+                _harness.Sfu.UpdateSubscriptionsRequests.Last().Tracks.Any(t =>
+                    t.SessionId == remote2.SessionId && t.TrackType == SfuTrackType.Video),
+                Is.True,
+                "Follow-up UpdateSubscriptions RPC must keep remote2's video subscribed.");
+        }
+
+        private async Task
+            When_fast_reconnect_join_response_republishes_unsubscribed_video_expect_video_track_recovered_Async()
+        {
+            _harness.Sfu.InitialParticipants.Add(new SfuParticipant
+            {
+                SessionId = "remote-fast-rec",
+                UserId = "user-fast-rec",
+                TrackLookupPrefix = "prefix-remote-fast-rec",
+                PublishedTracks = { SfuTrackType.Audio, SfuTrackType.Video }
+            });
+
+            var call = await _harness.ConnectAndJoinAsync();
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            var remote = (StreamVideoCallParticipant)call.Participants.Single(p => p.SessionId == "remote-fast-rec");
+            var media = TryCreateSendingVideoTrack(160, 90);
+            remote.SetTrack(PublicTrackType.Video, media, out _);
+
+            // Remote unpublishes before offline and unsubscribe RPC succeeds.
+            _harness.Sfu.EnqueueEvent(new SfuEvent
+            {
+                TrackUnpublished = new TrackUnpublished
+                {
+                    UserId = remote.UserId,
+                    SessionId = remote.SessionId,
+                    Type = SfuTrackType.Video
+                }
+            });
+            await _harness.SettleAsync();
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            Assert.That(remote.VideoTrack, Is.Null, "Precondition: VideoTrack is null after unsubscribe.");
+            Assert.That(GetDetachedVideoTrackUnsubscribedOnSfu(remote.SessionId), Is.True,
+                "Precondition: detached track is marked UnsubscribedOnSfu before FAST reconnect.");
+
+            var trackAddedCount = 0;
+            remote.TrackAdded += (_, _) => trackAddedCount++;
+
+            // Trigger FAST reconnect; FakeSfu.InitialParticipants still has remote publishing Video, simulating
+            // the remote republishing while this client was offline.
+            var requestsBeforeReconnect = _harness.Sfu.UpdateSubscriptionsRequests.Count;
+            _harness.Sfu.SendError(ErrorCode.ParticipantSignalLost, WebsocketReconnectStrategy.Fast);
+            await _harness.SettleAsync();
+            await _harness.AdvanceSecondsAsync(0.2);
+
+            Assert.That(_harness.Sfu.JoinRequests.Last().ReconnectDetails.Strategy,
+                Is.EqualTo(WebsocketReconnectStrategy.Fast),
+                "Precondition: reconnect should have used FAST strategy (preserving Subscriber peer).");
+            Assert.That(_harness.Sfu.UpdateSubscriptionsRequests.Count, Is.GreaterThan(requestsBeforeReconnect),
+                "FAST reconnect must queue a post-join UpdateSubscriptions sync against the JoinResponse roster.");
+            Assert.That(remote.IsVideoEnabled, Is.True,
+                "JoinResponse snapshot must restore remote IsVideoEnabled to true.");
+            Assert.That(remote.VideoTrack, Is.Not.Null,
+                "After FAST reconnect syncs subscriptions for the republished remote, the live detached VideoTrack must recover.");
+            Assert.That(trackAddedCount, Is.EqualTo(1),
+                "Recovering the detached VideoTrack after FAST reconnect must raise TrackAdded once.");
+        }
+
+        private bool HasDetachedVideoTrack(string sessionId)
+            => GetDetachedVideoTrackDictionary().Contains(sessionId);
+
         private bool GetDetachedVideoTrackRequireFreshFrame(string sessionId)
+        {
+            var entry = GetDetachedVideoTrackEntry(sessionId);
+            var requireFreshFrameProp = entry.GetType().GetProperty("RequireFreshFrame");
+            Assert.That(requireFreshFrameProp, Is.Not.Null, "Expected DetachedVideoTrackEntry.RequireFreshFrame property.");
+            return (bool)requireFreshFrameProp.GetValue(entry);
+        }
+
+        private bool GetDetachedVideoTrackUnsubscribedOnSfu(string sessionId)
+        {
+            var entry = GetDetachedVideoTrackEntry(sessionId);
+            var unsubscribedProp = entry.GetType().GetProperty("UnsubscribedOnSfu");
+            Assert.That(unsubscribedProp, Is.Not.Null, "Expected DetachedVideoTrackEntry.UnsubscribedOnSfu property.");
+            return (bool)unsubscribedProp.GetValue(entry);
+        }
+
+        private object GetDetachedVideoTrackEntry(string sessionId)
+        {
+            var dict = GetDetachedVideoTrackDictionary();
+            Assert.That(dict.Contains(sessionId), Is.True,
+                $"Expected detached live video entry for session '{sessionId}'.");
+            return dict[sessionId];
+        }
+
+        private IDictionary GetDetachedVideoTrackDictionary()
         {
             var field = typeof(RtcSession).GetField(
                 "_detachedLiveVideoBySessionId",
                 BindingFlags.Instance | BindingFlags.NonPublic);
             Assert.That(field, Is.Not.Null, "Expected RtcSession._detachedLiveVideoBySessionId field.");
-
-            var dict = (IDictionary)field.GetValue(_harness.Session);
-            Assert.That(dict.Contains(sessionId), Is.True,
-                $"Expected detached live video entry for session '{sessionId}'.");
-
-            var entry = dict[sessionId];
-            var requireFreshFrameProp = entry.GetType().GetProperty("RequireFreshFrame");
-            Assert.That(requireFreshFrameProp, Is.Not.Null, "Expected DetachedVideoTrackEntry.RequireFreshFrame property.");
-            return (bool)requireFreshFrameProp.GetValue(entry);
+            return (IDictionary)field.GetValue(_harness.Session);
         }
 
         private async Task<StreamVideoCallParticipant> AddRemoteParticipantAsync(

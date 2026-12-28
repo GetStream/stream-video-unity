@@ -6,6 +6,8 @@ using System.Threading.Tasks;
 using NUnit.Framework;
 using StreamVideo.Core;
 using StreamVideo.Core.DeviceManagers;
+using StreamVideo.Core.LowLevelClient;
+using StreamVideo.Core.StatefulModels;
 using UnityEngine.TestTools;
 #if UNITY_EDITOR
 using UnityEditor.PackageManager;
@@ -74,6 +76,78 @@ namespace StreamVideo.Tests.Shared
 
             return cameraManager.EnumerateDevices().First();
         }
+
+        /// <summary>
+        /// Selects and enables the first camera device and resolution that delivers frames on <paramref name="client"/>.
+        /// Calls <see cref="Assert.Ignore(string)"/> if no camera produces frames in the current player environment.
+        /// </summary>
+        public static async Task SelectCameraThatDeliversFramesAsync(IStreamVideoClient client)
+        {
+            var manager = client.VideoDeviceManager;
+            foreach (var device in manager.EnumerateDevices())
+            {
+                foreach (var resolution in CandidateCameraResolutions)
+                {
+                    manager.SelectDevice(device, resolution, enable: true);
+                    var texture = manager.GetSelectedDeviceWebCamTexture();
+                    var deadline = DateTime.UtcNow.AddMilliseconds(2000);
+                    while (DateTime.UtcNow < deadline)
+                    {
+                        if (texture != null && texture.width > 16 && texture.height > 16)
+                        {
+                            return;
+                        }
+
+                        await Task.Delay(10);
+                    }
+                }
+            }
+
+            Assert.Ignore("No camera delivered frames at a supported resolution in this player.");
+        }
+
+        /// <summary>
+        /// Waits until <paramref name="subscriberClient"/>'s <see cref="RtcSession"/> has completed the
+        /// <c>UpdateSubscriptions</c> RPC covering <paramref name="remoteParticipant"/>'s detached state, plus an
+        /// optional settle buffer so the live SFU stops forwarding in-flight RTP before follow-up assertions.
+        /// </summary>
+        public static async Task WaitForUnsubscribeRpcToSettleAsync(
+            IStreamVideoClient subscriberClient,
+            IStreamVideoCallParticipant remoteParticipant,
+            int timeoutMs = 10000,
+            int postRpcSettleDelayMs = 500)
+        {
+            await WaitUntilAsync(
+                () => remoteParticipant.VideoTrack == null,
+                "Remote participant VideoTrack should clear after video is unpublished or unsubscribed.",
+                timeoutMs);
+
+            var session = ((IInternalStreamVideoClient)subscriberClient).InternalLowLevelClient.RtcSession;
+            var requiredGeneration = session.TrackSubscriptionGeneration;
+
+            await WaitUntilAsync(
+                () => session.CompletedTrackSubscriptionGeneration >= requiredGeneration
+                      && !session.HasPendingTrackSubscriptionSync,
+                "Subscriber UpdateSubscriptions RPC should complete on the SFU after unsubscribe.",
+                timeoutMs);
+
+            if (postRpcSettleDelayMs > 0)
+            {
+                await Task.Delay(postRpcSettleDelayMs);
+            }
+
+            Assert.That(remoteParticipant.VideoTrack, Is.Null,
+                "Remote participant VideoTrack must remain null after the unsubscribe RPC settles.");
+        }
+
+        private static readonly VideoResolution[] CandidateCameraResolutions =
+        {
+            VideoResolution.Res_720p,
+            VideoResolution.Res_480p,
+            VideoResolution.Res_360p,
+            VideoResolution.Res_240p,
+            new VideoResolution(160, 120),
+        };
 
 #if UNITY_EDITOR
         public static async Task<PackageInfo> GetStreamVideoPackageInfo()

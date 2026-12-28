@@ -3640,23 +3640,21 @@ namespace StreamVideo.Core.LowLevelClient
             {
                 if (participant.IsLocalParticipant)
                 {
-                    if (updateLocalParticipantState)
+                    if (!createdFromDto && participantSfuDto != null)
                     {
-                        UpdateLocalPublisherTrackState(type, isEnabled: false);
+                        participant.UpdateIdentityFromSfu(participantSfuDto);
+                    }
+
+                    if (type != TrackType.Unspecified)
+                    {
+                        participant.RemovePublishedTrack(type);
                     }
 
                     participant.ClearTrackPausedByServer(type);
 
-                    if (!createdFromDto)
+                    if (updateLocalParticipantState)
                     {
-                        if (participantSfuDto != null)
-                        {
-                            participant.UpdateIdentityFromSfu(participantSfuDto);
-                        }
-                        else
-                        {
-                            participant.RemovePublishedTrack(type);
-                        }
+                        UpdateLocalPublisherTrackState(type, isEnabled: false);
                     }
                 }
                 else
@@ -3704,16 +3702,14 @@ namespace StreamVideo.Core.LowLevelClient
                     // A local TrackPublished is an echo of our own publish or unmute. Applying it to local
                     // publisher state lets a late echo (for example from a resume unsuspend) undo a newer
                     // local disable.
-                    if (!createdFromDto)
+                    if (!createdFromDto && participantSfuDto != null)
                     {
-                        if (participantSfuDto != null)
-                        {
-                            participant.UpdateIdentityFromSfu(participantSfuDto);
-                        }
-                        else
-                        {
-                            participant.AddPublishedTrack(type);
-                        }
+                        participant.UpdateIdentityFromSfu(participantSfuDto);
+                    }
+
+                    if (type != TrackType.Unspecified)
+                    {
+                        participant.AddPublishedTrack(type);
                     }
                 }
                 else
@@ -4528,13 +4524,21 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
+            if (participantJoined.Participant == null)
+            {
+                return;
+            }
+
             ActiveCall.UpdateFromSfu(participantJoined, _cache);
 
             //StreamTodo: optimize with StringBuilder
             var id = $"{participantJoined.Participant.UserId}({participantJoined.Participant.SessionId})";
             _logs.Info($"Participant: {id} joined");
 
-            TryAssignPendingTracks(participantJoined.Participant?.TrackLookupPrefix);
+            ReconcileRemoteVideoSubscriptions();
+            TryReattachDetachedVideoTracks();
+
+            TryAssignPendingTracks(participantJoined.Participant.TrackLookupPrefix);
 
             QueueTracksSubscriptionRequest();
         }
@@ -5386,6 +5390,8 @@ namespace StreamVideo.Core.LowLevelClient
 
         private SubscriberPeerConnection UnbindSubscriber()
         {
+            _pendingTracks.Clear();
+
             var subscriber = Subscriber;
             if (subscriber == null)
             {

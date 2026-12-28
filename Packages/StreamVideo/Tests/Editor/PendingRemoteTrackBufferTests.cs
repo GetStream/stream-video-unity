@@ -229,6 +229,60 @@ namespace StreamVideo.Tests.Editor
             return Task.CompletedTask;
         }
 
+        [UnityTest]
+        public IEnumerator When_dispose_subscriber_called_expect_pending_tracks_purged()
+            => When_dispose_subscriber_called_expect_pending_tracks_purged_Async().RunAsIEnumerator();
+
+        private Task When_dispose_subscriber_called_expect_pending_tracks_purged_Async()
+        {
+            var remoteParticipant = SetupCallWithRemoteParticipant(trackLookupPrefix: string.Empty);
+            ConfigureParticipantCache(remoteParticipant);
+
+            InvokeSubscriberStreamAdded(CreateMediaStream($"{TrackPrefix}:{VideoTrackTypeKey}"));
+            Assert.That(GetPendingTrackCount(), Is.EqualTo(1),
+                "Precondition: stream should be buffered before DisposeSubscriber.");
+
+            InvokePrivateMethod("DisposeSubscriber");
+
+            Assert.That(GetPendingTrackCount(), Is.EqualTo(0),
+                "DisposeSubscriber must purge buffered _pendingTracks so dead MediaStreams cannot bind after REJOIN.");
+
+            InvokeParticipantJoined(new ParticipantJoined
+            {
+                CallCid = CallCid,
+                Participant = new Participant
+                {
+                    SessionId = RemoteSessionId,
+                    UserId = RemoteUserId,
+                    TrackLookupPrefix = TrackPrefix,
+                },
+            });
+
+            Assert.That(_session.BindAttempts, Is.Empty,
+                "Purged pending tracks must not bind when ParticipantJoined arrives after DisposeSubscriber.");
+            return Task.CompletedTask;
+        }
+
+        [UnityTest]
+        public IEnumerator When_unbind_subscriber_called_for_migration_expect_pending_tracks_purged()
+            => When_unbind_subscriber_called_for_migration_expect_pending_tracks_purged_Async().RunAsIEnumerator();
+
+        private Task When_unbind_subscriber_called_for_migration_expect_pending_tracks_purged_Async()
+        {
+            var remoteParticipant = SetupCallWithRemoteParticipant(trackLookupPrefix: string.Empty);
+            ConfigureParticipantCache(remoteParticipant);
+
+            InvokeSubscriberStreamAdded(CreateMediaStream($"{TrackPrefix}:{VideoTrackTypeKey}"));
+            Assert.That(GetPendingTrackCount(), Is.EqualTo(1),
+                "Precondition: stream should be buffered before UnbindSubscriber.");
+
+            InvokePrivateMethod("UnbindSubscriber");
+
+            Assert.That(GetPendingTrackCount(), Is.EqualTo(0),
+                "UnbindSubscriber (used by MIGRATE) must purge buffered _pendingTracks so dead MediaStreams cannot bind.");
+            return Task.CompletedTask;
+        }
+
         private StreamVideoCallParticipant SetupCallWithRemoteParticipant(string trackLookupPrefix)
         {
             var call = CreateCallWithRemoteParticipant(RemoteSessionId, trackLookupPrefix);
@@ -268,6 +322,13 @@ namespace StreamVideo.Tests.Editor
             var method = typeof(RtcSession).GetMethod(methodName, BindingFlags.Instance | BindingFlags.NonPublic);
             Assert.That(method, Is.Not.Null, $"Expected private handler `{methodName}` on {nameof(RtcSession)}.");
             method.Invoke(_session, new[] { eventArg });
+        }
+
+        private void InvokePrivateMethod(string methodName)
+        {
+            var method = typeof(RtcSession).GetMethod(methodName, BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(method, Is.Not.Null, $"Expected private method `{methodName}` on {nameof(RtcSession)}.");
+            method.Invoke(_session, null);
         }
 
         private int GetPendingTrackCount()

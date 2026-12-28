@@ -20,6 +20,7 @@ using UnityEngine.UI;
 using Object = UnityEngine.Object;
 using PublicTrackType = StreamVideo.Core.Models.Sfu.TrackType;
 using SfuParticipant = StreamVideo.v1.Sfu.Models.Participant;
+using SfuTrackType = StreamVideo.v1.Sfu.Models.TrackType;
 using UiImage = UnityEngine.UIElements.Image;
 
 namespace StreamVideo.Tests.Editor
@@ -571,6 +572,7 @@ namespace StreamVideo.Tests.Editor
                 SessionId = "remote-fast-1",
                 UserId = "user-fast-1",
                 TrackLookupPrefix = "prefix-fast-1",
+                PublishedTracks = { SfuTrackType.Video },
             });
 
             var call = await _harness.ConnectAndJoinAsync();
@@ -612,6 +614,7 @@ namespace StreamVideo.Tests.Editor
                 SessionId = "remote-rejoin-1",
                 UserId = "user-rejoin-1",
                 TrackLookupPrefix = "prefix-rejoin-1",
+                PublishedTracks = { SfuTrackType.Video },
             });
 
             var call = await _harness.ConnectAndJoinAsync();
@@ -709,6 +712,13 @@ namespace StreamVideo.Tests.Editor
                         SessionId = sessionId,
                         UserId = userId,
                         TrackLookupPrefix = "prefix-" + sessionId,
+                        PublishedTracks =
+                        {
+                            SfuTrackType.Audio,
+                            SfuTrackType.Video,
+                            SfuTrackType.ScreenShare,
+                            SfuTrackType.ScreenShareAudio,
+                        },
                     },
                 },
             });

@@ -954,6 +954,7 @@ namespace StreamVideo.Core.StatefulModels
 
             _dominantSpeakerEventBeforeJoin = false;
             SetDominantSpeaker(FindParticipant(_dominantSpeakerSessionId));
+            UpdateSortedParticipants();
 
 #if STREAM_DEBUG_ENABLED
             var isAfter = IsLocalParticipantIncluded();
@@ -996,7 +997,10 @@ namespace StreamVideo.Core.StatefulModels
 
         internal void UpdateFromSfu(ParticipantJoined participantJoined, ICache cache)
         {
-            Session.UpdateFromSfu(participantJoined, cache);
+            if (Session.UpdateFromSfu(participantJoined, cache))
+            {
+                UpdateSortedParticipants();
+            }
         }
 
         internal StreamVideoCallParticipant AddOrUpdateParticipantFromSfu(Participant participantDto, ICache cache)

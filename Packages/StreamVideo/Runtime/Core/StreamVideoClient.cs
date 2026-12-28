@@ -584,6 +584,7 @@ namespace StreamVideo.Core
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
             WebRTC.SetAndroidAudioUsageMode((Unity.WebRTC.AndroidAudioUsageMode)usageMode);
+            _audioDeviceManager?.SetAndroidAudioUsageMode(usageMode);
             _logs.Warning("Set audio usage mode to " + Enum.GetName(typeof(AndroidAudioUsageMode), usageMode));
 #else
             throw new NotSupportedException(

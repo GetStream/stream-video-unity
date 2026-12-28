@@ -20,6 +20,7 @@ using UnityEngine.UI;
 using Object = UnityEngine.Object;
 using PublicTrackType = StreamVideo.Core.Models.Sfu.TrackType;
 using SfuParticipant = StreamVideo.v1.Sfu.Models.Participant;
+using SfuTrackType = StreamVideo.v1.Sfu.Models.TrackType;
 using UiImage = UnityEngine.UIElements.Image;
 
 namespace StreamVideo.Tests.Editor

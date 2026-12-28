@@ -253,8 +253,7 @@ namespace StreamVideo.Tests.Runtime
             var clientACall = await clientA.JoinRandomCallAsync();
             await SelectCameraThatDeliversFramesAsync(clientA.Client);
 
-            var clientBCall = await clientB.Client.JoinCallAsync(clientACall.Type, clientACall.Id, create: false,
-                ring: false, notify: false);
+            var clientBCall = await clientB.Client.JoinCallAsync(clientACall.Type, clientACall.Id);
 
             var localSessionId = clientACall.GetLocalParticipant().SessionId;
             var (joined, elapsed) = await WaitForConditionAsync(

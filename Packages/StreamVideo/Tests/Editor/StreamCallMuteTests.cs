@@ -155,6 +155,7 @@ namespace StreamVideo.Tests.Editor
                 BindingFlags.Instance | BindingFlags.NonPublic);
             Assert.That(sessionField, Is.Not.Null, "Expected StreamCall._session.");
             sessionField.SetValue(call, callSession);
+            _session.ActiveCall = call;
             return call;
         }
 

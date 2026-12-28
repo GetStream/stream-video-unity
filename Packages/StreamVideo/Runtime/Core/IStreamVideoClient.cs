@@ -13,7 +13,9 @@ using StreamVideo.Libs.VideoClientInstanceRunner;
 namespace StreamVideo.Core
 {
     /// <summary>
-    /// This is the main client to connect to Stream service and create calls that enable participants to share video & audio streams.
+    /// This is the main client to connect to Stream service and create calls that enable participants to share video &amp; audio streams.
+    /// This interface is SDK-implemented (consumer-only); only <see cref="ITokenProvider"/> and <see cref="IFieldFilterRule"/>
+    /// are customer-implementable. Future 1.x releases may add members to SDK interfaces.
     /// </summary>
     public interface IStreamVideoClient : IStreamVideoClientEventsListener, IDisposable
     {
@@ -23,28 +25,31 @@ namespace StreamVideo.Core
         event ConnectHandler Connected;
         
         /// <summary>
-        /// Called when client is disconnected. Contains the <see cref="DisconnectReason"/> for the disconnection.
+        /// Called when the coordinator WebSocket connection is disconnected. Contains the <see cref="DisconnectReason"/> for the disconnection.
+        /// Not fired for SFU or media peer-connection drops.
         /// </summary>
         event DisconnectedHandler Disconnected;
 
         /// <summary>
-        /// Event fired when a call started.
+        /// Event fired when the local user has joined a call.
         /// </summary>
-        event CallHandler CallStarted;
-        
+        event CallHandler CallJoined;
+
         /// <summary>
-        /// Event fired when a call is about to be left. You can still access full call data because the leaving process is just starting.
+        /// Event fired when the active call is about to be left. You can still access full call data because the leaving process is just starting.
         /// </summary>
         event CallHandler CallLeaving;
-        
+
         /// <summary>
-        /// Event fired when a call ended
+        /// Event fired after the local user has left the active call and <see cref="ActiveCall"/> has been cleared.
+        /// For <see cref="CallLeaveReason.ClientDisconnected"/>, the leaving call handle remains valid for cleanup
+        /// during this callback and is invalidated once the callback completes.
         /// </summary>
-        event CallHandler CallEnded;
+        event CallLeftHandler CallLeft;
 
         /// <summary>
         /// Currently ongoing call session. This will be NULL if there's no call active.
-        /// You can subscribe to <see cref="CallStarted"/> and <see cref="CallEnded"/> events to get notified when a call is started/ended.
+        /// You can subscribe to <see cref="CallJoined"/> and <see cref="CallLeft"/> events to get notified when a call is joined or left.
         /// The client can only be in a single call at a time.
         /// </summary>
         IStreamCall ActiveCall { get; }
@@ -98,21 +103,22 @@ namespace StreamVideo.Core
         /// </summary>
         Task DisconnectAsync();
 
-        Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId, bool create, bool ring,
-            bool notify);
+        /// <summary>
+        /// Join an existing call. To create the call if it does not exist, pass <see cref="JoinCallOptions"/> with <see cref="JoinCallOptions.Create"/> set to <c>true</c>.
+        /// </summary>
+        Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId);
 
-        Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId, bool create, bool ring,
-            bool notify, CancellationToken cancellationToken);
+        /// <inheritdoc cref="JoinCallAsync(StreamCallType, string)"/>
+        Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId, CancellationToken cancellationToken);
 
         /// <summary>
-        /// Join with optional flags. Null options match the existing join overloads.
+        /// Join a call with optional join settings. A <c>null</c> <paramref name="options"/> matches <see cref="JoinCallAsync(StreamCallType, string)"/>.
         /// </summary>
-        Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId, bool create, bool ring,
-            bool notify, JoinCallOptions options);
+        Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId, JoinCallOptions options);
 
-        /// <inheritdoc cref="JoinCallAsync(StreamCallType, string, bool, bool, bool, JoinCallOptions)"/>
-        Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId, bool create, bool ring,
-            bool notify, JoinCallOptions options, CancellationToken cancellationToken);
+        /// <inheritdoc cref="JoinCallAsync(StreamCallType, string, JoinCallOptions)"/>
+        Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId, JoinCallOptions options,
+            CancellationToken cancellationToken);
         
         /// <summary>
         /// Gets <see cref="IStreamCall"/> information without joining it. Returns null if the call doesn't exist,
@@ -150,15 +156,15 @@ namespace StreamVideo.Core
         Task<IStreamCall> GetOrCreateCallAsync(StreamCallType callType, string callId, CancellationToken cancellationToken);
 
         /// <summary>
-        /// Query calls
+        /// Query calls matching optional filter and sort criteria.
         /// </summary>
-        /// <param name="filters"></param>
-        /// <param name="sort"></param>
-        /// <param name="limit"></param>
-        /// <param name="prev"></param>
-        /// <param name="next"></param>
-        /// <param name="watch">Start receiving updates. If false, the returned <see cref="IStreamCall"/> objects will not be updated</param>
-        Task<QueryCallsResult> QueryCallsAsync(IEnumerable<IFieldFilterRule> filters = null, CallSort sort = null, int limit = 25, string prev = null, string next = null, bool watch = false);
+        /// <param name="filters">Optional field filter rules. Multiple rules targeting the same field are merged.</param>
+        /// <param name="sort">Optional sort specification.</param>
+        /// <param name="limit">Maximum number of calls to return per page.</param>
+        /// <param name="prev">Cursor for the previous page.</param>
+        /// <param name="next">Cursor for the next page.</param>
+        Task<QueryCallsResult> QueryCallsAsync(IEnumerable<IFieldFilterRule> filters = null, CallSort sort = null,
+            int limit = 25, string prev = null, string next = null);
 
 #if STREAM_DEBUG_ENABLED
         Task SendDebugLogs(string callId, string participantId);

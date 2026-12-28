@@ -4,7 +4,7 @@ using StreamVideo.Core.InternalDTO.Models;
 
 namespace StreamVideo.Core.Models
 {
-    public sealed class APIError : ILoadableFrom<APIErrorInternalDTO, APIError>
+    internal sealed class APIError : ILoadableFrom<APIErrorInternalDTO, APIError>
     {
         /// <summary>
         /// Response HTTP status code

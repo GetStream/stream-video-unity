@@ -6,6 +6,10 @@ namespace StreamVideo.Core.Models
 {
     public sealed class CallEgressHLS : IStateLoadableFrom<EgressHLSResponseInternalDTO, CallEgressHLS>
     {
+        internal CallEgressHLS()
+        {
+        }
+
         public string PlaylistUrl { get; private set; }
 
         /// <summary>

@@ -6,6 +6,10 @@ namespace StreamVideo.Core.Models
 {
     public sealed class TargetResolution : IStateLoadableFrom<TargetResolutionInternalDTO, TargetResolution>
     {
+        internal TargetResolution()
+        {
+        }
+
         public int Bitrate { get; private set;}
 
         public int Height { get; private set;}

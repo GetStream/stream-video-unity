@@ -52,44 +52,7 @@ namespace StreamVideoDocsCodeSamples._03_guides
 
             Debug.Log($"{myNumber} {myString}");
         }
-        
-        public async void WriteCallParticipantCustomData()
-        {
-            var streamCall = await _client.JoinCallAsync(StreamCallType.Default, "my-call-id", create: true, ring: false, notify: false);
-            var participant = streamCall.GetLocalParticipant();
 
-            await participant.CustomData.SetAsync("team", "blue");
-            await participant.CustomData.SetManyAsync(new (string key, object value)[]
-            {
-                ("ready", true),
-                ("seat", 2)
-            });
-
-            await participant.CustomData.SetAsync("my_number", 34); // int type
-            await participant.CustomData.SetAsync("my_string", "hello"); // string type
-
-            var sampleStruct = new SampleStruct(name: "Peter", age: 27);
-            
-            await participant.CustomData.SetAsync("my_custom_type", sampleStruct); // custom type
-        }
-        
-        public async void ReadCallParticipantCustomData()
-        {
-            var streamCall = await _client.GetOrCreateCallAsync(StreamCallType.Default, "my-call-id");
-
-            // Get sample call participant
-            var participant = streamCall.Participants.First();
-
-            // Reading custom data
-            if (participant.CustomData.TryGet<string>("team", out var team))
-            {
-                Debug.Log($"Participant team: {team}");
-            }
-
-            var seat = participant.CustomData.Get<int>("seat");
-            Debug.Log(seat);
-        }
-        
         private IStreamVideoClient _client;
 
         private readonly struct SampleStruct

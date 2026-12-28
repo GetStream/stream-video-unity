@@ -8,6 +8,10 @@ namespace StreamVideo.Core.Models
 {
     public sealed class GeofenceSettings : IStateLoadableFrom<GeofenceSettingsResponseInternalDTO, GeofenceSettings>
     {
+        internal GeofenceSettings()
+        {
+        }
+
         public IReadOnlyList<string> Names => _names;
 
         void IStateLoadableFrom<GeofenceSettingsResponseInternalDTO, GeofenceSettings>.LoadFromDto(GeofenceSettingsResponseInternalDTO dto, ICache cache)

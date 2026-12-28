@@ -11,18 +11,25 @@ namespace StreamVideo.Core.DeviceManagers
         public string Name { get; }
         public bool IsFrontFacing { get; }
 
-        public CameraDeviceInfo(string name, bool isFrontFacing, IStreamVideoDeviceManager videoDeviceManager)
+        internal CameraDeviceInfo(string name, bool isFrontFacing, IStreamVideoDeviceManager videoDeviceManager)
         {
             _videoDeviceManager = videoDeviceManager;
             Name = name;
             IsFrontFacing = isFrontFacing;
         }
 
-        public bool Equals(CameraDeviceInfo other) => Name == other.Name;
+        public bool Equals(CameraDeviceInfo other)
+            => Name == other.Name && IsFrontFacing == other.IsFrontFacing;
 
         public override bool Equals(object obj) => obj is CameraDeviceInfo other && Equals(other);
 
-        public override int GetHashCode() => (Name != null ? Name.GetHashCode() : 0);
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                return ((Name != null ? Name.GetHashCode() : 0) * 397) ^ IsFrontFacing.GetHashCode();
+            }
+        }
 
         public static bool operator ==(CameraDeviceInfo left, CameraDeviceInfo right) => left.Equals(right);
 

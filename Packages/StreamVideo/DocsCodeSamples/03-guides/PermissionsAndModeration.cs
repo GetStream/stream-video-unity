@@ -15,7 +15,7 @@ namespace StreamVideoDocsCodeSamples._03_guides
             var callType = StreamCallType.Default; // Call type affects default permissions
             var callId = "my-call-id";
 
-            var streamCall = await _client.JoinCallAsync(callType, callId, create: true, ring: false, notify: false);
+            var streamCall = await _client.JoinCallAsync(callType, callId, new JoinCallOptions { Create = true });
 
             var canSendAudio = streamCall.HasPermissions(OwnCapability.SendAudio);
         }
@@ -25,7 +25,7 @@ namespace StreamVideoDocsCodeSamples._03_guides
             var callType = StreamCallType.Default; // Call type affects default permissions
             var callId = "my-call-id";
 
-            var streamCall = await _client.JoinCallAsync(callType, callId, create: true, ring: false, notify: false);
+            var streamCall = await _client.JoinCallAsync(callType, callId, new JoinCallOptions { Create = true });
 
             // Send permission request
             await streamCall.RequestPermissionAsync(OwnCapability.SendAudio);
@@ -36,7 +36,7 @@ namespace StreamVideoDocsCodeSamples._03_guides
             var callType = StreamCallType.Default; // Call type affects default permissions
             var callId = "my-call-id";
 
-            var streamCall = await _client.JoinCallAsync(callType, callId, create: true, ring: false, notify: false);
+            var streamCall = await _client.JoinCallAsync(callType, callId, new JoinCallOptions { Create = true });
 
             IStreamVideoUser user = null;
             IStreamVideoCallParticipant participant = null;
@@ -69,7 +69,7 @@ namespace StreamVideoDocsCodeSamples._03_guides
             var callType = StreamCallType.Default; // Call type affects default permissions
             var callId = "my-call-id";
 
-            var streamCall = await _client.JoinCallAsync(callType, callId, create: true, ring: false, notify: false);
+            var streamCall = await _client.JoinCallAsync(callType, callId, new JoinCallOptions { Create = true });
 
             IStreamVideoUser user = null;
             IStreamVideoCallParticipant participant = null;
@@ -89,7 +89,7 @@ namespace StreamVideoDocsCodeSamples._03_guides
             var callType = StreamCallType.Default; // Call type affects default permissions
             var callId = "my-call-id";
 
-            var streamCall = await _client.JoinCallAsync(callType, callId, create: true, ring: false, notify: false);
+            var streamCall = await _client.JoinCallAsync(callType, callId, new JoinCallOptions { Create = true });
 
             IStreamVideoUser user = null;
             IStreamVideoCallParticipant participant = null;
@@ -109,7 +109,7 @@ namespace StreamVideoDocsCodeSamples._03_guides
             var callType = StreamCallType.Default; // Call type affects default permissions
             var callId = "my-call-id";
 
-            var streamCall = await _client.JoinCallAsync(callType, callId, create: true, ring: false, notify: false);
+            var streamCall = await _client.JoinCallAsync(callType, callId, new JoinCallOptions { Create = true });
 
             IStreamVideoUser user = null;
             IStreamVideoCallParticipant participant = null;
@@ -129,7 +129,7 @@ namespace StreamVideoDocsCodeSamples._03_guides
             var callType = StreamCallType.Default; // Call type affects default permissions
             var callId = "my-call-id";
 
-            var streamCall = await _client.JoinCallAsync(callType, callId, create: true, ring: false, notify: false);
+            var streamCall = await _client.JoinCallAsync(callType, callId, new JoinCallOptions { Create = true });
 
             // Mute all user in a call and choose which of their tracks you want to mute: audio, video, or screenShare
             await streamCall.MuteAllUsersAsync(audio: true, video: true, screenShare: true);

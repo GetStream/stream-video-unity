@@ -6,6 +6,10 @@ namespace StreamVideo.Core.Models
 {
     public sealed class CallSettings : IStateLoadableFrom<CallSettingsResponseInternalDTO, CallSettings>
     {
+        internal CallSettings()
+        {
+        }
+
         public AudioSettings Audio { get; private set;}
 
         public BackstageSettings Backstage { get; private set;}
@@ -26,15 +30,15 @@ namespace StreamVideo.Core.Models
 
         void IStateLoadableFrom<CallSettingsResponseInternalDTO, CallSettings>.LoadFromDto(CallSettingsResponseInternalDTO dto, ICache cache)
         {
-            Audio = cache.TryUpdateOrCreateFromDto(Audio,dto.Audio);
-            Backstage = cache.TryUpdateOrCreateFromDto(Backstage,dto.Backstage);
-            Broadcasting = cache.TryUpdateOrCreateFromDto(Broadcasting,dto.Broadcasting);
-            Geofencing = cache.TryUpdateOrCreateFromDto(Geofencing,dto.Geofencing);
-            Recording = cache.TryUpdateOrCreateFromDto(Recording,dto.Recording);
-            Ring = cache.TryUpdateOrCreateFromDto(Ring,dto.Ring);
-            Screensharing = cache.TryUpdateOrCreateFromDto(Screensharing,dto.Screensharing);
-            Transcription = cache.TryUpdateOrCreateFromDto(Transcription,dto.Transcription);
-            Video = cache.TryUpdateOrCreateFromDto(Video,dto.Video);
+            Audio = cache.TryUpdateOrCreateFromDto(Audio, dto.Audio, () => new AudioSettings());
+            Backstage = cache.TryUpdateOrCreateFromDto(Backstage, dto.Backstage, () => new BackstageSettings());
+            Broadcasting = cache.TryUpdateOrCreateFromDto(Broadcasting, dto.Broadcasting, () => new BroadcastSettings());
+            Geofencing = cache.TryUpdateOrCreateFromDto(Geofencing, dto.Geofencing, () => new GeofenceSettings());
+            Recording = cache.TryUpdateOrCreateFromDto(Recording, dto.Recording, () => new RecordSettings());
+            Ring = cache.TryUpdateOrCreateFromDto(Ring, dto.Ring, () => new RingSettings());
+            Screensharing = cache.TryUpdateOrCreateFromDto(Screensharing, dto.Screensharing, () => new ScreensharingSettings());
+            Transcription = cache.TryUpdateOrCreateFromDto(Transcription, dto.Transcription, () => new TranscriptionSettings());
+            Video = cache.TryUpdateOrCreateFromDto(Video, dto.Video, () => new VideoSettings());
         }
     }
 }

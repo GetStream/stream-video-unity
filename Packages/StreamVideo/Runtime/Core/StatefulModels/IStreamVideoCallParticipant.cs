@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
-using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.Models.Sfu;
-using StreamVideo.Core.State;
 using StreamVideo.Core.StatefulModels.Tracks;
 using UnityEngine;
 using UnityEngine.UI;
@@ -11,9 +9,9 @@ namespace StreamVideo.Core.StatefulModels
 {
     /// <summary>
     /// A <see cref="IStreamVideoUser"/> that is actively connected to a <see cref="IStreamCall"/>.
-    /// The SDK creates and disposes participants.
+    /// The SDK creates and disposes participants. This interface is consumer-only; 1.x releases may add members.
     /// </summary>
-    public interface IStreamVideoCallParticipant : IStreamStatefulModel, IHasCustomData
+    public interface IStreamVideoCallParticipant
     {
         /// <summary>
         /// A track was added for this participant. Tracks represents streams of video, and audio. You can get all tracks via <see cref="GetTracks"/>
@@ -86,14 +84,13 @@ namespace StreamVideo.Core.StatefulModels
         /// A single user can join a call through multiple devices therefore a single call can have multiple participants with the same <see cref="UserId"/>.
         /// </summary>
         string SessionId { get; }
-        string TrackLookupPrefix { get; }
         string Name { get; }
         
         /// <summary>
         /// Is this the participant from this device
         /// </summary>
         bool IsLocalParticipant { get; }
-        IStreamVideoUser User { get; set; }
+        IStreamVideoUser User { get; }
 
         /// <summary>
         /// Received remote camera video track, or <c>null</c> for the local participant, when this device is not

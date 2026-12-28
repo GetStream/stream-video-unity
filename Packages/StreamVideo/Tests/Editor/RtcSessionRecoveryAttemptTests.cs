@@ -13,7 +13,7 @@ using UnityEngine.TestTools;
 namespace StreamVideo.Tests.Editor
 {
     /// <summary>
-    /// Tests for how <see cref="RtcSession"/> recovery attempts treat one-time join actions, user mute intent,
+    /// Tests for how <see cref="RtcSession"/> recovery attempts treat user mute intent,
     /// ICE disconnects, and queued reconnect requests (UNI-248).
     /// </summary>
     internal sealed class RtcSessionRecoveryAttemptTests
@@ -33,16 +33,6 @@ namespace StreamVideo.Tests.Editor
             _harness?.Dispose();
             _harness = null;
         }
-
-        [UnityTest]
-        public IEnumerator When_rejoin_after_ringing_join_expect_coordinator_join_without_ring_and_notify()
-            => When_rejoin_after_ringing_join_expect_coordinator_join_without_ring_and_notify_Async()
-                .RunAsIEnumerator(ignoreFailingMessages: true);
-
-        [UnityTest]
-        public IEnumerator When_join_retries_after_ringing_coordinator_join_expect_ring_and_notify_sent_once()
-            => When_join_retries_after_ringing_coordinator_join_expect_ring_and_notify_sent_once_Async()
-                .RunAsIEnumerator(ignoreFailingMessages: true);
 
         [UnityTest]
         public IEnumerator When_user_mutes_while_rejoin_is_in_flight_expect_mute_kept_after_rejoin()
@@ -78,44 +68,6 @@ namespace StreamVideo.Tests.Editor
         public IEnumerator When_fast_request_queued_after_pending_rejoin_expect_rejoin_runs()
             => When_fast_request_queued_after_pending_rejoin_expect_rejoin_runs_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
-
-        private async Task When_rejoin_after_ringing_join_expect_coordinator_join_without_ring_and_notify_Async()
-        {
-            await _harness.ConnectAndJoinAsync(ring: true, notify: true);
-            var firstJoin = _harness.Coordinator.JoinRequests.Single();
-            Assert.That(firstJoin.Ring && firstJoin.Notify, Is.True,
-                "Precondition: the initial coordinator join must carry ring and notify.");
-
-            _harness.Sfu.SendError(ErrorCode.ParticipantNotFound, WebsocketReconnectStrategy.Rejoin);
-            await _harness.SettleAsync(16);
-
-            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
-                "REJOIN must recover the call.");
-            Assert.That(_harness.Coordinator.JoinRequests.Count, Is.EqualTo(2),
-                "REJOIN must send one coordinator join.");
-            var rejoin = _harness.Coordinator.JoinRequests.Last();
-            Assert.That(rejoin.Ring, Is.False, "REJOIN must not ring the call members again.");
-            Assert.That(rejoin.Notify, Is.False, "REJOIN must not notify the call members again.");
-        }
-
-        private async Task When_join_retries_after_ringing_coordinator_join_expect_ring_and_notify_sent_once_Async()
-        {
-            // Two SFU failures on the same edge make the third attempt send another coordinator join
-            _harness.Sfu.FailNextSocketConnects(RtcSession.SfuFailuresBeforeExclusion);
-
-            await _harness.ConnectAndJoinAsync(ring: true, notify: true);
-
-            Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
-                "The join must succeed after the retries.");
-            Assert.That(_harness.Coordinator.JoinRequests.Count, Is.EqualTo(2),
-                "Precondition: excluding the failing SFU must send a second coordinator join.");
-            Assert.That(_harness.Coordinator.JoinRequests.Count(r => r.Ring), Is.EqualTo(1),
-                "Ring must be sent only with the first successful coordinator join.");
-            Assert.That(_harness.Coordinator.JoinRequests.Count(r => r.Notify), Is.EqualTo(1),
-                "Notify must be sent only with the first successful coordinator join.");
-            Assert.That(_harness.Coordinator.JoinRequests.First().Ring, Is.True,
-                "The first coordinator join must carry ring.");
-        }
 
         private async Task When_user_mutes_while_rejoin_is_in_flight_expect_mute_kept_after_rejoin_Async()
         {

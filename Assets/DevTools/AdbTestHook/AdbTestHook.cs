@@ -125,8 +125,8 @@ namespace StreamVideo.DevTools
             var client = _app != null ? _app.Client : null;
             if (client != null)
             {
-                client.CallStarted -= OnCallStarted;
-                client.CallEnded -= OnCallEnded;
+                client.CallJoined -= OnCallStarted;
+                client.CallLeft -= OnCallLeft;
             }
         }
 
@@ -151,8 +151,8 @@ namespace StreamVideo.DevTools
             _app = app;
             _probe = new MediaProbe(app.Client);
             _probe.StateChanged += OnCallingStateChanged;
-            _app.Client.CallStarted += OnCallStarted;
-            _app.Client.CallEnded += OnCallEnded;
+            _app.Client.CallJoined += OnCallStarted;
+            _app.Client.CallLeft += OnCallLeft;
             if (_app.Client.ActiveCall != null)
             {
                 OnCallStarted(_app.Client.ActiveCall);
@@ -187,7 +187,7 @@ namespace StreamVideo.DevTools
             _nextHeartbeat = Time.unscaledTime;
         }
 
-        private void OnCallEnded(IStreamCall call) => UnbindCall();
+        private void OnCallLeft(IStreamCall call, CallLeaveReason reason) => UnbindCall();
 
         // Unlike adb shell, devicectl can only copy whole files. Consume a single complete command
         // and echo its sequence in the snapshot so neither platform can pass on pre-action data.

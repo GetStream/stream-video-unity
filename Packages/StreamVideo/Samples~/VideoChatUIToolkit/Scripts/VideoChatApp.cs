@@ -304,15 +304,16 @@ namespace StreamVideo.ExampleProject.UIToolkit
             _callScreen.ShowJoining(callId);
 
             ApplyAndroidAudioUsageMode(SelectedAndroidAudioUsageMode);
-            var options = IsLivestreamHost && HintHighScalePublisher
-                ? new JoinCallOptions { HintHighScaleLivestreamPublisher = true }
-                : null;
+            var options = new JoinCallOptions
+            {
+                Create = create,
+                HintHighScaleLivestreamPublisher = IsLivestreamHost && HintHighScalePublisher
+            };
 
             try
             {
                 // The call screen is bound in OnCallStarted which is invoked before this call returns
-                await Client.JoinCallAsync(CallType, callId, create, ring: false, notify: false, options,
-                    cancellationToken);
+                await Client.JoinCallAsync(CallType, callId, options, cancellationToken);
             }
             catch (OperationCanceledException)
             {
@@ -357,8 +358,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
             _devicesForcedOffForViewer = true;
             SetAndroidAudioUsageMode(AndroidAudioUsageMode.Media);
 
-            await Client.JoinCallAsync(StreamCallType.Livestream, watchedCall.Id, create: false, ring: false,
-                notify: false, options: null, cancellationToken);
+            await Client.JoinCallAsync(StreamCallType.Livestream, watchedCall.Id, cancellationToken);
         }
 
         public async void LeaveCall()
@@ -440,8 +440,8 @@ namespace StreamVideo.ExampleProject.UIToolkit
                 LogLevel = StreamLogLevel.All,
             });
 
-            Client.CallStarted += OnCallStarted;
-            Client.CallEnded += OnCallEnded;
+            Client.CallJoined += OnCallStarted;
+            Client.CallLeft += OnCallLeft;
 
             // Use a runtime copy so adjusting the UI scale does not modify the PanelSettings asset
             _uiDocument.panelSettings = Instantiate(_uiDocument.panelSettings);
@@ -520,8 +520,8 @@ namespace StreamVideo.ExampleProject.UIToolkit
                 return;
             }
 
-            Client.CallStarted -= OnCallStarted;
-            Client.CallEnded -= OnCallEnded;
+            Client.CallJoined -= OnCallStarted;
+            Client.CallLeft -= OnCallLeft;
 
             var client = Client;
             Client = null;
@@ -670,7 +670,7 @@ namespace StreamVideo.ExampleProject.UIToolkit
             _callScreen.Bind(call);
         }
 
-        private void OnCallEnded(IStreamCall call)
+        private void OnCallLeft(IStreamCall call, CallLeaveReason reason)
         {
             SetKeepScreenAwake(false);
 

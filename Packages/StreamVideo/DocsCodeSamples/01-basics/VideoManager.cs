@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using StreamVideo.Core;
+using StreamVideo.Core.Models;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Libs.Auth;
 using UnityEngine;
@@ -11,9 +12,9 @@ namespace StreamVideoDocsCodeSamples._01_basics
 {
     public class VideoManager : MonoBehaviour
     {
-        public async Task JoinCallAsync(string callId, StreamCallType callType, bool create, bool ring, bool notify)
+        public async Task JoinCallAsync(string callId, StreamCallType callType, bool create)
         {
-            var streamCall = await _client.JoinCallAsync(callType, callId, create, ring, notify);
+            var streamCall = await _client.JoinCallAsync(callType, callId, new JoinCallOptions { Create = create });
             
             // Subscribe to events to get notified that streamCall.Participants collection changed
             streamCall.ParticipantJoined += OnParticipantJoined;

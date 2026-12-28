@@ -6,6 +6,10 @@ namespace StreamVideo.Core.Models
 {
     public sealed class BackstageSettings : IStateLoadableFrom<BackstageSettingsResponseInternalDTO, BackstageSettings>
     {
+        internal BackstageSettings()
+        {
+        }
+
         public bool Enabled { get; private set;}
 
         /// <summary>

@@ -24,9 +24,8 @@ namespace StreamVideoDocsCodeSamples._03_guides
 
             var calls = result.Calls;
 
-            // In 1.0, Next and Prev are swapped on QueryCallsResult.
-            var nextPageCursor = result.Prev;
-            var prevPageCursor = result.Next;
+            var nextPageCursor = result.Next;
+            var prevPageCursor = result.Prev;
             var nextPage = await _client.QueryCallsAsync(filters, CallSort.OrderByDescending(CallSortField.CreatedAt), limit: 25, next: nextPageCursor);
             Debug.Log($"{calls.Count} {prevPageCursor} {nextPage.Calls.Count}");
         }

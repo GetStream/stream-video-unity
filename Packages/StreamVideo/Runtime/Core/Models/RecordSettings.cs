@@ -7,6 +7,10 @@ namespace StreamVideo.Core.Models
 {
     public sealed class RecordSettings : IStateLoadableFrom<RecordSettingsResponseInternalDTO, RecordSettings>
     {
+        internal RecordSettings()
+        {
+        }
+
         public bool AudioOnly { get; private set; }
 
         public RecordSettingsMode Mode { get; private set; }

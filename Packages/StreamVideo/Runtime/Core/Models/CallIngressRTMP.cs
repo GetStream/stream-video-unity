@@ -6,6 +6,10 @@ namespace StreamVideo.Core.Models
 {
     public sealed class CallIngressRTMP : IStateLoadableFrom<RTMPIngressInternalDTO, CallIngressRTMP>
     {
+        internal CallIngressRTMP()
+        {
+        }
+
         public string Address { get; private set; }
 
         void IStateLoadableFrom<RTMPIngressInternalDTO, CallIngressRTMP>.LoadFromDto(RTMPIngressInternalDTO dto, ICache cache)

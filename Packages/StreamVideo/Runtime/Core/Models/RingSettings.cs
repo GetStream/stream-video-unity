@@ -6,6 +6,10 @@ namespace StreamVideo.Core.Models
 {
     public sealed class RingSettings : IStateLoadableFrom<RingSettingsResponseInternalDTO, RingSettings>
     {
+        internal RingSettings()
+        {
+        }
+
         public int AutoCancelTimeoutMs { get; private set;}
 
         public int IncomingCallTimeoutMs { get; private set;}

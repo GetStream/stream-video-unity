@@ -36,5 +36,12 @@ namespace StreamVideo.Core.State.Caches
          public ICacheRepository<StreamCall> Calls { get; }
          public ICacheRepository<StreamVideoUser> Users { get; }
          public ICacheRepository<StreamVideoCallParticipant> CallParticipants { get; }
+
+         public void Clear()
+         {
+             CallParticipants.Clear();
+             Calls.Clear();
+             Users.Clear();
+         }
     }
 }

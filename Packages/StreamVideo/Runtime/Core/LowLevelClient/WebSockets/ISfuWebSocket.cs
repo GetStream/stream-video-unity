@@ -37,7 +37,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         event Action<GoAway> GoAway;
         event Action<ICERestart> IceRestart;
         event Action<PinsChanged> PinsUpdated;
-        event Action CallEnded;
+        event Action<CallEnded> CallEnded;
         event Action<ParticipantUpdated> ParticipantUpdated;
         event Action ParticipantMigrationComplete;
         event Action<ChangePublishOptions> ChangePublishOptions;

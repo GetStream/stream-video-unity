@@ -11,6 +11,16 @@ namespace StreamVideo.Core
     {
         StreamVideoLowLevelClient InternalLowLevelClient { get; }
 
+        string LocalUserId { get; }
+
+        int SessionGeneration { get; }
+
+        bool IsDisposed { get; }
+
+        bool IsActiveOrLeavingHandle(object handle);
+
+        void ThrowIfHandleInvalid(object handle, int handleSessionGeneration);
+
         Task LeaveCallAsync(IStreamCall call);
 
         Task EndCallAsync(IStreamCall call);
@@ -39,9 +49,6 @@ namespace StreamVideo.Core
             List<string> revokePermissions);
 
         Task RemoveMembersAsync(IStreamCall call, List<string> removeUsers);
-
-        Task SetParticipantCustomDataAsync(IStreamVideoCallParticipant participant,
-            Dictionary<string, object> internalDictionary);
 
         void SetAudioInputSource(AudioSource audioSource);
 

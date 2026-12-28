@@ -46,7 +46,7 @@ namespace StreamVideo.Tests.Editor
                 serializer: Substitute.For<ISerializer>(),
                 timeService: Substitute.For<ITimeService>(),
                 lowLevelClient: null,
-                config: Substitute.For<IStreamClientConfig>(),
+                config: new StreamClientConfig(),
                 networkMonitor: Substitute.For<INetworkMonitor>());
 
             _manager = new StreamAudioDeviceManager(

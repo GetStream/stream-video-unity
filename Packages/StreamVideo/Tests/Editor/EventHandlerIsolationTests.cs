@@ -322,12 +322,12 @@ namespace StreamVideo.Tests.Editor
             var expectedCall = AttachActiveCall(session, logs);
 
             var secondCallStartedHandlerCalled = false;
-            _client.CallStarted += _ => throw new InvalidOperationException("CallStarted callback boom");
-            _client.CallStarted += _ => secondCallStartedHandlerCalled = true;
+            _client.CallJoined += _ => throw new InvalidOperationException("CallStarted callback boom");
+            _client.CallJoined += _ => secondCallStartedHandlerCalled = true;
 
             LogAssert.Expect(LogType.Error, new Regex("CallStarted callback boom"));
 
-            var joinedCall = await _client.JoinCallAsync(StreamCallType.Default, "call-1", create: true, ring: false, notify: false);
+            var joinedCall = await _client.JoinCallAsync(StreamCallType.Default, "call-1", new JoinCallOptions { Create = true });
 
             LogAssert.NoUnexpectedReceived();
             Assert.That(joinedCall, Is.SameAs(expectedCall),
@@ -473,7 +473,7 @@ namespace StreamVideo.Tests.Editor
                 ISerializer serializer,
                 ITimeService timeService,
                 StreamVideoLowLevelClient lowLevelClient,
-                IStreamClientConfig config,
+                StreamClientConfig config,
                 INetworkMonitor networkMonitor)
                 : base(sfuWebSocketFactory, httpClientFactory, logs, serializer, timeService, lowLevelClient, config, networkMonitor)
             {

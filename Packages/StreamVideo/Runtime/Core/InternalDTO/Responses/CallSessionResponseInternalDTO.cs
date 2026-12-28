@@ -25,16 +25,16 @@ namespace StreamVideo.Core.InternalDTO.Responses
         public int AnonymousParticipantCount { get; set; } = default!;
 
         [Newtonsoft.Json.JsonProperty("ended_at", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public System.DateTimeOffset EndedAt { get; set; } = default!;
+        public System.DateTimeOffset? EndedAt { get; set; } = default!;
 
         [Newtonsoft.Json.JsonProperty("id", Required = Newtonsoft.Json.Required.Default)]
         public string Id { get; set; } = default!;
 
         [Newtonsoft.Json.JsonProperty("live_ended_at", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public System.DateTimeOffset LiveEndedAt { get; set; } = default!;
+        public System.DateTimeOffset? LiveEndedAt { get; set; } = default!;
 
         [Newtonsoft.Json.JsonProperty("live_started_at", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public System.DateTimeOffset LiveStartedAt { get; set; } = default!;
+        public System.DateTimeOffset? LiveStartedAt { get; set; } = default!;
 
         [Newtonsoft.Json.JsonProperty("missed_by", Required = Newtonsoft.Json.Required.Default)]
         public System.Collections.Generic.Dictionary<string, System.DateTimeOffset> MissedBy { get; set; } = new System.Collections.Generic.Dictionary<string, System.DateTimeOffset>();
@@ -49,10 +49,10 @@ namespace StreamVideo.Core.InternalDTO.Responses
         public System.Collections.Generic.Dictionary<string, System.DateTimeOffset> RejectedBy { get; set; } = new System.Collections.Generic.Dictionary<string, System.DateTimeOffset>();
 
         [Newtonsoft.Json.JsonProperty("started_at", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public System.DateTimeOffset StartedAt { get; set; } = default!;
+        public System.DateTimeOffset? StartedAt { get; set; } = default!;
 
         [Newtonsoft.Json.JsonProperty("timer_ends_at", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public System.DateTimeOffset TimerEndsAt { get; set; } = default!;
+        public System.DateTimeOffset? TimerEndsAt { get; set; } = default!;
 
     }
 

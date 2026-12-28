@@ -6,7 +6,7 @@
     /// This means that this object corresponds to an object on the Stream Video server with the same ID
     /// its state will be automatically updated whenever new information is received from the server
     /// </summary>
-    public interface IStreamStatefulModel
+    internal interface IStreamStatefulModel
     {
         string UniqueId { get; }
     }

@@ -26,5 +26,7 @@ namespace StreamVideo.Core.State.Caches
         void Remove(TTrackedObject trackedObject);
 
         bool TryRemove(string uniqueId);
+
+        void Clear();
     }
 }

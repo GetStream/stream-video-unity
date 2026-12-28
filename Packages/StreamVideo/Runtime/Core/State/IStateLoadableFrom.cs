@@ -22,8 +22,9 @@ namespace StreamVideo.Core.State
     /// </summary>
     internal static class StateLoadableFromExt
     {
-        public static void TryUpdateOrCreateFromDto<TKey, TDomain, TDto>(this Dictionary<TKey, TDomain> target, IEnumerable<TDto> source, Func<TDto, TKey> keySelector, ICache cache)
-            where TDomain : IStateLoadableFrom<TDto, TDomain>, new()
+        public static void TryUpdateOrCreateFromDto<TKey, TDomain, TDto>(this Dictionary<TKey, TDomain> target,
+            IEnumerable<TDto> source, Func<TDto, TKey> keySelector, ICache cache, Func<TDomain> factory)
+            where TDomain : IStateLoadableFrom<TDto, TDomain>
         {
             if (source == null)
             {
@@ -38,7 +39,12 @@ namespace StreamVideo.Core.State
             foreach (var dto in source)
             {
                 var key = keySelector(dto);
-                var item = !target.ContainsKey(key) ? new TDomain() : target[key];
+                if (!target.TryGetValue(key, out var item))
+                {
+                    item = factory();
+                    target[key] = item;
+                }
+
                 item.LoadFromDto(dto, cache);
             }
         }
@@ -105,8 +111,9 @@ namespace StreamVideo.Core.State
         /// If DTOs is null -> do nothing
         /// Otherwise, clear list and populate from DTO collection
         /// </summary>
-        public static void TryReplaceFromDtoCollection<TDto, TDomain>(this List<TDomain> target, List<TDto> dtos, ICache cache)
-            where TDomain : IStateLoadableFrom<TDto, TDomain>, new()
+        public static void TryReplaceFromDtoCollection<TDto, TDomain>(this List<TDomain> target, List<TDto> dtos,
+            ICache cache, Func<TDomain> factory)
+            where TDomain : IStateLoadableFrom<TDto, TDomain>
         {
             if (dtos == null)
             {
@@ -117,22 +124,20 @@ namespace StreamVideo.Core.State
 
             foreach (var dto in dtos)
             {
-                var obj = new TDomain();
+                var obj = factory();
                 obj.LoadFromDto(dto, cache);
                 target.Add(obj);
             }
         }
-        
+
         /// <summary>
         /// If DTO is null -> return null
         /// Otherwise update state from DTO
         /// Create new object if <see cref="target"/> was null
         /// </summary>
-        /// <example>
-        /// Egress = cache.CreateFromDtoOrNull(Egress, dto.Egress);
-        /// </example>
-        public static TDomain TryUpdateOrCreateFromDto<TDto, TDomain>(this ICache cache, TDomain target, TDto dto)
-            where TDomain : class, IStateLoadableFrom<TDto, TDomain>, new()
+        public static TDomain TryUpdateOrCreateFromDto<TDto, TDomain>(this ICache cache, TDomain target, TDto dto,
+            Func<TDomain> factory)
+            where TDomain : class, IStateLoadableFrom<TDto, TDomain>
         {
             if (dto == null)
             {
@@ -141,7 +146,7 @@ namespace StreamVideo.Core.State
 
             if (target == null)
             {
-                target = new TDomain();
+                target = factory();
             }
 
             target.LoadFromDto(dto, cache);

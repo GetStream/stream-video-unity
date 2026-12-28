@@ -1121,6 +1121,19 @@ namespace StreamVideo.Tests.Editor
                     .Returns(_ => RefreshedCallResponse);
                 _serializer.TryConvertTo<string>(Arg.Any<object>())
                     .Returns(call => call.Arg<object>()?.ToString());
+                _serializer.TryConvertTo<string>(Arg.Any<object>(), out Arg.Any<string>())
+                    .Returns(call =>
+                    {
+                        var raw = call.ArgAt<object>(0);
+                        if (raw is string str)
+                        {
+                            call[1] = str;
+                            return true;
+                        }
+
+                        call[1] = null;
+                        return raw == null;
+                    });
 
                 var appInfo = Substitute.For<IApplicationInfo>();
                 appInfo.OperatingSystemFamily.Returns("macOS");

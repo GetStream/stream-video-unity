@@ -11,6 +11,7 @@ using StreamVideo.Core.Configs;
 using StreamVideo.Core.Exceptions;
 using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.LowLevelClient.WebSockets;
+using StreamVideo.Core.Models;
 using StreamVideo.Libs.Auth;
 using StreamVideo.Tests.Shared;
 using StreamVideo.v1.Sfu.Events;
@@ -879,7 +880,7 @@ namespace StreamVideo.Tests.Editor
             // Stall the first two SFU JoinResponses on sfu-a; 3rd attempt should exclude sfu-a and join sfu-b
             _harness.Sfu.StallNextJoinResponses(2);
 
-            var joinTask = _harness.Client.JoinCallAsync(StreamCallType.Default, "call-stall", create: true, ring: false, notify: false);
+            var joinTask = _harness.Client.JoinCallAsync(StreamCallType.Default, "call-stall", new JoinCallOptions { Create = true });
             await _harness.SettleAsync(4);
             Assert.That(joinTask.IsCompleted, Is.False,
                 "R-17: Join must still be waiting before the 5s SFU join timeout elapses.");
@@ -958,7 +959,7 @@ namespace StreamVideo.Tests.Editor
 
             // Block the coordinator join request, then call StopAsync while Joining is in flight
             var blockedJoin = _harness.Coordinator.BlockNextJoinRequest();
-            var joinTask = _harness.Client.JoinCallAsync(StreamCallType.Default, "call-cancel", create: true, ring: false, notify: false);
+            var joinTask = _harness.Client.JoinCallAsync(StreamCallType.Default, "call-cancel", new JoinCallOptions { Create = true });
             await _harness.SettleAsync(2);
 
             Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joining),
@@ -1128,9 +1129,7 @@ namespace StreamVideo.Tests.Editor
             var joinTask = _harness.Client.JoinCallAsync(
                 StreamCallType.Default,
                 "call-mutation-timeout",
-                create: true,
-                ring: false,
-                notify: false);
+                new JoinCallOptions { Create = true });
 
             await _harness.AdvanceSecondsAsync(12);
 
@@ -1156,9 +1155,7 @@ namespace StreamVideo.Tests.Editor
             var secondCall = await _harness.Client.JoinCallAsync(
                 StreamCallType.Default,
                 "call-second",
-                create: true,
-                ring: false,
-                notify: false);
+                new JoinCallOptions { Create = true });
 
             Assert.That(secondCall.Id, Is.EqualTo("call-second"));
             Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined));
@@ -1178,8 +1175,7 @@ namespace StreamVideo.Tests.Editor
             _harness.Clock.AutoAdvanceShortDelays = false;
             _harness.Coordinator.FailNextJoinRequests(1, code: 500, unrecoverable: false, message: "Temporary outage");
 
-            var joinTask = _harness.Client.JoinCallAsync(StreamCallType.Default, "call-retry-gap", create: true,
-                ring: false, notify: false);
+            var joinTask = _harness.Client.JoinCallAsync(StreamCallType.Default, "call-retry-gap", new JoinCallOptions { Create = true });
             await _harness.SettleAsync(4);
 
             Assert.That(_harness.Coordinator.JoinRequests.Count, Is.EqualTo(1),
@@ -1223,8 +1219,7 @@ namespace StreamVideo.Tests.Editor
             _harness.Clock.AutoAdvanceShortDelays = false;
             _harness.Coordinator.FailNextJoinRequests(1, code: 500, unrecoverable: false, message: "Temporary outage");
 
-            var joinTask = _harness.Client.JoinCallAsync(StreamCallType.Default, "call-retry-gap", create: true,
-                ring: false, notify: false);
+            var joinTask = _harness.Client.JoinCallAsync(StreamCallType.Default, "call-retry-gap", new JoinCallOptions { Create = true });
             await _harness.SettleAsync(4);
 
             Assert.That(_harness.Clock.RequestedDelays, Does.Contain(TimeSpan.FromMilliseconds(500)),
@@ -1303,7 +1298,7 @@ namespace StreamVideo.Tests.Editor
         {
             await _harness.ConnectAndJoinAsync();
             var callEndedCount = 0;
-            _harness.Client.CallEnded += _ => callEndedCount++;
+            _harness.Client.CallLeft += (_, __) => callEndedCount++;
             var coordinatorJoinsBefore = _harness.Coordinator.JoinRequests.Count;
 
             // The network monitor keeps reporting online while every SFU connect fails (e.g. upstream outage)
@@ -1330,7 +1325,7 @@ namespace StreamVideo.Tests.Editor
             _harness.Config.ReconnectTimeoutSeconds = timeoutSeconds;
             await _harness.ConnectAndJoinAsync();
             var callEndedCount = 0;
-            _harness.Client.CallEnded += _ => callEndedCount++;
+            _harness.Client.CallLeft += (_, __) => callEndedCount++;
             DateTime? gaveUpAt = null;
             _harness.Session.CallStateChanged += (_, current) =>
             {
@@ -1374,8 +1369,7 @@ namespace StreamVideo.Tests.Editor
             AssertGaveUpAndLeft("An unrecoverable coordinator error during REJOIN");
 
             var sfuJoinsBefore = _harness.Sfu.JoinRequests.Count;
-            await _harness.Client.JoinCallAsync(StreamCallType.Default, "call-second", create: true, ring: false,
-                notify: false);
+            await _harness.Client.JoinCallAsync(StreamCallType.Default, "call-second", new JoinCallOptions { Create = true });
 
             Assert.That(_harness.Session.CallState, Is.EqualTo(CallingState.Joined),
                 "Joining another call after giving up must succeed.");
@@ -1395,7 +1389,7 @@ namespace StreamVideo.Tests.Editor
         {
             await _harness.ConnectAndJoinAsync();
             var callEndedCount = 0;
-            _harness.Client.CallEnded += _ => callEndedCount++;
+            _harness.Client.CallLeft += (_, __) => callEndedCount++;
             var sfuJoinsBefore = _harness.Sfu.JoinRequests.Count;
             const int flaps = 5;
 
@@ -1425,7 +1419,7 @@ namespace StreamVideo.Tests.Editor
         {
             await _harness.ConnectAndJoinAsync();
             var callEndedCount = 0;
-            _harness.Client.CallEnded += _ => callEndedCount++;
+            _harness.Client.CallLeft += (_, __) => callEndedCount++;
 
             // Keep the retry delay pending so the network can change while the recovery waits
             _harness.Clock.AutoAdvanceShortDelays = false;
@@ -1455,7 +1449,7 @@ namespace StreamVideo.Tests.Editor
         {
             await _harness.ConnectAndJoinAsync();
             var callEndedCount = 0;
-            _harness.Client.CallEnded += _ => callEndedCount++;
+            _harness.Client.CallLeft += (_, __) => callEndedCount++;
 
             var joinGate = _harness.Coordinator.BlockNextJoinRequest();
             _harness.Coordinator.FailNextJoinRequests(1);
@@ -1484,7 +1478,7 @@ namespace StreamVideo.Tests.Editor
             _harness.Config.ReconnectTimeoutSeconds = timeoutSeconds;
             await _harness.ConnectAndJoinAsync();
             var callEndedCount = 0;
-            _harness.Client.CallEnded += _ => callEndedCount++;
+            _harness.Client.CallLeft += (_, __) => callEndedCount++;
             var gaveUpAt = RecordGiveUpTime();
 
             var offlineAt = _harness.Clock.UtcNow;
@@ -1545,7 +1539,7 @@ namespace StreamVideo.Tests.Editor
             _harness.Config.ReconnectTimeoutSeconds = timeoutSeconds;
             await _harness.ConnectAndJoinAsync();
             var callEndedCount = 0;
-            _harness.Client.CallEnded += _ => callEndedCount++;
+            _harness.Client.CallLeft += (_, __) => callEndedCount++;
 
             _harness.Network.SetOnline(false);
             await _harness.AdvanceSecondsAsync(15);
@@ -1576,7 +1570,7 @@ namespace StreamVideo.Tests.Editor
         {
             await _harness.ConnectAndJoinAsync();
             var callEndedCount = 0;
-            _harness.Client.CallEnded += _ => callEndedCount++;
+            _harness.Client.CallLeft += (_, __) => callEndedCount++;
 
             _harness.Network.SetOnline(false);
             await _harness.AdvanceSecondsAsync(60);

@@ -5,7 +5,7 @@ namespace StreamVideo.Core
     /// <summary>
     /// Strategy for <see cref="IStreamVideoLowLevelClient"/> when connection is lost
     /// </summary>
-    public enum ReconnectStrategy
+    internal enum ReconnectStrategy
     {
         /// <summary>
         /// Reconnect attempts will occur at exponentially increasing intervals

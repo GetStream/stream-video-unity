@@ -1,17 +1,18 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using StreamVideo.Core.StatefulModels;
 
 namespace StreamVideo.Core
 {
-    public readonly struct QueryCallsResult
+    public sealed class QueryCallsResult
     {
-        public readonly List<IStreamCall> Calls;
-        public readonly string Next;
-        public readonly string Prev;
+        public IReadOnlyList<IStreamCall> Calls { get; }
+        public string Next { get; }
+        public string Prev { get; }
 
-        internal QueryCallsResult(List<IStreamCall> calls, string next, string prev)
+        internal QueryCallsResult(IReadOnlyList<IStreamCall> calls = null, string next = null, string prev = null)
         {
-            Calls = calls;
+            Calls = calls ?? Array.Empty<IStreamCall>();
             Next = next;
             Prev = prev;
         }

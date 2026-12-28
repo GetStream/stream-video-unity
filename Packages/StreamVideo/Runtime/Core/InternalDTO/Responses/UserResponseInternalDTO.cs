@@ -40,13 +40,13 @@ namespace StreamVideo.Core.InternalDTO.Responses
         /// Date of deactivation
         /// </summary>
         [Newtonsoft.Json.JsonProperty("deactivated_at", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public System.DateTimeOffset DeactivatedAt { get; set; } = default!;
+        public System.DateTimeOffset? DeactivatedAt { get; set; } = default!;
 
         /// <summary>
         /// Date/time of deletion
         /// </summary>
         [Newtonsoft.Json.JsonProperty("deleted_at", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public System.DateTimeOffset DeletedAt { get; set; } = default!;
+        public System.DateTimeOffset? DeletedAt { get; set; } = default!;
 
         /// <summary>
         /// Unique user identifier
@@ -67,7 +67,7 @@ namespace StreamVideo.Core.InternalDTO.Responses
         /// Date of last activity
         /// </summary>
         [Newtonsoft.Json.JsonProperty("last_active", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public System.DateTimeOffset LastActive { get; set; } = default!;
+        public System.DateTimeOffset? LastActive { get; set; } = default!;
 
         /// <summary>
         /// Optional name of user
@@ -79,7 +79,7 @@ namespace StreamVideo.Core.InternalDTO.Responses
         /// Revocation date for tokens
         /// </summary>
         [Newtonsoft.Json.JsonProperty("revoke_tokens_issued_before", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public System.DateTimeOffset RevokeTokensIssuedBefore { get; set; } = default!;
+        public System.DateTimeOffset? RevokeTokensIssuedBefore { get; set; } = default!;
 
         /// <summary>
         /// Determines the set of user permissions

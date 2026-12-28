@@ -1,17 +1,18 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using StreamVideo.Core.Models;
 
 namespace StreamVideo.Core
 {
-    public readonly struct QueryMembersResult
+    public sealed class QueryMembersResult
     {
-        public readonly List<CallMember> Members;
-        public readonly string Next;
-        public readonly string Prev;
+        public IReadOnlyList<CallMember> Members { get; }
+        public string Next { get; }
+        public string Prev { get; }
 
-        internal QueryMembersResult(List<CallMember> members, string next, string prev)
+        internal QueryMembersResult(IReadOnlyList<CallMember> members = null, string next = null, string prev = null)
         {
-            Members = members;
+            Members = members ?? Array.Empty<CallMember>();
             Next = next;
             Prev = prev;
         }

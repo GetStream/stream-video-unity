@@ -8,6 +8,10 @@ namespace StreamVideo.Core.Models
 {
     public sealed class AudioSettings : IStateLoadableFrom<AudioSettingsResponseInternalDTO, AudioSettings>
     {
+        internal AudioSettings()
+        {
+        }
+
         public bool AccessRequestEnabled { get; private set;}
 
         public AudioSettingsDefaultDevice DefaultDevice { get; private set;}

@@ -45,7 +45,7 @@ namespace StreamVideo.Tests.Editor
                 serializer: Substitute.For<ISerializer>(),
                 timeService: Substitute.For<ITimeService>(),
                 lowLevelClient: null,
-                config: Substitute.For<IStreamClientConfig>(),
+                config: new StreamClientConfig(),
                 networkMonitor: Substitute.For<INetworkMonitor>())
             {
                 DelayProvider = (_, __) => _timeoutCompletion.Task
@@ -90,7 +90,7 @@ namespace StreamVideo.Tests.Editor
                 Func<IStreamCall, HttpClient> httpClientFactory,
                 ILogs logs, ISerializer serializer, ITimeService timeService,
                 StreamVideoLowLevelClient lowLevelClient,
-                IStreamClientConfig config, INetworkMonitor networkMonitor)
+                StreamClientConfig config, INetworkMonitor networkMonitor)
                 : base(sfuWebSocketFactory, httpClientFactory, logs, serializer,
                     timeService, lowLevelClient, config, networkMonitor)
             {

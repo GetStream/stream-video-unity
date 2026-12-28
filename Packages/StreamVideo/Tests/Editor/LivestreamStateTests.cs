@@ -1111,7 +1111,7 @@ namespace StreamVideo.Tests.Editor
             }
 
             private static CallResponseInternalDTO CreateCallDto(string callType, string callId, bool backstage,
-                DateTimeOffset endedAt = default, Dictionary<string, object> custom = null)
+                DateTimeOffset? endedAt = null, Dictionary<string, object> custom = null)
             {
                 return new CallResponseInternalDTO
                 {
@@ -1160,7 +1160,7 @@ namespace StreamVideo.Tests.Editor
                 ISerializer serializer,
                 ITimeService timeService,
                 StreamVideoLowLevelClient lowLevelClient,
-                IStreamClientConfig config,
+                StreamClientConfig config,
                 INetworkMonitor networkMonitor)
                 : base(sfuWebSocketFactory, httpClientFactory, logs, serializer, timeService, lowLevelClient, config,
                     networkMonitor)

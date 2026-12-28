@@ -64,7 +64,7 @@ namespace StreamVideo.Core.InternalDTO.Responses
         /// Date/time when the call ended
         /// </summary>
         [Newtonsoft.Json.JsonProperty("ended_at", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public System.DateTimeOffset EndedAt { get; set; } = default!;
+        public System.DateTimeOffset? EndedAt { get; set; } = default!;
 
         /// <summary>
         /// Call ID
@@ -91,7 +91,7 @@ namespace StreamVideo.Core.InternalDTO.Responses
         /// Date/time when the call will start
         /// </summary>
         [Newtonsoft.Json.JsonProperty("starts_at", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
-        public System.DateTimeOffset StartsAt { get; set; } = default!;
+        public System.DateTimeOffset? StartsAt { get; set; } = default!;
 
         [Newtonsoft.Json.JsonProperty("team", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
         public string Team { get; set; } = default!;

@@ -252,8 +252,7 @@ namespace StreamVideo.Tests.Runtime
             ITestClient clientA, ITestClient clientB)
         {
             var callA = await clientA.JoinRandomCallAsync();
-            var callB = await clientB.Client.JoinCallAsync(
-                callA.Type, callA.Id, create: false, ring: false, notify: false);
+            var callB = await clientB.Client.JoinCallAsync(callA.Type, callA.Id);
 
             var publisherSessionId = callA.GetLocalParticipant().SessionId;
             var (joined, joinElapsed) = await WaitForConditionAsync(

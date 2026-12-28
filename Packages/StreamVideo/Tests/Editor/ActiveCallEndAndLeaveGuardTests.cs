@@ -62,9 +62,11 @@ namespace StreamVideo.Tests.Editor
             _rtcSession.CallState = CallingState.Joined;
 
             var callLeavingFired = false;
-            var callEndedFired = false;
+            var callLeftFired = false;
+            var callBEndedFired = false;
             _client.CallLeaving += _ => callLeavingFired = true;
-            _client.CallEnded += _ => callEndedFired = true;
+            _client.CallLeft += (_, __) => callLeftFired = true;
+            callB.Ended += () => callBEndedFired = true;
 
             var endedAt = new DateTimeOffset(2026, 12, 9, 10, 0, 0, TimeSpan.Zero);
             EnqueueCallEndedEvent("default", "call-b", endedAt);
@@ -77,8 +79,10 @@ namespace StreamVideo.Tests.Editor
                 "Receiving call.ended for cached call B must leave ActiveCall pointing to call A.");
             Assert.That(callLeavingFired, Is.False,
                 "Receiving call.ended for cached call B must not fire CallLeaving.");
-            Assert.That(callEndedFired, Is.False,
-                "Receiving call.ended for cached call B must not fire CallEnded.");
+            Assert.That(callLeftFired, Is.False,
+                "Receiving call.ended for cached call B must not fire CallLeft.");
+            Assert.That(callBEndedFired, Is.True,
+                "Receiving call.ended for cached call B must fire IStreamCall.Ended on call B.");
             Assert.That(callB.EndedAt, Is.EqualTo(endedAt),
                 "Cached call B state must still be updated from the call.ended event payload.");
             _logs.Received(1).Warning(Arg.Is<string>(msg =>
@@ -101,9 +105,16 @@ namespace StreamVideo.Tests.Editor
             _rtcSession.CallState = CallingState.Joined;
 
             IStreamCall leavingCall = null;
-            IStreamCall endedCall = null;
+            IStreamCall leftCall = null;
+            CallLeaveReason? leftReason = null;
+            var callAEndedFired = false;
             _client.CallLeaving += c => leavingCall = c;
-            _client.CallEnded += c => endedCall = c;
+            _client.CallLeft += (c, reason) =>
+            {
+                leftCall = c;
+                leftReason = reason;
+            };
+            callA.Ended += () => callAEndedFired = true;
 
             EnqueueCallEndedEvent("default", "call-a", new DateTimeOffset(2026, 12, 9, 10, 5, 0, TimeSpan.Zero));
 
@@ -113,10 +124,14 @@ namespace StreamVideo.Tests.Editor
                 "Receiving call.ended for active call A must transition RtcSession to Left.");
             Assert.That(_client.ActiveCall, Is.Null,
                 "Receiving call.ended for active call A must clear ActiveCall.");
+            Assert.That(callAEndedFired, Is.True,
+                "Receiving call.ended for active call A must fire callA.Ended.");
             Assert.That(leavingCall, Is.SameAs(callA),
                 "CallLeaving must fire with active call A.");
-            Assert.That(endedCall, Is.SameAs(callA),
-                "CallEnded must fire with active call A.");
+            Assert.That(leftCall, Is.SameAs(callA),
+                "CallLeft must fire with active call A.");
+            Assert.That(leftReason, Is.EqualTo(CallLeaveReason.CallEndedByServer),
+                "CallLeft reason must be CallEndedByServer when ended via coordinator call.ended.");
             _logs.DidNotReceive().Error(Arg.Any<string>());
             _logs.DidNotReceive().Exception(Arg.Any<Exception>());
         }
@@ -177,9 +192,9 @@ namespace StreamVideo.Tests.Editor
             _rtcSession.CallState = CallingState.Joined;
 
             var callLeavingFired = false;
-            var callEndedFired = false;
+            var callLeftFired = false;
             _client.CallLeaving += _ => callLeavingFired = true;
-            _client.CallEnded += _ => callEndedFired = true;
+            _client.CallLeft += (_, __) => callLeftFired = true;
 
             await callB.LeaveAsync();
 
@@ -189,8 +204,8 @@ namespace StreamVideo.Tests.Editor
                 "Calling LeaveAsync on cached call B must leave ActiveCall pointing to call A.");
             Assert.That(callLeavingFired, Is.False,
                 "Calling LeaveAsync on cached call B must not fire CallLeaving.");
-            Assert.That(callEndedFired, Is.False,
-                "Calling LeaveAsync on cached call B must not fire CallEnded.");
+            Assert.That(callLeftFired, Is.False,
+                "Calling LeaveAsync on cached call B must not fire CallLeft.");
             _logs.Received(1).Warning(Arg.Is<string>(msg =>
                 msg.Contains("default:call-b") && msg.Contains("default:call-a")));
             _logs.DidNotReceive().Error(Arg.Any<string>());
@@ -205,9 +220,14 @@ namespace StreamVideo.Tests.Editor
             _rtcSession.CallState = CallingState.Joined;
 
             IStreamCall leavingCall = null;
-            IStreamCall endedCall = null;
+            IStreamCall leftCall = null;
+            CallLeaveReason? leftReason = null;
             _client.CallLeaving += c => leavingCall = c;
-            _client.CallEnded += c => endedCall = c;
+            _client.CallLeft += (c, reason) =>
+            {
+                leftCall = c;
+                leftReason = reason;
+            };
 
             await callA.LeaveAsync();
 
@@ -217,8 +237,10 @@ namespace StreamVideo.Tests.Editor
                 "Calling LeaveAsync on active call A must clear ActiveCall.");
             Assert.That(leavingCall, Is.SameAs(callA),
                 "CallLeaving must fire with active call A.");
-            Assert.That(endedCall, Is.SameAs(callA),
-                "CallEnded must fire with active call A.");
+            Assert.That(leftCall, Is.SameAs(callA),
+                "CallLeft must fire with active call A.");
+            Assert.That(leftReason, Is.EqualTo(CallLeaveReason.UserLeft),
+                "CallLeft reason must be UserLeft when leaving via LeaveAsync.");
             _logs.DidNotReceive().Error(Arg.Any<string>());
             _logs.DidNotReceive().Exception(Arg.Any<Exception>());
         }
@@ -232,9 +254,9 @@ namespace StreamVideo.Tests.Editor
                 "Precondition: CallState must be Unknown when no call has been joined.");
 
             var callLeavingFired = false;
-            var callEndedFired = false;
+            var callLeftFired = false;
             _client.CallLeaving += _ => callLeavingFired = true;
-            _client.CallEnded += _ => callEndedFired = true;
+            _client.CallLeft += (_, __) => callLeftFired = true;
 
             await callB.LeaveAsync();
 
@@ -247,8 +269,8 @@ namespace StreamVideo.Tests.Editor
                 "ActiveCall must remain null.");
             Assert.That(callLeavingFired, Is.False,
                 "CallLeaving must not fire when no call is active.");
-            Assert.That(callEndedFired, Is.False,
-                "CallEnded must not fire when no call is active.");
+            Assert.That(callLeftFired, Is.False,
+                "CallLeft must not fire when no call is active.");
             _logs.Received(2).Warning(Arg.Is<string>(msg => msg.Contains("default:call-b")));
             _logs.DidNotReceive().Error(Arg.Any<string>());
             _logs.DidNotReceive().Exception(Arg.Any<Exception>());
@@ -432,7 +454,7 @@ namespace StreamVideo.Tests.Editor
                 ISerializer serializer,
                 ITimeService timeService,
                 StreamVideoLowLevelClient lowLevelClient,
-                IStreamClientConfig config,
+                StreamClientConfig config,
                 INetworkMonitor networkMonitor)
                 : base(sfuWebSocketFactory, httpClientFactory, logs, serializer, timeService, lowLevelClient, config, networkMonitor)
             {

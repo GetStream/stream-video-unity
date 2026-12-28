@@ -42,7 +42,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
         public event Action<GoAway> GoAway;
         public event Action<ICERestart> IceRestart;
         public event Action<PinsChanged> PinsUpdated;
-        public event Action CallEnded;
+        public event Action<CallEnded> CallEnded;
         public event Action<ParticipantUpdated> ParticipantUpdated;
         public event Action ParticipantMigrationComplete;
         public event Action<ChangePublishOptions> ChangePublishOptions;
@@ -351,7 +351,7 @@ namespace StreamVideo.Core.LowLevelClient.WebSockets
                     PinsUpdated?.Invoke(sfuEvent.PinsUpdated);
                     break;
                 case SfuEvent.EventPayloadOneofCase.CallEnded:
-                    CallEnded?.Invoke();
+                    CallEnded?.Invoke(sfuEvent.CallEnded);
                     break;
                 case SfuEvent.EventPayloadOneofCase.ParticipantUpdated:
                     ParticipantUpdated?.Invoke(sfuEvent.ParticipantUpdated);

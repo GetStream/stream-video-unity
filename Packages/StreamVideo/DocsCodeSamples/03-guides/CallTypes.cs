@@ -1,4 +1,5 @@
 ﻿using StreamVideo.Core;
+using StreamVideo.Core.Models;
 
 namespace StreamVideoDocsCodeSamples._03_guides
 {
@@ -20,7 +21,7 @@ namespace StreamVideoDocsCodeSamples._03_guides
             var callType = StreamCallType.Default;
             var callId = "my-call-id";
 
-            var streamCall = await _client.JoinCallAsync(callType, callId, create: true, ring: true, notify: false);
+            var streamCall = await _client.JoinCallAsync(callType, callId, new JoinCallOptions { Create = true });
         }
         
         private IStreamVideoClient _client;

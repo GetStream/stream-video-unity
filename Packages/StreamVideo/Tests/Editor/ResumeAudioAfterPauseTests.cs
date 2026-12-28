@@ -186,7 +186,6 @@ namespace StreamVideo.Tests.Editor
         [TestCase(CallingState.Left)]
         [TestCase(CallingState.Idle)]
         [TestCase(CallingState.Unknown)]
-        [TestCase(CallingState.Ringing)]
         public void When_playback_was_never_started_expect_resume_does_not_restart_it(CallingState state)
         {
             PublishMicrophone(state);
@@ -697,7 +696,7 @@ namespace StreamVideo.Tests.Editor
                 ISerializer serializer,
                 ITimeService timeService,
                 StreamVideoLowLevelClient lowLevelClient,
-                IStreamClientConfig config,
+                StreamClientConfig config,
                 INetworkMonitor networkMonitor)
                 : base(sfuWebSocketFactory, httpClientFactory, logs, serializer, timeService, lowLevelClient, config,
                     networkMonitor)

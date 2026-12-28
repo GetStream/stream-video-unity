@@ -6,6 +6,10 @@ namespace StreamVideo.Core.Models
 {
     public sealed class ScreensharingSettings : IStateLoadableFrom<ScreensharingSettingsResponseInternalDTO, ScreensharingSettings>
     {
+        internal ScreensharingSettings()
+        {
+        }
+
         public bool AccessRequestEnabled { get; private set;}
 
         public bool Enabled { get; private set;}
@@ -21,7 +25,7 @@ namespace StreamVideo.Core.Models
             Enabled = dto.Enabled;
             TargetResolution = dto.TargetResolution == null
                 ? null
-                : cache.TryUpdateOrCreateFromDto(TargetResolution, dto.TargetResolution);
+                : cache.TryUpdateOrCreateFromDto(TargetResolution, dto.TargetResolution, () => new TargetResolution());
         }
     }
 }

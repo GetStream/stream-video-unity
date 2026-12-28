@@ -12,7 +12,7 @@ namespace StreamVideo.Core.DeviceManagers
 
         public string Name { get; }
 
-        public readonly bool UseUnityAudioSystem;
+        internal readonly bool UseUnityAudioSystem;
 
         /// <summary>
         /// Legacy constructor for platforms on which native binding to audio devices is not yet supported, and we fall back to Unity's Audio API.

@@ -25,7 +25,7 @@ namespace StreamVideo.Core.StatefulModels
         /// <summary>
         /// Date/time of deletion
         /// </summary>
-        public DateTimeOffset DeletedAt { get; private set; }
+        public DateTimeOffset? DeletedAt { get; private set; }
 
         public string Id { get; private set; }
 

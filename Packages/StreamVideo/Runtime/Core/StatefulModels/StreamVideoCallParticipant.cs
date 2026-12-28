@@ -349,17 +349,17 @@ namespace StreamVideo.Core.StatefulModels
         internal bool ApplySfuSnapshotDeferred(Participant dto, bool includeRealtimeMediaState,
             out SfuSnapshotDiff diff)
         {
-            var trackPublishedDiff = _hasAppliedSfuSnapshot && !IsLocalParticipant;
-            var wasAudio = trackPublishedDiff && IsPublishingTrack(TrackType.Audio);
-            var wasVideo = trackPublishedDiff && IsPublishingTrack(TrackType.Video);
-            var wasScreenShare = trackPublishedDiff && IsPublishingTrack(TrackType.ScreenShare);
-            var wasScreenShareAudio = trackPublishedDiff && IsPublishingTrack(TrackType.ScreenShareAudio);
+            var wasAudio = !IsLocalParticipant && IsPublishingTrack(TrackType.Audio);
+            var wasVideo = !IsLocalParticipant && IsPublishingTrack(TrackType.Video);
+            var wasScreenShare = !IsLocalParticipant && IsPublishingTrack(TrackType.ScreenShare);
+            var wasScreenShareAudio = !IsLocalParticipant && IsPublishingTrack(TrackType.ScreenShareAudio);
 
             ApplySfuParticipantFields(dto, includeRealtimeMediaState);
 
+            var isRemote = !IsLocalParticipant;
             var hasReceivedTracks = _audioTrack != null || _videoTrack != null || _screenShareTrack != null ||
                                     _screenShareAudioTrack != null;
-            var shouldSyncTracks = !IsLocalParticipant && (trackPublishedDiff || hasReceivedTracks);
+            var shouldSyncTracks = isRemote && (hasReceivedTracks || _pausedTracks.Count > 0);
             _hasPendingVideoUnpublishSync = shouldSyncTracks && !IsPublishingTrack(TrackType.Video) &&
                                             (wasVideo || _videoTrack != null);
 
@@ -369,7 +369,7 @@ namespace StreamVideo.Core.StatefulModels
                 nextIsSpeaking: dto.IsSpeaking,
                 nextAudioLevel: dto.AudioLevel);
 
-            if (!trackPublishedDiff || IsLocalParticipant)
+            if (!isRemote)
             {
                 return false;
             }
@@ -456,7 +456,6 @@ namespace StreamVideo.Core.StatefulModels
             Name = dto.Name;
             Image = dto.Image;
             _roles.TryReplaceValuesFromDto(dto.Roles);
-            _hasAppliedSfuSnapshot = true;
         }
 
         internal void ApplyRemoteTrackPublished(TrackType type, Participant participantSfuDto)
@@ -773,7 +772,6 @@ namespace StreamVideo.Core.StatefulModels
         private readonly List<TrackType> _publishedTracks = new List<TrackType>();
         private readonly HashSet<TrackType> _pausedTracks = new HashSet<TrackType>();
         private readonly List<string> _roles = new List<string>();
-        private bool _hasAppliedSfuSnapshot;
         private bool _hasPendingVideoUnpublishSync;
         private float _audioLevel;
         private bool _isSpeaking;

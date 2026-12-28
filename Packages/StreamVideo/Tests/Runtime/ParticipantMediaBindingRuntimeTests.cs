@@ -124,10 +124,17 @@ namespace StreamVideo.Tests.Runtime
             Assert.That(localParticipant, Is.Not.Null, "Local participant should exist after joining call.");
 
             var host = new GameObject("ParticipantMediaBindingRuntimeTests.Local");
-            var rawImage = host.AddComponent<RawImage>();
-            var audioSource = host.AddComponent<AudioSource>();
             try
             {
+                host.SetActive(false);
+                var rawImage = host.AddComponent<RawImage>();
+                var audioSource = host.AddComponent<AudioSource>();
+                audioSource.playOnAwake = false;
+                host.SetActive(true);
+
+                Assert.That(audioSource.isPlaying, Is.False,
+                    "Precondition: local AudioSource with playOnAwake disabled must not be playing before binding.");
+
                 using var videoBinding = localParticipant.SetVideoRenderTarget(rawImage);
                 using var audioBinding = localParticipant.SetAudioSourceTarget(audioSource);
 

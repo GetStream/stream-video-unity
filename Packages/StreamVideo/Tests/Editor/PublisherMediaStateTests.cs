@@ -1526,10 +1526,9 @@ namespace StreamVideo.Tests.Editor
             Assert.That(HasDetachedVideoTrack(remote.SessionId), Is.True,
                 "Precondition: live detached track is retained after unsubscribe.");
 
-            // Simulate WebRTC ending the native track while unsubscribed.
-            media.Stop();
-            Assert.That(media.ReadyState, Is.EqualTo(TrackState.Ended),
-                "Precondition: stopped native track must report TrackState.Ended.");
+            // Dispose the native track while unsubscribed so IsLiveVideoTrack treats it as no longer live
+            // (RenderTexture-backed sending tracks keep ReadyState.Live on Stop() in com.unity.webrtc).
+            media.Dispose();
 
             var trackAddedCount = 0;
             remote.TrackAdded += (_, _) => trackAddedCount++;
@@ -1588,32 +1587,53 @@ namespace StreamVideo.Tests.Editor
                 ShouldRetry = true
             });
 
+            var failingGate = _harness.Sfu.GateNextUpdateSubscriptions();
+            var retryGate = _harness.Sfu.GateNextUpdateSubscriptions();
             var sentBeforeRepublish = _harness.Sfu.UpdateSubscriptionsRequests.Count;
-            _harness.Sfu.EnqueueEvent(new SfuEvent
+            try
             {
-                TrackPublished = new TrackPublished
+                _harness.Sfu.EnqueueEvent(new SfuEvent
                 {
-                    UserId = remote.UserId,
-                    SessionId = remote.SessionId,
-                    Type = SfuTrackType.Video
+                    TrackPublished = new TrackPublished
+                    {
+                        UserId = remote.UserId,
+                        SessionId = remote.SessionId,
+                        Type = SfuTrackType.Video
+                    }
+                });
+                await _harness.SettleAsync();
+                if (_harness.Sfu.UpdateSubscriptionsRequests.Count == sentBeforeRepublish)
+                {
+                    await _harness.AdvanceSecondsAsync(0.2);
                 }
-            });
+
+                Assert.That(_harness.Sfu.UpdateSubscriptionsRequests.Count, Is.EqualTo(sentBeforeRepublish + 1),
+                    "First failing re-subscribe RPC should now be in flight.");
+
+                failingGate.TrySetResult(true);
+                await _harness.SettleAsync();
+
+                Assert.That(_harness.Sfu.UpdateSubscriptionsRequests.Count, Is.EqualTo(sentBeforeRepublish + 1),
+                    "Retry should not fire before the debounce interval elapses.");
+                Assert.That(remote.VideoTrack, Is.Null,
+                    "VideoTrack must remain null when the re-subscribe RPC fails on an unsubscribed track.");
+                Assert.That(trackAddedCount, Is.EqualTo(0),
+                    "Failed re-subscribe RPC must not raise TrackAdded.");
+                Assert.That(GetDetachedVideoTrackUnsubscribedOnSfu(remote.SessionId), Is.True,
+                    "Failed re-subscribe RPC must keep UnsubscribedOnSfu true.");
+
+                // Next debounce tick starts the retry RPC.
+                await _harness.AdvanceSecondsAsync(0.2);
+                Assert.That(_harness.Sfu.UpdateSubscriptionsRequests.Count, Is.EqualTo(sentBeforeRepublish + 2),
+                    "A retry UpdateSubscriptions RPC should start after the failing attempt.");
+            }
+            finally
+            {
+                failingGate.TrySetResult(true);
+                retryGate.TrySetResult(true);
+            }
+
             await _harness.SettleAsync();
-            await _harness.AdvanceSecondsAsync(0.2);
-
-            Assert.That(_harness.Sfu.UpdateSubscriptionsRequests.Count, Is.EqualTo(sentBeforeRepublish + 1),
-                "First failing re-subscribe RPC should have been attempted.");
-            Assert.That(remote.VideoTrack, Is.Null,
-                "VideoTrack must remain null when the re-subscribe RPC fails on an unsubscribed track.");
-            Assert.That(trackAddedCount, Is.EqualTo(0),
-                "Failed re-subscribe RPC must not raise TrackAdded.");
-            Assert.That(GetDetachedVideoTrackUnsubscribedOnSfu(remote.SessionId), Is.True,
-                "Failed re-subscribe RPC must keep UnsubscribedOnSfu true.");
-
-            // Next debounce tick retries and succeeds.
-            await _harness.AdvanceSecondsAsync(0.2);
-            Assert.That(_harness.Sfu.UpdateSubscriptionsRequests.Count, Is.GreaterThanOrEqualTo(sentBeforeRepublish + 2),
-                "A retry UpdateSubscriptions RPC should run after the error.");
             Assert.That(remote.VideoTrack, Is.Not.Null,
                 "VideoTrack must recover once the retried re-subscribe RPC succeeds.");
             Assert.That(trackAddedCount, Is.EqualTo(1),

@@ -50,6 +50,8 @@ namespace StreamVideo.Core.StatefulModels
         protected ICacheRepository<TStatefulModel> Repository { get; }
         protected StreamCustomData InternalCustomData { get; }
 
+        protected bool IsHandleValid => !Client.IsDisposed && Client.SessionGeneration == _sessionGeneration;
+
         protected void ThrowIfHandleInvalid() => Client.ThrowIfHandleInvalid(_sessionGeneration);
 
         protected void LoadCustomData(Dictionary<string, object> customData)

@@ -45,16 +45,9 @@ namespace StreamVideo.Core
     public enum DisconnectReason
     {
         /// <summary>
-        /// SFU server disconnected
-        /// </summary>
-        SfuWsDisconnected,
-
-        /// <summary>
-        /// 
+        /// Coordinator WebSocket disconnected.
         /// </summary>
         CoordinatorWsDisconnected,
-
-        VideoServerDisconnected,
     }
 
     /// <summary>
@@ -247,6 +240,7 @@ namespace StreamVideo.Core
             }
 
             ClearWatchedCalls();
+            Interlocked.Increment(ref _handleSessionGeneration);
             ReleaseAllParticipantMediaBindings();
             _cache.Clear();
             LocalUser = null;
@@ -514,6 +508,7 @@ namespace StreamVideo.Core
             }
             finally
             {
+                Interlocked.Increment(ref _handleSessionGeneration);
                 ReleaseAllParticipantMediaBindings();
                 _cache.Clear();
                 LocalUser = null;
@@ -569,6 +564,7 @@ namespace StreamVideo.Core
             CallSort sort = null, int limit = 25, string prev = null, string next = null)
         {
             ThrowIfDisposed();
+            var sessionGeneration = Volatile.Read(ref _watchSessionGeneration);
             var request = new QueryCallsRequestInternalDTO
             {
                 FilterConditions = FieldFilterRule.BuildFilterConditions(filters),
@@ -580,6 +576,11 @@ namespace StreamVideo.Core
             };
 
             var response = await InternalLowLevelClient.InternalVideoClientApi.QueryCallsAsync(request);
+            if (sessionGeneration != Volatile.Read(ref _watchSessionGeneration) || Volatile.Read(ref _disposed) != 0)
+            {
+                return new QueryCallsResult();
+            }
+
             if (response == null || response.Calls == null || response.Calls.Count == 0)
             {
                 return new QueryCallsResult(null, next: response?.Next, prev: response?.Prev);
@@ -697,14 +698,14 @@ namespace StreamVideo.Core
         string IInternalStreamVideoClient.LocalUserId
             => LocalUser?.Id ?? ((IAuthProvider)InternalLowLevelClient)?.UserId;
 
-        int IInternalStreamVideoClient.SessionGeneration => Volatile.Read(ref _watchSessionGeneration);
+        int IInternalStreamVideoClient.SessionGeneration => Volatile.Read(ref _handleSessionGeneration);
 
         bool IInternalStreamVideoClient.IsDisposed => Volatile.Read(ref _disposed) != 0;
 
         void IInternalStreamVideoClient.ThrowIfHandleInvalid(int handleSessionGeneration)
         {
             ThrowIfDisposed();
-            if (handleSessionGeneration != Volatile.Read(ref _watchSessionGeneration))
+            if (handleSessionGeneration != Volatile.Read(ref _handleSessionGeneration))
             {
                 throw new InvalidOperationException(
                     "This handle belongs to a previous client session and is no longer valid.");
@@ -847,6 +848,7 @@ namespace StreamVideo.Core
         private readonly ICache _cache;
         private readonly HashSet<string> _watchedCallCids = new HashSet<string>();
         private int _watchSessionGeneration;
+        private int _handleSessionGeneration;
         private int _watchConnectionGeneration;
         private string _lastConnectedConnectionId;
 
@@ -1402,6 +1404,7 @@ namespace StreamVideo.Core
             if (hasPreviousUser && (authProvider.UserId != userId || authProvider.ApiKey != apiKey))
             {
                 ClearWatchedCalls();
+                Interlocked.Increment(ref _handleSessionGeneration);
                 ReleaseAllParticipantMediaBindings();
                 _cache.Clear();
                 LocalUser = null;

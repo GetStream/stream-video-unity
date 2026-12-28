@@ -61,14 +61,21 @@ namespace StreamVideo.Core.State
                 throw new ArgumentNullException(nameof(data));
             }
 
-            var snapshots = new Dictionary<string, KeyRollbackSnapshot>();
-            foreach (var (key, value) in data)
+            var entries = new List<(string key, object value)>();
+            foreach (var entry in data)
             {
-                if (key == null)
+                if (entry.key == null)
                 {
                     throw new ArgumentException("Custom data key cannot be null.", nameof(data));
                 }
 
+                entries.Add(entry);
+            }
+
+            var snapshots = new Dictionary<string, KeyRollbackSnapshot>(entries.Count);
+            for (var i = 0; i < entries.Count; i++)
+            {
+                var (key, value) = entries[i];
                 if (!snapshots.TryGetValue(key, out var existingSnapshot))
                 {
                     var existed = _customData.TryGetValue(key, out var previousValue);

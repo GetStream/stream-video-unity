@@ -4804,7 +4804,8 @@ namespace StreamVideo.Core.LowLevelClient
         }
 
         private StreamVideoCallParticipant FindParticipantByTrackPrefix(string trackPrefix)
-            => (StreamVideoCallParticipant)ActiveCall?.Participants
+            => ActiveCall?.Participants
+                .OfType<StreamVideoCallParticipant>()
                 .SingleOrDefault(p => p.TrackLookupPrefix == trackPrefix);
 
         protected virtual bool BindSubscriberStream(StreamVideoCallParticipant participant, string trackTypeKey,
@@ -4875,6 +4876,7 @@ namespace StreamVideo.Core.LowLevelClient
                 mediaStream));
 
             var awaitingPrefixSessionIds = ActiveCall.Participants
+                .OfType<StreamVideoCallParticipant>()
                 .Where(p => !p.IsLocalParticipant && string.IsNullOrEmpty(p.TrackLookupPrefix))
                 .Select(p => p.SessionId)
                 .ToList();

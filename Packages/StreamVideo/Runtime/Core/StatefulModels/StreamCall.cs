@@ -493,6 +493,11 @@ namespace StreamVideo.Core.StatefulModels
             };
 
             var response = await LowLevelClient.InternalVideoClientApi.QueryMembersAsync(request);
+            if (!IsHandleValid)
+            {
+                return new QueryMembersResult();
+            }
+
             if (response == null || response.Members == null || response.Members.Count == 0)
             {
                 return new QueryMembersResult(null, next: response?.Next, prev: response?.Prev);
@@ -696,6 +701,7 @@ namespace StreamVideo.Core.StatefulModels
             }
             else if (!IsActiveCall || dto.EndedAt.HasValue || (Session != null && Session.EndedAt.HasValue))
             {
+                ReleaseSessionParticipantState(Session);
                 Session = null;
             }
             Settings = cache.TryUpdateOrCreateFromDto(Settings, dto.Settings, () => new CallSettings());
@@ -809,6 +815,25 @@ namespace StreamVideo.Core.StatefulModels
         internal void DetachBackgroundFilterEvents()
         {
             _backgroundFilterPerformanceChanged.Detach();
+        }
+
+        private static void ReleaseSessionParticipantState(CallSession session)
+        {
+            var participants = session?.Participants;
+            if (participants == null)
+            {
+                return;
+            }
+
+            for (var i = 0; i < participants.Count; i++)
+            {
+                if (participants[i] is StreamVideoCallParticipant p)
+                {
+                    p.ReleaseMediaBindings();
+                    p.SetIsPinned(false);
+                    p.IsDominantSpeaker = false;
+                }
+            }
         }
 
         internal void ResetSessionStateForLeave()

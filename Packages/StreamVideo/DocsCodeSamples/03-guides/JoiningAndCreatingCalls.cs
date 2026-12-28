@@ -68,9 +68,8 @@ namespace StreamVideoDocsCodeSamples._03_guides
 
             var members = result.Members;
 
-            // In 1.0, Next and Prev are swapped on QueryMembersResult.
-            var nextPageCursor = result.Prev;
-            var prevPageCursor = result.Next;
+            var nextPageCursor = result.Next;
+            var prevPageCursor = result.Prev;
             var nextPage = await streamCall.QueryMembersAsync(filters, sort, limit: 25, next: nextPageCursor);
             Debug.Log($"{members.Count} {prevPageCursor} {nextPage.Members.Count}");
         }

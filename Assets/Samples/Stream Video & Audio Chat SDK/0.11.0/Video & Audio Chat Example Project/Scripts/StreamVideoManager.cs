@@ -132,13 +132,13 @@ namespace StreamVideo.ExampleProject
         }
 
         /// <summary>
-        /// Read <see cref="IStreamAudioConfig.EnableDtx"/>
+        /// Read <see cref="StreamAudioConfig.EnableDtx"/>
         /// </summary>
         /// <param name="value"></param>
         public void SetAudioDtx(bool value) => _clientConfig.Audio.EnableDtx = value;
 
         /// <summary>
-        /// Read <see cref="IStreamAudioConfig.EnableRed"/>
+        /// Read <see cref="StreamAudioConfig.EnableRed"/>
         /// </summary>
         public void SetAudioREDundancyEncoding(bool value) => _clientConfig.Audio.EnableRed = value;
 

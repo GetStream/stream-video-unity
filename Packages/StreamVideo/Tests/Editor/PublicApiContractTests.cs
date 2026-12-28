@@ -167,6 +167,35 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_set_many_async_has_null_key_after_valid_key_expect_no_partial_mutation()
+        {
+            var syncCalls = 0;
+            var data = new StreamCustomData(_serializer, () =>
+            {
+                syncCalls++;
+                return Task.CompletedTask;
+            });
+            data.ReplaceAllWith(new Dictionary<string, object>
+            {
+                ["existing"] = "original",
+            });
+
+            Assert.ThrowsAsync<ArgumentException>(async () => await data.SetManyAsync(new (string key, object value)[]
+            {
+                ("existing", "mutated"),
+                ("brand_new", 123),
+                (null, "invalid"),
+            }), "SetManyAsync must throw ArgumentException when any entry has a null key.");
+
+            Assert.That(syncCalls, Is.EqualTo(0),
+                "Server sync callback must not run when SetManyAsync input validation fails.");
+            Assert.That(data.Get<string>("existing"), Is.EqualTo("original"),
+                "Existing keys must not be partially mutated when a later entry has a null key.");
+            Assert.That(data.ContainsKey("brand_new"), Is.False,
+                "New keys must not be partially inserted when a later entry has a null key.");
+        }
+
+        [Test]
         public void When_call_member_has_null_custom_dto_expect_non_null_empty_read_only_dictionary()
         {
             var member = new CallMember();
@@ -288,6 +317,61 @@ namespace StreamVideo.Tests.Editor
             });
             Assert.That(activeCall.Session, Is.Null,
                 "UpdateFromDto with dto.Session == null and EndedAt set must clear Session.");
+        }
+
+        [Test]
+        public void When_call_ended_dto_clears_session_expect_participant_pin_and_speaker_state_released()
+        {
+            using var env = new ContractClientHarness("user-1");
+            var activeCall = env.Cache.TryCreateOrUpdate(new CallResponseInternalDTO
+            {
+                Cid = "default:ended-cleanup",
+                Id = "ended-cleanup",
+                Type = "default",
+                Custom = new Dictionary<string, object>(),
+                Session = new CallSessionResponseInternalDTO
+                {
+                    Id = "sess-ended-cleanup",
+                    Participants = new List<CallParticipantResponseInternalDTO>
+                    {
+                        new CallParticipantResponseInternalDTO
+                        {
+                            UserSessionId = "p-sess-1",
+                            Role = "user",
+                            User = new UserResponseInternalDTO
+                            {
+                                Id = "remote-1",
+                                Name = "Remote One",
+                                Custom = new Dictionary<string, object>(),
+                            },
+                        },
+                    },
+                },
+            });
+
+            env.RtcSession.ActiveCall = activeCall;
+            env.RtcSession.CallState = CallingState.Joined;
+
+            var participant = (StreamVideoCallParticipant)activeCall.Participants[0];
+            participant.SetIsPinned(true);
+            participant.IsDominantSpeaker = true;
+
+            env.Cache.TryCreateOrUpdate(new CallResponseInternalDTO
+            {
+                Cid = activeCall.Cid,
+                Id = activeCall.Id,
+                Type = "default",
+                Session = null,
+                EndedAt = DateTimeOffset.UtcNow,
+                Custom = new Dictionary<string, object>(),
+            });
+
+            Assert.That(activeCall.Session, Is.Null,
+                "Ended call DTO with null Session must clear Session.");
+            Assert.That(participant.IsPinned, Is.False,
+                "Clearing Session on call.ended must reset participant IsPinned state.");
+            Assert.That(participant.IsDominantSpeaker, Is.False,
+                "Clearing Session on call.ended must reset participant IsDominantSpeaker state.");
         }
 
         [Test]
@@ -527,14 +611,24 @@ namespace StreamVideo.Tests.Editor
             // 4. ClientDisconnected via DisconnectAsync
             using (var harness = new RtcSessionRecoveryHarness())
             {
-                await harness.ConnectAndJoinAsync("call-client-dc");
+                var joinedCall = await harness.ConnectAndJoinAsync("call-client-dc");
                 CallLeaveReason? reason = null;
+                var handleValidInCallLeaving = false;
+                harness.Client.CallLeaving += leavingCall =>
+                {
+                    leavingCall.SetBackgroundFilter(null);
+                    handleValidInCallLeaving = true;
+                };
                 harness.Client.CallLeft += (_, r) => reason = r;
 
                 await harness.Client.DisconnectAsync();
 
+                Assert.That(handleValidInCallLeaving, Is.True,
+                    "Active call handle must remain valid inside CallLeaving handlers raised during DisconnectAsync.");
                 Assert.That(reason, Is.EqualTo(CallLeaveReason.ClientDisconnected),
                     "DisconnectAsync while in a call must propagate CallLeaveReason.ClientDisconnected.");
+                Assert.Throws<InvalidOperationException>(() => joinedCall.LeaveAsync(),
+                    "Active call handle must be invalidated once DisconnectAsync finishes.");
             }
         }
 
@@ -920,6 +1014,82 @@ namespace StreamVideo.Tests.Editor
                 "QueryMembersResult.Prev must match response.Prev (not swapped).");
         }
 
+        [UnityTest]
+        public IEnumerator When_stale_query_calls_or_query_members_completes_after_disconnect_expect_cache_not_polluted()
+            => When_stale_query_calls_or_query_members_completes_after_disconnect_expect_cache_not_polluted_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_stale_query_calls_or_query_members_completes_after_disconnect_expect_cache_not_polluted_Async()
+        {
+            using var env = new ContractClientHarness("user-1");
+            await env.ConnectAsync("user-1");
+
+            var staleCallsTcs = new TaskCompletionSource<HttpResponse>();
+            env.NextHttpResponseTask = staleCallsTcs.Task;
+            var staleCallsTask = env.Client.QueryCallsAsync();
+
+            await env.Client.DisconnectAsync();
+
+            staleCallsTcs.SetResult(new HttpResponse(true, 200, _serializer.Serialize(
+                new QueryCallsResponseInternalDTO
+                {
+                    Next = "stale-next",
+                    Calls = new List<CallStateResponseFieldsInternalDTO>
+                    {
+                        new CallStateResponseFieldsInternalDTO
+                        {
+                            Call = new CallResponseInternalDTO
+                            {
+                                Cid = "default:stale-q",
+                                Id = "stale-q",
+                                Type = "default",
+                                Custom = new Dictionary<string, object>(),
+                            },
+                        },
+                    },
+                })));
+
+            var staleCallsResult = await staleCallsTask;
+            Assert.That(staleCallsResult.Calls, Is.Empty,
+                "Stale QueryCallsAsync completing after DisconnectAsync must return an empty result.");
+            Assert.That(env.Cache.Calls.AllItems, Is.Empty,
+                "Stale QueryCallsAsync completing after DisconnectAsync must not populate the cache.");
+
+            await env.ConnectAsync("user-1");
+            var call = env.CreateCachedCall("default", "members-call", createdById: "user-1", withSession: false);
+
+            var staleMembersTcs = new TaskCompletionSource<HttpResponse>();
+            env.NextHttpResponseTask = staleMembersTcs.Task;
+            var staleMembersTask = call.QueryMembersAsync();
+
+            await env.Client.DisconnectAsync();
+
+            staleMembersTcs.SetResult(new HttpResponse(true, 200, _serializer.Serialize(
+                new QueryCallMembersResponseInternalDTO
+                {
+                    Members = new List<MemberResponseInternalDTO>
+                    {
+                        new MemberResponseInternalDTO
+                        {
+                            UserId = "stale-member-user",
+                            Role = "user",
+                            User = new UserResponseInternalDTO
+                            {
+                                Id = "stale-member-user",
+                                Name = "Stale Member",
+                                Custom = new Dictionary<string, object>(),
+                            },
+                        },
+                    },
+                })));
+
+            var staleMembersResult = await staleMembersTask;
+            Assert.That(staleMembersResult.Members, Is.Empty,
+                "Stale QueryMembersAsync completing after DisconnectAsync must return an empty result.");
+            Assert.That(env.Cache.Users.TryGet("stale-member-user", out _), Is.False,
+                "Stale QueryMembersAsync completing after DisconnectAsync must not populate the user cache.");
+        }
+
         #endregion
 
         #region T10 — Public API Surface & Leaks
@@ -946,6 +1116,11 @@ namespace StreamVideo.Tests.Editor
             var defaultProp = typeof(StreamClientConfig).GetProperty(nameof(StreamClientConfig.Default));
             Assert.That(defaultProp.SetMethod, Is.Null,
                 "StreamClientConfig.Default must not have a public setter.");
+            Assert.That(StreamClientConfig.Default, Is.SameAs(StreamClientConfig.Default),
+                "StreamClientConfig.Default must return a stable cached default instance.");
+            Assert.That(Enum.GetValues(typeof(DisconnectReason)),
+                Is.EqualTo(new[] { DisconnectReason.CoordinatorWsDisconnected }),
+                "DisconnectReason must only expose CoordinatorWsDisconnected.");
 
             Assert.That(typeof(CallingState).IsPublic, Is.False, "CallingState must be internal.");
             Assert.That(typeof(CallingStateChangedHandler).IsPublic, Is.False, "CallingStateChangedHandler must be internal.");
@@ -1015,6 +1190,7 @@ namespace StreamVideo.Tests.Editor
             public RtcSession RtcSession { get; }
             public ICache Cache { get; }
             public string LastRequestBody { get; private set; }
+            public Task<HttpResponse> NextHttpResponseTask { get; set; }
 
             public ContractClientHarness(string defaultUserId)
             {
@@ -1078,6 +1254,13 @@ namespace StreamVideo.Tests.Editor
                     .Returns(call =>
                     {
                         LastRequestBody = call.ArgAt<object>(2)?.ToString();
+                        if (NextHttpResponseTask != null)
+                        {
+                            var pending = NextHttpResponseTask;
+                            NextHttpResponseTask = null;
+                            return pending;
+                        }
+
                         var response = _nextHttpResponse ?? new HttpResponse(true, 200, "{}");
                         _nextHttpResponse = null;
                         return Task.FromResult(response);

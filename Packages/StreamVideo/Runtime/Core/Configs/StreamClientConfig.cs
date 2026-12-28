@@ -6,9 +6,10 @@
     public sealed class StreamClientConfig
     {
         /// <summary>
-        /// Creates a new default client configuration.
+        /// Default client configuration used when no configuration is passed to
+        /// <see cref="StreamVideoClient.CreateDefaultClient"/>.
         /// </summary>
-        public static StreamClientConfig Default => new StreamClientConfig();
+        public static StreamClientConfig Default { get; } = new StreamClientConfig();
 
         /// <summary>
         /// What type of logs are being emitted. Available options:

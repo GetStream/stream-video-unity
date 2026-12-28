@@ -124,6 +124,17 @@ namespace StreamVideo.Tests.Editor
                     Substitute.For<ICacheRepository<StreamVideoCallParticipant>>(),
                     context);
 
+                var initialDto = new Participant
+                {
+                    SessionId = "remote-session",
+                    UserId = "remote-user",
+                    ConnectionQuality = SfuConnectionQuality.Poor
+                };
+                ((IUpdateableFrom<Participant, StreamVideoCallParticipant>)remote)
+                    .UpdateFromDto(initialDto, Substitute.For<ICache>());
+                Assert.That(remote.ConnectionQuality, Is.EqualTo(PublicConnectionQuality.Poor),
+                    "Precondition: ConnectionQuality must start non-Unspecified before testing unknown DTO mapping.");
+
                 var dto = new Participant
                 {
                     SessionId = "remote-session",
@@ -138,7 +149,18 @@ namespace StreamVideo.Tests.Editor
                     "Updating a participant from a DTO with unknown SFU enums must not throw.");
 
                 Assert.That(remote.ConnectionQuality, Is.EqualTo(PublicConnectionQuality.Unspecified),
-                    "Unknown ConnectionQuality in Participant DTO must map to ConnectionQuality.Unspecified.");
+                    "Unknown ConnectionQuality in Participant DTO must overwrite previous quality with ConnectionQuality.Unspecified.");
+                Assert.That(remote.PublishedTracks, Is.EqualTo(new[] { PublishTrackType.Unspecified }),
+                    "Unknown PublishedTracks entry in Participant DTO must map to TrackType.Unspecified.");
+
+                remote.UpdateFromSfu(new ConnectionQualityInfo
+                {
+                    SessionId = "remote-session",
+                    UserId = "remote-user",
+                    ConnectionQuality = SfuConnectionQuality.Good
+                });
+                Assert.That(remote.ConnectionQuality, Is.EqualTo(PublicConnectionQuality.Good),
+                    "Precondition: ConnectionQuality must be non-Unspecified before testing unknown ConnectionQualityInfo mapping.");
 
                 Assert.DoesNotThrow(() =>
                     remote.UpdateFromSfu(new ConnectionQualityInfo
@@ -150,7 +172,7 @@ namespace StreamVideo.Tests.Editor
                     "Updating connection quality from an unknown SFU ConnectionQualityInfo value must not throw.");
 
                 Assert.That(remote.ConnectionQuality, Is.EqualTo(PublicConnectionQuality.Unspecified),
-                    "Unknown ConnectionQuality in ConnectionQualityInfo must map to ConnectionQuality.Unspecified.");
+                    "Unknown ConnectionQuality in ConnectionQualityInfo must overwrite previous quality with ConnectionQuality.Unspecified.");
 
                 AddParticipant(call, remote);
                 session.ActiveCall = call;
@@ -164,6 +186,19 @@ namespace StreamVideo.Tests.Editor
                 var desiredTracks = (List<TrackSubscriptionDetails>)getDesiredTracksMethod.Invoke(session, null);
                 Assert.That(desiredTracks, Is.Empty,
                     "Unknown published track types must be ignored and never added to subscription requests.");
+
+                dto.PublishedTracks.Add(SfuTrackType.ScreenShare);
+                ((IUpdateableFrom<Participant, StreamVideoCallParticipant>)remote)
+                    .UpdateFromDto(dto, Substitute.For<ICache>());
+                Assert.That(remote.PublishedTracks,
+                    Is.EqualTo(new[] { PublishTrackType.Unspecified, PublishTrackType.ScreenShare }),
+                    "Participant PublishedTracks must retain both mapped unknown and known track types.");
+
+                var mixedDesiredTracks = (List<TrackSubscriptionDetails>)getDesiredTracksMethod.Invoke(session, null);
+                Assert.That(mixedDesiredTracks.Count, Is.EqualTo(1),
+                    "Subscription selection must subscribe only the known track and ignore TrackType.Unspecified.");
+                Assert.That(mixedDesiredTracks[0].TrackType, Is.EqualTo(SfuTrackType.ScreenShare),
+                    "Known ScreenShare track must still be selected alongside an unknown published track.");
             }
         }
 

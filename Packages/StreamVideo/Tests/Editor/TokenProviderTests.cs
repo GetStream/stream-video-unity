@@ -88,6 +88,21 @@ namespace StreamVideo.Tests.Editor
             => When_unity_web_request_http_client_called_with_cancelled_token_expect_operation_canceled_Async()
                 .RunAsIEnumerator(ignoreFailingMessages: true);
 
+        [UnityTest]
+        public IEnumerator When_connect_with_token_provider_cancelled_before_fetch_expect_operation_canceled()
+            => When_connect_with_token_provider_cancelled_before_fetch_expect_operation_canceled_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_connect_with_token_provider_cancelled_mid_fetch_expect_operation_canceled()
+            => When_connect_with_token_provider_cancelled_mid_fetch_expect_operation_canceled_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
+        [UnityTest]
+        public IEnumerator When_token_provider_throws_operation_canceled_without_caller_cancel_expect_token_provider_exception()
+            => When_token_provider_throws_operation_canceled_without_caller_cancel_expect_token_provider_exception_Async()
+                .RunAsIEnumerator(ignoreFailingMessages: true);
+
         private async Task When_connecting_with_token_provider_expect_provider_token_used_and_connected_raised_Async()
         {
             var tokenProvider = new FakeTokenProvider();
@@ -346,6 +361,88 @@ namespace StreamVideo.Tests.Editor
                 {
                 }
             }
+        }
+
+        private async Task When_connect_with_token_provider_cancelled_before_fetch_expect_operation_canceled_Async()
+        {
+            var httpClient = Substitute.For<IHttpClient>();
+            var provider = new TokenProvider(httpClient, userId => new Uri("https://example.com/token?user=" + userId));
+
+            using (var cts = new CancellationTokenSource())
+            {
+                cts.Cancel();
+
+                try
+                {
+                    await _harness.Client.ConnectUserAsync("test-api-key", "user-1", provider, cts.Token);
+                    Assert.Fail("ConnectUserAsync must throw OperationCanceledException when cancelled before token fetch.");
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }
+
+            Assert.That(_harness.Client.IsConnected, Is.False,
+                "Cancelling ConnectUserAsync before token fetch must leave the client disconnected.");
+            await httpClient.DidNotReceive().GetAsync(Arg.Any<Uri>(), Arg.Any<CancellationToken>());
+        }
+
+        private async Task When_connect_with_token_provider_cancelled_mid_fetch_expect_operation_canceled_Async()
+        {
+            var httpClient = Substitute.For<IHttpClient>();
+            var requestStarted = new TaskCompletionSource<bool>();
+            var pendingResponse = new TaskCompletionSource<HttpResponse>();
+
+            httpClient.GetAsync(Arg.Any<Uri>(), Arg.Any<CancellationToken>())
+                .Returns(callInfo =>
+                {
+                    var ct = callInfo.Arg<CancellationToken>();
+                    requestStarted.TrySetResult(true);
+                    ct.Register(() => pendingResponse.TrySetCanceled(ct));
+                    return pendingResponse.Task;
+                });
+
+            var provider = new TokenProvider(httpClient, userId => new Uri("https://example.com/token?user=" + userId));
+
+            using (var cts = new CancellationTokenSource())
+            {
+                var connectTask = _harness.Client.ConnectUserAsync("test-api-key", "user-1", provider, cts.Token);
+                await requestStarted.Task;
+
+                cts.Cancel();
+
+                try
+                {
+                    await connectTask;
+                    Assert.Fail("ConnectUserAsync must throw OperationCanceledException when cancelled during token fetch.");
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }
+
+            Assert.That(_harness.Client.IsConnected, Is.False,
+                "Cancelling ConnectUserAsync mid token fetch must leave the client disconnected.");
+        }
+
+        private async Task When_token_provider_throws_operation_canceled_without_caller_cancel_expect_token_provider_exception_Async()
+        {
+            var providerTimeout = new TaskCanceledException("Internal provider timeout");
+            var tokenProvider = new FakeTokenProvider(_ => Task.FromException<string>(providerTimeout));
+
+            try
+            {
+                await _harness.Client.ConnectUserAsync("test-api-key", "user-1", tokenProvider, CancellationToken.None);
+                Assert.Fail("An internal provider cancellation without caller cancellation must fail with TokenProviderException.");
+            }
+            catch (TokenProviderException e)
+            {
+                Assert.That(e.InnerException, Is.SameAs(providerTimeout),
+                    "TokenProviderException must wrap internal provider cancellations when the caller did not cancel.");
+            }
+
+            Assert.That(_harness.Client.IsConnected, Is.False,
+                "A failed token provider call must leave the client disconnected.");
         }
 
         private bool _savedIgnoreFailingMessages;

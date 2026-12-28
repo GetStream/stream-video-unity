@@ -419,6 +419,7 @@ static void StreamEnsureNotificationObserversInstalled() {
 
             if (liveRoute >= 0 && liveRoute != s_streamOutputRoute) {
                 s_streamOutputRoute = liveRoute;
+                s_streamOutputRouteExplicit = NO;
                 StreamRecordObservedOutputRoute(liveRoute);
             }
         }];

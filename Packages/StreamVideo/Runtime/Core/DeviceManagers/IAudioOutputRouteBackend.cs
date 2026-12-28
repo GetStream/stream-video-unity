@@ -19,7 +19,7 @@ namespace StreamVideo.Core.DeviceManagers
 
         bool IsMediaHeadsetAttached { get; }
 
-        bool Apply(AudioOutputRoute route);
+        bool Apply(AudioOutputRoute route, bool isExplicit = true);
 
         bool IsRouteReady(AudioOutputRoute route);
 
@@ -52,7 +52,7 @@ namespace StreamVideo.Core.DeviceManagers
 
         public bool IsMediaHeadsetAttached => false;
 
-        public bool Apply(AudioOutputRoute route) => false;
+        public bool Apply(AudioOutputRoute route, bool isExplicit = true) => false;
 
         public bool IsRouteReady(AudioOutputRoute route) => true;
 
@@ -77,8 +77,8 @@ namespace StreamVideo.Core.DeviceManagers
 
         public bool IsMediaHeadsetAttached => NativeAudioDeviceManager.IsMediaHeadsetOutputAttached();
 
-        public bool Apply(AudioOutputRoute route)
-            => NativeAudioDeviceManager.ApplyOutputRoute((int)route);
+        public bool Apply(AudioOutputRoute route, bool isExplicit = true)
+            => NativeAudioDeviceManager.ApplyOutputRoute((int)route, isExplicit);
 
         public bool IsRouteReady(AudioOutputRoute route)
             => NativeAudioDeviceManager.IsOutputRouteReady((int)route);

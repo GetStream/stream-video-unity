@@ -769,6 +769,115 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_android_headset_disconnects_in_call_expect_next_call_with_headset_still_auto_switches()
+        {
+            var now = 0f;
+            _androidManager = CreateAndroidTimedManager(_backend, () => now, _ => Task.CompletedTask);
+            var changes = new List<(AudioOutputRoute previous, AudioOutputRoute current)>();
+            _androidManager.SelectedOutputRouteChanged += (previous, current) => changes.Add((previous, current));
+
+            // Call 1 starts with headset attached -> auto-switches to Headset.
+            _backend.HeadsetAttached = true;
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+            _androidManager.Update();
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Headset));
+            Assert.That(_backend.LastAppliedExplicit, Is.False);
+
+            // Headset disconnects mid-call -> automatic fallback to Speaker without locking explicit state.
+            _backend.HeadsetAttached = false;
+            now += StreamAudioDeviceManager.AndroidHeadsetPollIntervalSeconds;
+            _androidManager.Update();
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker));
+            Assert.That(_backend.LastAppliedExplicit, Is.False,
+                "Automatic disconnect fallback must apply Speaker as non-explicit so future auto-switch stays enabled.");
+
+            // Call 1 ends and poll resets.
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(false);
+            _androidManager.Update();
+
+            // Headset reconnects before Call 2 starts -> Call 2 must auto-switch to Headset again.
+            changes.Clear();
+            _backend.HeadsetAttached = true;
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+            _androidManager.Update();
+
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Headset),
+                "A subsequent Android call with a headset attached must still auto-switch after a previous disconnect fallback.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Headset));
+            Assert.That(_backend.LastAppliedExplicit, Is.False);
+            Assert.That(changes, Has.Count.EqualTo(1));
+            Assert.That(changes[0], Is.EqualTo((AudioOutputRoute.Speaker, AudioOutputRoute.Headset)));
+        }
+
+        [Test]
+        public void When_selecting_speaker_after_headset_disconnect_fallback_expect_explicit_speaker_applied()
+        {
+            _backend.HeadsetAttached = true;
+            _manager.SelectOutputRoute(AudioOutputRoute.Headset);
+            _routeChanges.Clear();
+
+            _backend.HeadsetAttached = false;
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker),
+                "Headset disconnect must fall back to Speaker.");
+            Assert.That(_backend.LastAppliedExplicit, Is.False,
+                "Headset disconnect fallback must apply Speaker as non-explicit.");
+            var applyCountAfterFallback = _backend.ApplyCount;
+            _routeChanges.Clear();
+
+            _manager.SelectOutputRoute(AudioOutputRoute.Speaker);
+
+            Assert.That(_backend.ApplyCount, Is.EqualTo(applyCountAfterFallback + 1),
+                "Explicitly selecting Speaker after an automatic disconnect fallback must still apply the loudspeaker force.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Speaker));
+            Assert.That(_backend.LastAppliedExplicit, Is.True);
+            Assert.That(_routeChanges, Is.Empty,
+                "Explicitly selecting Speaker when already on Speaker must not raise a duplicate event.");
+
+            _manager.SelectOutputRoute(AudioOutputRoute.Speaker);
+            Assert.That(_backend.ApplyCount, Is.EqualTo(applyCountAfterFallback + 1),
+                "A repeated explicit Speaker selection must be a no-op.");
+        }
+
+        [Test]
+        public void When_android_headset_connects_mid_call_after_explicit_speaker_expect_switch_to_headset_and_speaker_can_reapply()
+        {
+            var now = 0f;
+            _androidManager = CreateAndroidTimedManager(_backend, () => now, _ => Task.CompletedTask);
+            var changes = new List<(AudioOutputRoute previous, AudioOutputRoute current)>();
+            _androidManager.SelectedOutputRouteChanged += (previous, current) => changes.Add((previous, current));
+            _rtcSession.SetNativeAudioPlaybackOpenForTests(true);
+
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Speaker);
+            _androidManager.Update();
+            changes.Clear();
+
+            // Newly connecting a headset mid-call takes over (matching iOS NewDeviceAvailable behavior).
+            _backend.HeadsetAttached = true;
+            now += StreamAudioDeviceManager.AndroidHeadsetPollIntervalSeconds;
+            _androidManager.Update();
+
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Headset),
+                "Connecting a headset mid-call on Android must switch to Headset even after an earlier Speaker choice.");
+            Assert.That(_backend.LastAppliedExplicit, Is.False);
+            Assert.That(changes, Has.Count.EqualTo(1));
+            Assert.That(changes[0], Is.EqualTo((AudioOutputRoute.Speaker, AudioOutputRoute.Headset)));
+
+            // Choosing Speaker while the headset stays attached restores Speaker and keeps it across polls.
+            changes.Clear();
+            _androidManager.SelectOutputRoute(AudioOutputRoute.Speaker);
+            var applyCountOnSpeaker = _backend.ApplyCount;
+
+            now += StreamAudioDeviceManager.AndroidHeadsetPollIntervalSeconds;
+            _androidManager.Update();
+
+            Assert.That(_androidManager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Speaker));
+            Assert.That(_backend.ApplyCount, Is.EqualTo(applyCountOnSpeaker),
+                "Selecting Speaker while the headset stays attached must not be reverted by polling.");
+            Assert.That(changes, Has.Count.EqualTo(1));
+            Assert.That(changes[0], Is.EqualTo((AudioOutputRoute.Headset, AudioOutputRoute.Speaker)));
+        }
+
+        [Test]
         public void When_android_media_usage_mode_with_headset_connect_and_disconnect_expect_no_communication_route_and_playback_restarts()
         {
             var now = 0f;
@@ -875,11 +984,17 @@ namespace StreamVideo.Tests.Editor
             Assert.That(changes, Has.Count.EqualTo(1));
             Assert.That(changes[0], Is.EqualTo((AudioOutputRoute.Earpiece, AudioOutputRoute.Speaker)));
 
-            _androidManager.SelectOutputRoute(AudioOutputRoute.Earpiece);
+            _backend.EarpieceSupported = false;
+            _backend.HeadsetAttached = false;
+            Assert.DoesNotThrow(() => _androidManager.SelectOutputRoute(AudioOutputRoute.Earpiece),
+                "SelectOutputRoute(Earpiece) must be a no-op while Media usage mode is active even without a receiver.");
+            Assert.DoesNotThrow(() => _androidManager.SelectOutputRoute(AudioOutputRoute.Headset),
+                "SelectOutputRoute(Headset) must be a no-op while Media usage mode is active even without a headset.");
             _androidManager.ReapplySelectedOutputRoute();
             Assert.That(_backend.ApplyCount, Is.EqualTo(1),
                 "SelectOutputRoute and ReapplySelectedOutputRoute must be no-ops while Media usage mode is active.");
 
+            _backend.EarpieceSupported = true;
             _androidManager.SetAndroidAudioUsageMode(AndroidAudioUsageMode.VoiceCommunication);
             _androidManager.SelectOutputRoute(AudioOutputRoute.Earpiece);
             Assert.That(_backend.ApplyCount, Is.EqualTo(2),
@@ -940,6 +1055,48 @@ namespace StreamVideo.Tests.Editor
             Assert.That(_routeChanges, Has.Count.EqualTo(1));
             Assert.That(_routeChanges[0].previous, Is.EqualTo(AudioOutputRoute.Headset));
             Assert.That(_routeChanges[0].current, Is.EqualTo(AudioOutputRoute.Speaker));
+        }
+
+        [Test]
+        public void When_selecting_route_after_external_sync_following_explicit_selection_expect_backend_applied()
+        {
+            _manager.SelectOutputRoute(AudioOutputRoute.Speaker);
+            Assert.That(_backend.ApplyCount, Is.EqualTo(1));
+
+            _backend.HeadsetAttached = true;
+            _backend.EnqueueExternalRouteChange(AudioOutputRoute.Headset);
+            _manager.Update();
+
+            Assert.That(_manager.SelectedOutputRoute, Is.EqualTo(AudioOutputRoute.Headset));
+            _routeChanges.Clear();
+
+            // Re-selecting the externally synced route must apply to the backend without raising a duplicate event.
+            _manager.SelectOutputRoute(AudioOutputRoute.Headset);
+
+            Assert.That(_backend.ApplyCount, Is.EqualTo(2),
+                "Selecting the externally synced route must apply to the native backend instead of returning early.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Headset));
+            Assert.That(_backend.LastAppliedExplicit, Is.True);
+            Assert.That(_routeChanges, Is.Empty,
+                "Re-selecting the already reported route must not raise SelectedOutputRouteChanged.");
+
+            // Repeated explicit selection is a no-op.
+            _manager.SelectOutputRoute(AudioOutputRoute.Headset);
+            Assert.That(_backend.ApplyCount, Is.EqualTo(2));
+
+            // External disconnect back to Speaker also clears explicit state so Speaker can be explicitly forced.
+            _backend.HeadsetAttached = false;
+            _backend.EnqueueExternalRouteChange(AudioOutputRoute.Speaker);
+            _manager.Update();
+            _routeChanges.Clear();
+
+            _manager.SelectOutputRoute(AudioOutputRoute.Speaker);
+
+            Assert.That(_backend.ApplyCount, Is.EqualTo(3),
+                "Explicitly selecting Speaker after an external disconnect fallback must apply the loudspeaker force.");
+            Assert.That(_backend.LastApplied, Is.EqualTo(AudioOutputRoute.Speaker));
+            Assert.That(_backend.LastAppliedExplicit, Is.True);
+            Assert.That(_routeChanges, Is.Empty);
         }
 
         [Test]
@@ -1074,6 +1231,8 @@ namespace StreamVideo.Tests.Editor
 
             public AudioOutputRoute LastApplied { get; private set; } = AudioOutputRoute.Speaker;
 
+            public bool LastAppliedExplicit { get; private set; }
+
             public int ApplyCount { get; private set; }
 
             public int ResetCount { get; private set; }
@@ -1086,9 +1245,10 @@ namespace StreamVideo.Tests.Editor
 
             public bool IsMediaHeadsetAttached => MediaHeadsetAttached ?? HeadsetAttached;
 
-            public bool Apply(AudioOutputRoute route)
+            public bool Apply(AudioOutputRoute route, bool isExplicit = true)
             {
                 LastApplied = route;
+                LastAppliedExplicit = isExplicit;
                 ApplyCount++;
                 return ApplyReturnsChanged;
             }

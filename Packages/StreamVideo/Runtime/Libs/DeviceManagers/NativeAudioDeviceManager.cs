@@ -76,11 +76,17 @@ namespace StreamVideo.Libs.DeviceManagers
         /// Applies Speaker (0), Earpiece (1), or Headset (2) on Android and iOS players.
         /// Returns true when native routing state changed. Editor and desktop builds ignore the request.
         /// </summary>
-        public static bool ApplyOutputRoute(int route)
+        public static bool ApplyOutputRoute(int route, bool isExplicit = true)
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
             return AndroidAudioDeviceManager.ApplyOutputRoute(route);
 #elif UNITY_IOS && !UNITY_EDITOR
+            if (!isExplicit && route == 0)
+            {
+                StreamVideo.Libs.iOSAudioManagers.IOSAudioManager.ResetOutputRoute();
+                return true;
+            }
+
             StreamVideo.Libs.iOSAudioManagers.IOSAudioManager.SetOutputRoute(route);
             return true;
 #else

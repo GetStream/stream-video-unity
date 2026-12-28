@@ -304,7 +304,7 @@ namespace StreamVideo.Core.DeviceManagers
             // Default Speaker is reported before the app selects a route. The first
             // SelectOutputRoute(Speaker) still applies the loudspeaker force.
             _outputRouteExplicitlySelected = true;
-            ApplySelectedOutputRoute(route, raiseEvent: !alreadySelected, restartAndroidAudio: true);
+            ApplySelectedOutputRoute(route, raiseEvent: !alreadySelected, restartAndroidAudio: true, isExplicit: true);
         }
 
         /// <summary>
@@ -335,7 +335,7 @@ namespace StreamVideo.Core.DeviceManagers
             }
 
             if (_shouldRestartAndroidAudioAfterRouteChange()
-                && ApplyRouteToBackend(_selectedOutputRoute))
+                && ApplyRouteToBackend(_selectedOutputRoute, _outputRouteExplicitlySelected))
             {
                 RestartAndroidAudioAfterRouteChange(_selectedOutputRoute);
             }
@@ -654,6 +654,7 @@ namespace StreamVideo.Core.DeviceManagers
 
             var previous = _selectedOutputRoute;
             _selectedOutputRoute = externalRoute;
+            _outputRouteExplicitlySelected = false;
             SelectedOutputRouteChanged.SafeInvoke(previous, externalRoute, Logs);
         }
 
@@ -707,7 +708,11 @@ namespace StreamVideo.Core.DeviceManagers
                 {
                     if (!_outputRouteExplicitlySelected && _selectedOutputRoute != AudioOutputRoute.Headset)
                     {
-                        ApplySelectedOutputRoute(AudioOutputRoute.Headset, raiseEvent: true, restartAndroidAudio: true);
+                        ApplySelectedOutputRoute(
+                            AudioOutputRoute.Headset,
+                            raiseEvent: true,
+                            restartAndroidAudio: true,
+                            isExplicit: false);
                     }
                 }
                 else
@@ -734,9 +739,18 @@ namespace StreamVideo.Core.DeviceManagers
 
             if (isHeadsetAttached)
             {
+                // A newly attached headset mid-call takes over even after an earlier explicit
+                // Speaker/Earpiece choice, matching iOS AVAudioSession NewDeviceAvailable behavior.
+                // Choosing Speaker/Earpiece while the headset stays attached is preserved because
+                // isHeadsetAttached == _androidLastHeadsetAttached returns early above.
                 if (_selectedOutputRoute != AudioOutputRoute.Headset)
                 {
-                    ApplySelectedOutputRoute(AudioOutputRoute.Headset, raiseEvent: true, restartAndroidAudio: true);
+                    _outputRouteExplicitlySelected = false;
+                    ApplySelectedOutputRoute(
+                        AudioOutputRoute.Headset,
+                        raiseEvent: true,
+                        restartAndroidAudio: true,
+                        isExplicit: false);
                 }
             }
             else
@@ -755,15 +769,23 @@ namespace StreamVideo.Core.DeviceManagers
                 return false;
             }
 
-            _outputRouteExplicitlySelected = true;
-            ApplySelectedOutputRoute(AudioOutputRoute.Speaker, raiseEvent: true, restartAndroidAudio: true);
+            _outputRouteExplicitlySelected = false;
+            ApplySelectedOutputRoute(
+                AudioOutputRoute.Speaker,
+                raiseEvent: true,
+                restartAndroidAudio: true,
+                isExplicit: false);
             return true;
         }
 
-        private void ApplySelectedOutputRoute(AudioOutputRoute route, bool raiseEvent, bool restartAndroidAudio)
+        private void ApplySelectedOutputRoute(
+            AudioOutputRoute route,
+            bool raiseEvent,
+            bool restartAndroidAudio,
+            bool isExplicit)
         {
             var previous = _selectedOutputRoute;
-            var routeChanged = ApplyRouteToBackend(route);
+            var routeChanged = ApplyRouteToBackend(route, isExplicit);
             _selectedOutputRoute = route;
 
             if (restartAndroidAudio && routeChanged)
@@ -777,12 +799,12 @@ namespace StreamVideo.Core.DeviceManagers
             }
         }
 
-        private bool ApplyRouteToBackend(AudioOutputRoute route)
+        private bool ApplyRouteToBackend(AudioOutputRoute route, bool isExplicit)
         {
             _outputRouteAppliedToBackend = true;
             try
             {
-                return _outputRouteBackend.Apply(route);
+                return _outputRouteBackend.Apply(route, isExplicit);
             }
             catch (Exception e)
             {

@@ -192,13 +192,14 @@ namespace StreamVideo.Core.DeviceManagers
         }
 
         /// <summary>
-        /// Select microphone device to capture audio input. Available microphone devices are listed in <see cref="EnumerateDevices"/>.
+        /// Selects a microphone device to capture audio input and sets the requested <see cref="IsEnabled"/> state.
+        /// Available microphone devices are listed in <see cref="EnumerateDevices"/>.
         /// You can check the currently selected audio device with <see cref="DeviceManagerBase{TDeviceInfo}.SelectedDevice"/>, and
         /// get notified when the selected device changes by subscribing to <see cref="DeviceManagerBase{TDeviceInfo}.SelectedDeviceChanged"/>.
         /// Output routing uses <see cref="SelectOutputRoute"/>.
         /// </summary>
         /// <param name="device">Device to set as currently selected one. Only devices obtained via <see cref="EnumerateDevices"/> are valid</param>
-        /// <param name="enable">Should the device get enabled right away? For a microphone device, it means the audio capturing will start immediately</param>
+        /// <param name="enable">Requested enabled state. Capture starts asynchronously once a call's publisher audio track is active; ignored when capture permission is not granted.</param>
         /// <exception cref="ArgumentException">Thrown when the provided device has an invalid name</exception>
         public void SelectDevice(MicrophoneDeviceInfo device, bool enable)
         {
@@ -1127,13 +1128,22 @@ namespace StreamVideo.Core.DeviceManagers
 
         private void RaiseDeviceError(AudioDeviceError error)
         {
-            try
+            var handler = DeviceError;
+            if (handler == null)
             {
-                DeviceError?.Invoke(error);
+                return;
             }
-            catch (Exception e)
+
+            foreach (var subscriber in handler.GetInvocationList())
             {
-                Logs.Exception(e);
+                try
+                {
+                    ((AudioDeviceErrorHandler)subscriber).Invoke(error);
+                }
+                catch (Exception e)
+                {
+                    Logs.Exception(e);
+                }
             }
         }
 
@@ -1212,7 +1222,9 @@ namespace StreamVideo.Core.DeviceManagers
 
         private void OnPublisherAudioTrackIsEnabledChanged(bool isEnabled)
         {
-            // StreamTodo: refactor OnSetEnabled to Async + execute without waiting. We fire the event first for UI to be update immediately. The OnSetEnabled can be slow if it needs to start microphone
+            // IsEnabledChanged reports the requested state transition first; if capture startup fails
+            // synchronously or times out later, FailMicrophoneStart reverts IsEnabled to false (raising
+            // IsEnabledChanged(false)) and then raises DeviceError.
             IsEnabledChanged.SafeInvoke(isEnabled, Logs);
 
             UpdateAudioHandling();

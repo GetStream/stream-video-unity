@@ -314,6 +314,33 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_fallback_replacement_and_previous_camera_fail_to_start_expect_disabled_and_device_error_raised()
+        {
+            var errors = new List<VideoDeviceError>();
+            _manager.DeviceError += error => errors.Add(error);
+
+            PublishVideo();
+            var previous = InstallPlayingCamera();
+            Suspend();
+            _driver.SetDidUpdateThisFrame(previous, false);
+            Resume();
+            UpdateAt(0f);
+            UpdateAt(Window);
+
+            _driver.NextPlaySucceeds = false;
+            UpdateAt(2 * Window);
+
+            Assert.That(_manager.IsEnabled, Is.False,
+                "IsEnabled must revert to false when both replacement and fallback camera fail to play on resume.");
+            Assert.That(errors.Count, Is.EqualTo(1),
+                "Exactly one DeviceError must be raised when resume recovery fails completely.");
+            Assert.That(errors[0].Kind, Is.EqualTo(VideoDeviceErrorKind.StartFailed),
+                "Complete resume failure must report VideoDeviceErrorKind.StartFailed.");
+            Assert.That(errors[0].Device.Name, Is.EqualTo(previous.deviceName),
+                "VideoDeviceError must identify the camera that failed to resume.");
+        }
+
+        [Test]
         public void When_unsuspend_while_video_is_disabled_expect_camera_not_played_or_replaced()
         {
             var camera = InstallPlayingCamera();

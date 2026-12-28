@@ -114,11 +114,12 @@ namespace StreamVideo.Core
         {
             var factory = new StreamDependenciesFactory();
 
-            config ??= StreamClientConfig.Default;
-            var logs = factory.CreateLogger(config.LogLevel.ToLogLevel());
+            var snapshot = config?.Clone() ?? StreamClientConfig.Default;
+            var isDebugMode = snapshot.LogLevel.IsDebugEnabled();
+            var logs = factory.CreateLogger(snapshot.LogLevel.ToLogLevel());
             var applicationInfo = factory.CreateApplicationInfo();
             var coordinatorWebSocket
-                = factory.CreateWebsocketClient(logs, isDebugMode: config.LogLevel.IsDebugEnabled(), "Coordinator");
+                = factory.CreateWebsocketClient(logs, isDebugMode: isDebugMode, "Coordinator");
 
             var httpClient = factory.CreateHttpClient();
             var serializer = factory.CreateSerializer();
@@ -128,14 +129,14 @@ namespace StreamVideo.Core
             CapturePermissionRequests.NoteMainThread();
 
             var client = new StreamVideoClient(coordinatorWebSocket, SfuWebSocketFactory, httpClient,
-                serializer, timeService, networkMonitor, applicationInfo, logs, config);
+                serializer, timeService, networkMonitor, applicationInfo, logs, snapshot);
 
             gameObjectRunner?.RunClientInstance(client);
 
             return client;
 
             IWebsocketClient SfuWebSocketFactory()
-                => factory.CreateWebsocketClient(logs, isDebugMode: config.LogLevel.IsDebugEnabled(), "SFU");
+                => factory.CreateWebsocketClient(logs, isDebugMode: isDebugMode, "SFU");
         }
 
         /// <inheritdoc cref="StreamVideoLowLevelClient.CreateDeveloperAuthToken"/>
@@ -1015,10 +1016,10 @@ namespace StreamVideo.Core
             Func<StreamVideoLowLevelClient, RtcSession> rtcSessionFactory = null)
         {
             _logs = logs ?? throw new ArgumentNullException(nameof(logs));
-            _config = config ?? throw new ArgumentNullException(nameof(config));
+            _config = (config ?? throw new ArgumentNullException(nameof(config))).Clone();
 
             InternalLowLevelClient = new StreamVideoLowLevelClient(coordinatorWebSocket, webSocketFactory, httpClient,
-                serializer, timeService, networkMonitor, applicationInfo, logs, config, rtcSessionFactory);
+                serializer, timeService, networkMonitor, applicationInfo, logs, _config, rtcSessionFactory);
 
             _cache = new Cache(this, serializer, _logs);
             InternalLowLevelClient.RtcSession.SetCache(_cache);

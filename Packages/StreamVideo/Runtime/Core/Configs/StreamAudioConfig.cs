@@ -31,5 +31,15 @@
         /// SDK from adding the iOS audio background mode. A disconnected socket reconnects on resume.
         /// </summary>
         public bool SuspendAudioOnBackground { get; set; }
+
+        internal StreamAudioConfig Clone()
+        {
+            return new StreamAudioConfig
+            {
+                EnableRed = EnableRed,
+                EnableDtx = EnableDtx,
+                SuspendAudioOnBackground = SuspendAudioOnBackground,
+            };
+        }
     }
 }

@@ -43,17 +43,23 @@ namespace StreamVideo.Tests.Editor
 
             var factory = Substitute.For<ISfuWebSocketFactory>();
             factory.Create().Returns(Substitute.For<ISfuWebSocket>());
+            _sfuWebSocketFactory = factory;
 
-            _config = new StreamClientConfig();
+            CreateSession(new StreamClientConfig());
+        }
+
+        private void CreateSession(StreamClientConfig config)
+        {
+            _session?.Dispose();
 
             _session = new RetryTestableRtcSession(
-                sfuWebSocketFactory: factory,
+                sfuWebSocketFactory: _sfuWebSocketFactory,
                 httpClientFactory: _ => null,
                 logs: Substitute.For<ILogs>(),
                 serializer: Substitute.For<ISerializer>(),
                 timeService: _timeService,
                 lowLevelClient: null,
-                config: _config,
+                config: config,
                 networkMonitor: _networkMonitor
             );
             _session.SessionId.Regenerate();
@@ -241,7 +247,7 @@ namespace StreamVideo.Tests.Editor
         private async Task When_reconnect_timeout_elapses_expect_give_up_before_next_attempt_Async()
         {
             var baseTime = new DateTime(2025, 1, 1, 12, 0, 0, DateTimeKind.Utc);
-            _config.ReconnectTimeoutSeconds = 10f;
+            CreateSession(new StreamClientConfig { ReconnectTimeoutSeconds = 10f });
             _session.CallState = CallingState.Joined;
             _session._fastReconnectDeadlineSeconds = 999;
             _session.OnFastReconnectCalled = _ => _timeService.UtcNow.Returns(baseTime.AddSeconds(11));
@@ -262,7 +268,7 @@ namespace StreamVideo.Tests.Editor
         private async Task When_reconnect_timeout_is_zero_expect_no_give_up_on_elapsed_time_Async()
         {
             var baseTime = new DateTime(2025, 1, 1, 12, 0, 0, DateTimeKind.Utc);
-            _config.ReconnectTimeoutSeconds = 0f;
+            CreateSession(new StreamClientConfig { ReconnectTimeoutSeconds = 0f });
             _session.CallState = CallingState.Joined;
             _session._fastReconnectDeadlineSeconds = 999;
             _session.OnFastReconnectCalled = _ => _timeService.UtcNow.Returns(baseTime.AddHours(1));
@@ -307,7 +313,7 @@ namespace StreamVideo.Tests.Editor
 
         private ITimeService _timeService;
         private INetworkMonitor _networkMonitor;
-        private StreamClientConfig _config;
+        private ISfuWebSocketFactory _sfuWebSocketFactory;
         private RetryTestableRtcSession _session;
 
         /// <summary>

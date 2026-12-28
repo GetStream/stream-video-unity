@@ -45,8 +45,6 @@ namespace StreamVideo.Core.Exceptions
             }
         }
 
-        private static readonly StringBuilder _sb = new StringBuilder();
-
         private readonly Dictionary<string, string> _exceptionFields;
 
         private static string PrintExceptionFields(APIErrorInternalDTO apiError)
@@ -56,25 +54,24 @@ namespace StreamVideo.Core.Exceptions
                 return "None";
             }
 
-            _sb.Length = 0;
-
+            var sb = new StringBuilder();
             var count = apiError.ExceptionFields.Count;
             var index = 0;
             foreach (var keyValuePair in apiError.ExceptionFields)
             {
-                _sb.Append(keyValuePair.Key);
-                _sb.Append(": ");
-                _sb.Append(keyValuePair.Value);
+                sb.Append(keyValuePair.Key);
+                sb.Append(": ");
+                sb.Append(keyValuePair.Value);
 
                 if (index < count - 1)
                 {
-                    _sb.Append(", ");
+                    sb.Append(", ");
                 }
 
                 index++;
             }
 
-            return _sb.ToString();
+            return sb.ToString();
         }
     }
 

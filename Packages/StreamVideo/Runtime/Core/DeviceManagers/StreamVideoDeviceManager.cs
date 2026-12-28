@@ -69,7 +69,7 @@ namespace StreamVideo.Core.DeviceManagers
             _resumeCameraRecoveryPending = false;
             
             var deviceChanged = SelectedDevice != device;
-            var newInstanceNeeded = IsNewInstanceNeeded(device, requestedResolution);
+            var newInstanceNeeded = IsNewInstanceNeeded(device, requestedResolution, requestedFPS);
             
             if (_activeCamera != null && _driver.IsPlaying(_activeCamera))
             {
@@ -285,9 +285,11 @@ namespace StreamVideo.Core.DeviceManagers
 
         private bool IsNewInstanceNeeded(CameraDeviceInfo device, VideoResolution resolution, int fps = 30)
         {
-            return _activeCamera == null || _activeCamera.requestedWidth != resolution.Width ||
+            return _activeCamera == null ||
+                   _activeCamera.deviceName != device.Name ||
+                   _activeCamera.requestedWidth != resolution.Width ||
                    _activeCamera.requestedHeight != resolution.Height ||
-                   Mathf.Abs(_activeCamera.requestedFPS - fps) < 0.01f;
+                   Mathf.Abs(_activeCamera.requestedFPS - fps) >= 0.01f;
         }
         
         private static bool AreFramesEqual(IReadOnlyList<Color> frame1, IReadOnlyList<Color> frame2)

@@ -600,6 +600,10 @@ namespace StreamVideo.Core.LowLevelClient
                         $"{nameof(ITokenProvider)} returned an empty token");
                 }
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception e)
             {
                 throw new TokenProviderException(

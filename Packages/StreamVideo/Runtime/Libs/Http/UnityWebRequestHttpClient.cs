@@ -61,12 +61,12 @@ namespace StreamVideo.Libs.Http
             }
         }
 
-        //StreamTodo: add cancellationToken support that will trigger https://docs.unity3d.com/ScriptReference/Networking.UnityWebRequest.Abort.html
-        //StreamTodo: refactor to remove duplication
         private async Task<HttpResponse> SendWebRequest(Uri uri, string httpMethod,
             object optionalContent = null, ICollection<KeyValuePair<string, IEnumerable<string>>> resultHeaders = null,
             CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (optionalContent is FileWrapper fileWrapper)
             {
                 var formData = new List<IMultipartFormSection>
@@ -75,39 +75,10 @@ namespace StreamVideo.Libs.Http
                         "multipart/form-data")
                 };
 
-                var unityWebRequest = UnityWebRequest.Post(uri, formData);
-
-                unityWebRequest.downloadHandler = new DownloadHandlerBuffer();
-                unityWebRequest.timeout = 5;
-
-                foreach (var pair in _headers)
+                using (var unityWebRequest = UnityWebRequest.Post(uri, formData))
                 {
-                    unityWebRequest.SetRequestHeader(pair.Key, pair.Value);
+                    return await ExecuteWebRequestAsync(unityWebRequest, resultHeaders, cancellationToken);
                 }
-
-                var asyncOperation = unityWebRequest.SendWebRequest();
-
-                while (!asyncOperation.isDone)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    await Task.Yield();
-                }
-
-                if (unityWebRequest.result != UnityWebRequest.Result.Success)
-                {
-                    throw new Exception(unityWebRequest.error);
-                }
-
-                if (resultHeaders != null)
-                {
-                    foreach (var header in unityWebRequest.GetResponseHeaders())
-                    {
-                        resultHeaders.Add(
-                            new KeyValuePair<string, IEnumerable<string>>(header.Key, new string[] { header.Value }));
-                    }
-                }
-
-                return HttpResponse.CreateFromUnityWebRequest(unityWebRequest);
             }
 
             using (var unityWebRequest = new UnityWebRequest(uri, httpMethod))
@@ -125,38 +96,57 @@ namespace StreamVideo.Libs.Http
                         $"Not implemented support for body object type of {optionalContent.GetType()}");
                 }
 
-                unityWebRequest.downloadHandler = new DownloadHandlerBuffer();
-                unityWebRequest.timeout = 5;
+                return await ExecuteWebRequestAsync(unityWebRequest, resultHeaders, cancellationToken);
+            }
+        }
 
-                foreach (var pair in _headers)
+        private async Task<HttpResponse> ExecuteWebRequestAsync(
+            UnityWebRequest unityWebRequest,
+            ICollection<KeyValuePair<string, IEnumerable<string>>> resultHeaders,
+            CancellationToken cancellationToken)
+        {
+            unityWebRequest.downloadHandler = new DownloadHandlerBuffer();
+            unityWebRequest.timeout = 5;
+
+            foreach (var pair in _headers)
+            {
+                unityWebRequest.SetRequestHeader(pair.Key, pair.Value);
+            }
+
+            var asyncOperation = unityWebRequest.SendWebRequest();
+
+            while (!asyncOperation.isDone)
+            {
+                if (cancellationToken.IsCancellationRequested)
                 {
-                    unityWebRequest.SetRequestHeader(pair.Key, pair.Value);
-                }
-
-                var asyncOperation = unityWebRequest.SendWebRequest();
-
-                while (!asyncOperation.isDone)
-                {
+                    unityWebRequest.Abort();
                     cancellationToken.ThrowIfCancellationRequested();
-                    await Task.Yield();
                 }
 
-                if (unityWebRequest.result != UnityWebRequest.Result.Success)
-                {
-                    throw new Exception(unityWebRequest.error);
-                }
+                await Task.Yield();
+            }
 
-                if (resultHeaders != null)
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (unityWebRequest.result != UnityWebRequest.Result.Success)
+            {
+                throw new Exception(unityWebRequest.error);
+            }
+
+            if (resultHeaders != null)
+            {
+                var responseHeaders = unityWebRequest.GetResponseHeaders();
+                if (responseHeaders != null)
                 {
-                    foreach (var header in unityWebRequest.GetResponseHeaders())
+                    foreach (var header in responseHeaders)
                     {
                         resultHeaders.Add(
                             new KeyValuePair<string, IEnumerable<string>>(header.Key, new string[] { header.Value }));
                     }
                 }
-
-                return HttpResponse.CreateFromUnityWebRequest(unityWebRequest);
             }
+
+            return HttpResponse.CreateFromUnityWebRequest(unityWebRequest);
         }
     }
 }

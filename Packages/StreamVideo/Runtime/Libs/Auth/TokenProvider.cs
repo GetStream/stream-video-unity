@@ -19,11 +19,12 @@ namespace StreamVideo.Libs.Auth
             _urlFactory = urlFactory ?? throw new ArgumentNullException(nameof(urlFactory));
         }
 
-        //StreamTodo: pass CancellationToken token to _httpClient
         public async Task<string> GetTokenAsync(string userId, CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var uri = _urlFactory(userId);
-            var response = await _httpClient.GetAsync(uri);
+            var response = await _httpClient.GetAsync(uri, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             var responseContent = response.Result;
             if (!response.IsSuccessStatusCode)
             {

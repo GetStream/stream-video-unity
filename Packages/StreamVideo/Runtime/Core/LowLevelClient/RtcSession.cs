@@ -1895,7 +1895,7 @@ namespace StreamVideo.Core.LowLevelClient
 
             var request = ScreenShareCaptureSize.CreateRequest(
                 screensharing.TargetResolution,
-                options != null && options.IncludeAudio);
+                includeAudio: false);
 
             var previousGeneration = ScreenShare.StartGeneration;
             var startTask = ScreenShare.StartAsync(request, cancellationToken);

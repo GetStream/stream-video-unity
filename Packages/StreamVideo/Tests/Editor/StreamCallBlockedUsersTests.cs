@@ -14,6 +14,7 @@ using StreamVideo.Core;
 using StreamVideo.Core.Auth;
 using StreamVideo.Core.Configs;
 using StreamVideo.Core.InternalDTO.Events;
+using StreamVideo.Core.InternalDTO.Models;
 using StreamVideo.Core.InternalDTO.Responses;
 using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.LowLevelClient.WebSockets;
@@ -21,6 +22,7 @@ using StreamVideo.Core.Models;
 using StreamVideo.Core.State.Caches;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Libs.AppInfo;
+using StreamVideo.Libs.Auth;
 using StreamVideo.Libs.Http;
 using StreamVideo.Libs.Logs;
 using StreamVideo.Libs.NetworkMonitors;
@@ -165,6 +167,146 @@ namespace StreamVideo.Tests.Editor
                 "BlockedUserIdsChanged handler must observe empty BlockedUserIds after clearing.");
             Assert.That(call.BlockedUserIds, Is.Empty,
                 "Call BlockedUserIds must be empty after clearing refresh.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_refreshing_call_expect_blocked_user_ids_changed_sees_updated_members_membership_and_capabilities()
+            => When_refreshing_call_expect_blocked_user_ids_changed_sees_updated_members_membership_and_capabilities_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_refreshing_call_expect_blocked_user_ids_changed_sees_updated_members_membership_and_capabilities_Async()
+        {
+            using var env = new BlockedUsersHarness("local-user");
+            await env.ConnectAsync();
+
+            env.SetNextGetCallResponse(new GetCallResponseInternalDTO
+            {
+                Call = new CallResponseInternalDTO
+                {
+                    Cid = "default:call-consistency",
+                    Type = "default",
+                    Id = "call-consistency",
+                    BlockedUserIds = new List<string>(),
+                    Custom = new Dictionary<string, object>(),
+                },
+                Members = new List<MemberResponseInternalDTO>
+                {
+                    new MemberResponseInternalDTO
+                    {
+                        UserId = "local-user",
+                        Role = "user",
+                        User = new UserResponseInternalDTO
+                        {
+                            Id = "local-user",
+                            Name = "Local User",
+                            Custom = new Dictionary<string, object>(),
+                        },
+                        Custom = new Dictionary<string, object>(),
+                    },
+                },
+                Membership = new MemberResponseInternalDTO
+                {
+                    UserId = "local-user",
+                    Role = "user",
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "local-user",
+                        Name = "Local User",
+                        Custom = new Dictionary<string, object>(),
+                    },
+                    Custom = new Dictionary<string, object>(),
+                },
+                OwnCapabilities = new List<OwnCapabilityInternalEnumDTO>
+                {
+                    OwnCapabilityInternalEnumDTO.Read_Call,
+                },
+            });
+
+            var call = await env.Client.GetCallAsync(StreamCallType.Default, "call-consistency");
+            Assert.That(call.Membership?.Role, Is.EqualTo("user"),
+                "Precondition: initial membership role must be user.");
+            Assert.That(call.OwnCapabilities, Is.EqualTo(new[] { OwnCapability.ReadCall }),
+                "Precondition: initial capabilities must only include ReadCall.");
+
+            string[] observedBlockedUserIds = null;
+            string[] observedMemberIds = null;
+            string observedMembershipRole = null;
+            OwnCapability[] observedCapabilities = null;
+
+            call.BlockedUserIdsChanged += () =>
+            {
+                observedBlockedUserIds = call.BlockedUserIds.ToArray();
+                observedMemberIds = call.Members.Select(m => m.UserId).OrderBy(id => id, StringComparer.Ordinal).ToArray();
+                observedMembershipRole = call.Membership?.Role;
+                observedCapabilities = call.OwnCapabilities.ToArray();
+            };
+
+            env.SetNextGetCallResponse(new GetCallResponseInternalDTO
+            {
+                Call = new CallResponseInternalDTO
+                {
+                    Cid = "default:call-consistency",
+                    Type = "default",
+                    Id = "call-consistency",
+                    BlockedUserIds = new List<string> { "u-blocked" },
+                    Custom = new Dictionary<string, object>(),
+                },
+                Members = new List<MemberResponseInternalDTO>
+                {
+                    new MemberResponseInternalDTO
+                    {
+                        UserId = "local-user",
+                        Role = "admin",
+                        User = new UserResponseInternalDTO
+                        {
+                            Id = "local-user",
+                            Name = "Local User",
+                            Custom = new Dictionary<string, object>(),
+                        },
+                        Custom = new Dictionary<string, object>(),
+                    },
+                    new MemberResponseInternalDTO
+                    {
+                        UserId = "u-new-member",
+                        Role = "user",
+                        User = new UserResponseInternalDTO
+                        {
+                            Id = "u-new-member",
+                            Name = "New Member",
+                            Custom = new Dictionary<string, object>(),
+                        },
+                        Custom = new Dictionary<string, object>(),
+                    },
+                },
+                Membership = new MemberResponseInternalDTO
+                {
+                    UserId = "local-user",
+                    Role = "admin",
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "local-user",
+                        Name = "Local User",
+                        Custom = new Dictionary<string, object>(),
+                    },
+                    Custom = new Dictionary<string, object>(),
+                },
+                OwnCapabilities = new List<OwnCapabilityInternalEnumDTO>
+                {
+                    OwnCapabilityInternalEnumDTO.Read_Call,
+                    OwnCapabilityInternalEnumDTO.Block_Users,
+                },
+            });
+
+            await env.Client.GetCallAsync(StreamCallType.Default, "call-consistency");
+
+            Assert.That(observedBlockedUserIds, Is.EqualTo(new[] { "u-blocked" }),
+                "BlockedUserIdsChanged must observe the updated BlockedUserIds.");
+            Assert.That(observedMemberIds, Is.EqualTo(new[] { "local-user", "u-new-member" }),
+                "BlockedUserIdsChanged must fire after Members from GetCallResponseInternalDTO are applied.");
+            Assert.That(observedMembershipRole, Is.EqualTo("admin"),
+                "BlockedUserIdsChanged must fire after Membership from GetCallResponseInternalDTO is applied.");
+            Assert.That(observedCapabilities, Is.EqualTo(new[] { OwnCapability.ReadCall, OwnCapability.BlockUsers }),
+                "BlockedUserIdsChanged must fire after OwnCapabilities from GetCallResponseInternalDTO are applied.");
         }
 
         [UnityTest]
@@ -575,7 +717,7 @@ namespace StreamVideo.Tests.Editor
 
             public void SetNextGetCallResponse(string callType, string callId, List<string> blockedUserIds)
             {
-                var dto = new GetCallResponseInternalDTO
+                SetNextGetCallResponse(new GetCallResponseInternalDTO
                 {
                     Call = new CallResponseInternalDTO
                     {
@@ -585,8 +727,11 @@ namespace StreamVideo.Tests.Editor
                         BlockedUserIds = blockedUserIds,
                         Custom = new Dictionary<string, object>(),
                     },
-                };
+                });
+            }
 
+            public void SetNextGetCallResponse(GetCallResponseInternalDTO dto)
+            {
                 _nextHttpResponse = new HttpResponse(true, 200, _serializer.Serialize(dto));
             }
 

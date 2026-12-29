@@ -724,9 +724,14 @@ namespace StreamVideo.Core.StatefulModels
 
         void IUpdateableFrom<CallResponseInternalDTO, StreamCall>.UpdateFromDto(CallResponseInternalDTO dto,
             ICache cache)
-            => UpdateCallFromDto(dto, cache, isNewlyCreated: false);
+        {
+            if (UpdateCallFromDto(dto, cache, isNewlyCreated: false))
+            {
+                BlockedUserIdsChanged.SafeInvoke(Logs);
+            }
+        }
 
-        private void UpdateCallFromDto(CallResponseInternalDTO dto, ICache cache, bool isNewlyCreated)
+        private bool UpdateCallFromDto(CallResponseInternalDTO dto, ICache cache, bool isNewlyCreated)
         {
             var wasBefore = IsLocalParticipantIncluded();
             var isNewCallInstance = IsNewCallInstanceForEndedCall(CreatedAt, EndedAt, dto, isNewlyCreated);
@@ -812,37 +817,44 @@ namespace StreamVideo.Core.StatefulModels
             // Depends on Session.Participants so load as last
             LoadCustomData(dto.Custom);
 
+            return blockedUserIdsChanged;
+        }
+
+        void IUpdateableFrom<GetCallResponseInternalDTO, StreamCall>.UpdateFromDto(GetCallResponseInternalDTO dto,
+            ICache cache)
+        {
+            var blockedUserIdsChanged = UpdateCallFromDto(dto.Call, cache, isNewlyCreated: false);
+
+            _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache, () => new CallMember());
+            Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership, () => new CallMember());
+            _ownCapabilities.TryReplaceEnumStructsFromDtoCollection(dto.OwnCapabilities);
+
             if (blockedUserIdsChanged)
             {
                 BlockedUserIdsChanged.SafeInvoke(Logs);
             }
         }
 
-        void IUpdateableFrom<GetCallResponseInternalDTO, StreamCall>.UpdateFromDto(GetCallResponseInternalDTO dto,
-            ICache cache)
-        {
-            UpdateCallFromDto(dto.Call, cache, isNewlyCreated: false);
-
-            _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache, () => new CallMember());
-            Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership, () => new CallMember());
-            _ownCapabilities.TryReplaceEnumStructsFromDtoCollection(dto.OwnCapabilities);
-        }
-
         void IUpdateableFrom<GetOrCreateCallResponseInternalDTO, StreamCall>.UpdateFromDto(
             GetOrCreateCallResponseInternalDTO dto, ICache cache)
         {
-            UpdateCallFromDto(dto.Call, cache, isNewlyCreated: dto.Created);
+            var blockedUserIdsChanged = UpdateCallFromDto(dto.Call, cache, isNewlyCreated: dto.Created);
 
             Created = dto.Created;
             _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache, () => new CallMember());
             Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership, () => new CallMember());
             _ownCapabilities.TryReplaceEnumStructsFromDtoCollection(dto.OwnCapabilities);
+
+            if (blockedUserIdsChanged)
+            {
+                BlockedUserIdsChanged.SafeInvoke(Logs);
+            }
         }
 
         void IUpdateableFrom<JoinCallResponseInternalDTO, StreamCall>.UpdateFromDto(JoinCallResponseInternalDTO dto,
             ICache cache)
         {
-            UpdateCallFromDto(dto.Call, cache, isNewlyCreated: dto.Created);
+            var blockedUserIdsChanged = UpdateCallFromDto(dto.Call, cache, isNewlyCreated: dto.Created);
 
             Created = dto.Created;
             Credentials = cache.TryUpdateOrCreateFromDto(Credentials, dto.Credentials, () => new Credentials());
@@ -851,16 +863,26 @@ namespace StreamVideo.Core.StatefulModels
             _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache, () => new CallMember());
             Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership, () => new CallMember());
             _ownCapabilities.TryReplaceEnumStructsFromDtoCollection(dto.OwnCapabilities);
+
+            if (blockedUserIdsChanged)
+            {
+                BlockedUserIdsChanged.SafeInvoke(Logs);
+            }
         }
 
         void IUpdateableFrom<CallStateResponseFieldsInternalDTO, StreamCall>.UpdateFromDto(
             CallStateResponseFieldsInternalDTO dto, ICache cache)
         {
-            UpdateCallFromDto(dto.Call, cache, isNewlyCreated: false);
+            var blockedUserIdsChanged = UpdateCallFromDto(dto.Call, cache, isNewlyCreated: false);
 
             _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache, () => new CallMember());
             Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership, () => new CallMember());
             _ownCapabilities.TryReplaceEnumStructsFromDtoCollection(dto.OwnCapabilities);
+
+            if (blockedUserIdsChanged)
+            {
+                BlockedUserIdsChanged.SafeInvoke(Logs);
+            }
         }
 
         /// <summary>

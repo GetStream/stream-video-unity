@@ -1384,7 +1384,8 @@ namespace StreamVideo.Tests.Editor
                 "Precondition: re-watch in the new session must register before stale CallLeaving/CallLeft fire.");
             Assert.That(staleCallLeftFired, Is.True,
                 "Precondition: stale CallLeft for the previous session must have run after the re-watch.");
-            Assert.That(rewatchedCall, Is.Not.Null);
+            Assert.That(rewatchedCall, Is.Not.Null,
+                "Re-watching the call on the new session must return a valid call handle.");
             Assert.That(rewatchedCall, Is.Not.SameAs(firstCall),
                 "New session must produce a fresh handle for the re-watched call.");
             Assert.That(harness.Client.ActiveCall, Is.Null,

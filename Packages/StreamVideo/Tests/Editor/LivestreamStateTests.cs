@@ -488,6 +488,11 @@ namespace StreamVideo.Tests.Editor
             => When_call_id_reused_after_ended_call_expect_ended_at_cleared_and_watched_Async()
                 .RunAsIEnumerator();
 
+        [UnityTest]
+        public IEnumerator When_joining_with_mixed_case_call_type_expect_stop_watching_and_events_treat_call_as_joining()
+            => When_joining_with_mixed_case_call_type_expect_stop_watching_and_events_treat_call_as_joining_Async()
+                .RunAsIEnumerator();
+
         [Test]
         public void When_join_ahead_viewer_receives_backstage_call_updated_expect_viewer_stays_joined()
         {
@@ -2273,7 +2278,8 @@ namespace StreamVideo.Tests.Editor
             harness.Client.Update();
             Assert.That(queriedCall.Backstage, Is.True,
                 "StopWatching on an unwatched call during an in-flight cross-cid GetCallAsync must suppress coordinator updates.");
-            Assert.That(queriedUpdatedCount, Is.EqualTo(0));
+            Assert.That(queriedUpdatedCount, Is.EqualTo(0),
+                "StopWatching during an in-flight cross-cid GetCallAsync must suppress Updated events.");
 
             harness.SetQueryCallsResponse(("livestream", "call-queried-norm-create", true));
             var queriedCreateResult = await harness.Client.QueryCallsAsync();
@@ -2320,7 +2326,8 @@ namespace StreamVideo.Tests.Editor
             harness.Client.Update();
             Assert.That(caseCallA.Backstage, Is.False,
                 "In-flight fetch for a differently-cased CallId must not treat StopWatching on another unwatched call as watched.");
-            Assert.That(caseCallAUpdatedCount, Is.EqualTo(1));
+            Assert.That(caseCallAUpdatedCount, Is.EqualTo(1),
+                "Unwatched call with differently-cased CallId must still raise Updated after a no-op StopWatching.");
             Assert.That(generationMap.Count, Is.EqualTo(0),
                 "Stop-watching generation map must be pruned once all in-flight watch requests complete.");
         }
@@ -2341,20 +2348,25 @@ namespace StreamVideo.Tests.Editor
             var liveStartedCount = 0;
             reusedGetCall.LiveStarted += () => liveStartedCount++;
             ((StreamCall)reusedGetCall).NotifyLiveStarted();
-            Assert.That(liveStartedCount, Is.EqualTo(1));
+            Assert.That(liveStartedCount, Is.EqualTo(1),
+                "Precondition: initial call instance must raise LiveStarted once.");
 
             harness.EnqueueCallEndedEvent("livestream", "call-reuse-get", endedAt1, createdAt: createdAt1);
             harness.Client.Update();
-            Assert.That(reusedGetCall.EndedAt, Is.EqualTo(endedAt1));
+            Assert.That(reusedGetCall.EndedAt, Is.EqualTo(endedAt1),
+                "Precondition: call.ended must populate EndedAt on the first call instance.");
 
             harness.NextGetCallTask = Task.FromResult(harness.CreateGetCallHttpResponse(
                 "livestream", "call-reuse-get", backstage: false, createdAt: createdAt2));
             var refetchedGetCall = await harness.Client.GetCallAsync(StreamCallType.Livestream, "call-reuse-get");
-            Assert.That(refetchedGetCall, Is.SameAs(reusedGetCall));
+            Assert.That(refetchedGetCall, Is.SameAs(reusedGetCall),
+                "Reused cid fetch must update and return the cached handle for that cid.");
             Assert.That(reusedGetCall.EndedAt, Is.Null,
                 "GetCallAsync returning a new call instance (newer CreatedAt) for a reused cid must clear EndedAt.");
-            Assert.That(reusedGetCall.CreatedAt, Is.EqualTo(createdAt2));
-            Assert.That(reusedGetCall.Backstage, Is.False);
+            Assert.That(reusedGetCall.CreatedAt, Is.EqualTo(createdAt2),
+                "GetCallAsync for a reused cid must update CreatedAt to the new call's timestamp.");
+            Assert.That(reusedGetCall.Backstage, Is.False,
+                "GetCallAsync for a reused cid must apply the new call's Backstage state.");
 
             ((StreamCall)reusedGetCall).NotifyLiveStarted();
             Assert.That(liveStartedCount, Is.EqualTo(2),
@@ -2368,17 +2380,21 @@ namespace StreamVideo.Tests.Editor
                 StreamCallType.Livestream, "call-reuse-create");
             harness.EnqueueCallEndedEvent("livestream", "call-reuse-create", endedAt1, createdAt: createdAt1);
             harness.Client.Update();
-            Assert.That(reusedCreateCall.EndedAt, Is.EqualTo(endedAt1));
+            Assert.That(reusedCreateCall.EndedAt, Is.EqualTo(endedAt1),
+                "Precondition: call.ended must populate EndedAt before GetOrCreateCallAsync recreates the cid.");
 
             harness.NextGetCallTask = Task.FromResult(harness.CreateGetOrCreateCallHttpResponse(
                 "livestream", "call-reuse-create", backstage: false, createdAt: createdAt2, created: true));
             var recreatedCall = await harness.Client.GetOrCreateCallAsync(
                 StreamCallType.Livestream, "call-reuse-create");
-            Assert.That(recreatedCall, Is.SameAs(reusedCreateCall));
+            Assert.That(recreatedCall, Is.SameAs(reusedCreateCall),
+                "GetOrCreateCallAsync recreating a cid must return the cached handle.");
             Assert.That(reusedCreateCall.EndedAt, Is.Null,
                 "GetOrCreateCallAsync returning a newly created call for a reused cid must clear EndedAt.");
-            Assert.That(((StreamCall)reusedCreateCall).Created, Is.True);
-            Assert.That(reusedCreateCall.Backstage, Is.False);
+            Assert.That(((StreamCall)reusedCreateCall).Created, Is.True,
+                "GetOrCreateCallAsync recreating a cid must record Created == true.");
+            Assert.That(reusedCreateCall.Backstage, Is.False,
+                "GetOrCreateCallAsync recreating a cid must apply the new call's Backstage state.");
 
             harness.NextGetCallTask = Task.FromResult(harness.CreateGetOrCreateCallHttpResponse(
                 "livestream", "call-reuse-create-no-ts", backstage: false));
@@ -2386,7 +2402,8 @@ namespace StreamVideo.Tests.Editor
                 StreamCallType.Livestream, "call-reuse-create-no-ts");
             harness.EnqueueCallEndedEvent("livestream", "call-reuse-create-no-ts", endedAt1);
             harness.Client.Update();
-            Assert.That(reusedNoTsCall.EndedAt, Is.EqualTo(endedAt1));
+            Assert.That(reusedNoTsCall.EndedAt, Is.EqualTo(endedAt1),
+                "Precondition: call.ended must populate EndedAt when timestamps are omitted.");
 
             harness.NextGetCallTask = Task.FromResult(harness.CreateGetOrCreateCallHttpResponse(
                 "livestream", "call-reuse-create-no-ts", backstage: false, created: true));
@@ -2409,7 +2426,8 @@ namespace StreamVideo.Tests.Editor
 
             harness.SetQueryCallsResponse(("livestream", "call-stale-created-flag", true, endedAt1));
             await harness.Client.QueryCallsAsync();
-            Assert.That(staleCreatedCall.EndedAt, Is.EqualTo(endedAt1));
+            Assert.That(staleCreatedCall.EndedAt, Is.EqualTo(endedAt1),
+                "Precondition: QueryCallsAsync must populate EndedAt on the stopped call.");
 
             pendingStaleCreated.SetResult(harness.CreateGetOrCreateCallHttpResponse(
                 "livestream", "call-stale-created-flag", backstage: false, createdAt: createdAt1, created: true));
@@ -2430,14 +2448,17 @@ namespace StreamVideo.Tests.Editor
             //    do not drop the active call's Session.
             var endedJoinCall = harness.CreateCachedCall("livestream", "call-reuse-join", backstage: true,
                 endedAt: endedAt1, createdAt: createdAt1);
-            Assert.That(endedJoinCall.EndedAt, Is.EqualTo(endedAt1));
+            Assert.That(endedJoinCall.EndedAt, Is.EqualTo(endedAt1),
+                "Precondition: cached call must start ended before JoinCallResponseInternalDTO reuses its cid.");
 
             var joinedNewCall = harness.ApplyJoinCallResponse("livestream", "call-reuse-join", backstage: false,
                 createdAt: createdAt2, created: true);
-            Assert.That(joinedNewCall, Is.SameAs(endedJoinCall));
+            Assert.That(joinedNewCall, Is.SameAs(endedJoinCall),
+                "JoinCallResponseInternalDTO reusing a cid must update the existing cached handle.");
             Assert.That(joinedNewCall.EndedAt, Is.Null,
                 "JoinCallResponseInternalDTO for a new call reusing an ended cid must clear EndedAt.");
-            Assert.That(joinedNewCall.Session, Is.Not.Null);
+            Assert.That(joinedNewCall.Session, Is.Not.Null,
+                "JoinCallResponseInternalDTO for a reused cid must populate Session.");
 
             harness.RtcSession.ActiveCall = joinedNewCall;
             harness.RtcSession.CallState = CallingState.Joined;
@@ -2445,7 +2466,8 @@ namespace StreamVideo.Tests.Editor
             harness.EnqueueCallUpdatedEvent("livestream", "call-reuse-join", backstage: false,
                 createdAt: createdAt2, includeSession: false);
             harness.Client.Update();
-            Assert.That(joinedNewCall.EndedAt, Is.Null);
+            Assert.That(joinedNewCall.EndedAt, Is.Null,
+                "Active reused call must keep EndedAt null after a session-less call.updated event.");
             Assert.That(joinedNewCall.Session, Is.Not.Null,
                 "An active reused call must keep its Session when a call.updated payload omits Session.");
 
@@ -2465,7 +2487,62 @@ namespace StreamVideo.Tests.Editor
             harness.Client.Update();
             Assert.That(eventCall.EndedAt, Is.Null,
                 "A call.updated with a newer CreatedAt for a reused cid must clear EndedAt.");
-            Assert.That(eventCall.CreatedAt, Is.EqualTo(createdAt2));
+            Assert.That(eventCall.CreatedAt, Is.EqualTo(createdAt2),
+                "A call.updated for a reused cid must update CreatedAt to the new call's timestamp.");
+        }
+
+        private async Task When_joining_with_mixed_case_call_type_expect_stop_watching_and_events_treat_call_as_joining_Async()
+        {
+            using var harness = new LivestreamClientHarness();
+            await harness.ConnectUserAsync("viewer-1", "conn-1");
+
+            // 1. Stopped call whose cid is in _unwatchedCallCids must still receive coordinator events while joining
+            //    with a mixed-case StreamCallType.Custom key.
+            harness.SetGetCallResponse("livestream", "call-join-mixed-suppressed", backstage: true);
+            var stoppedCall = await harness.Client.GetCallAsync(
+                StreamCallType.Livestream, "call-join-mixed-suppressed");
+            var stoppedUpdatedCount = 0;
+            stoppedCall.Updated += () => stoppedUpdatedCount++;
+            stoppedCall.StopWatching();
+
+            harness.RtcSession.BeginPendingJoin(new JoinCallData(
+                StreamCallType.Custom("Livestream"), "call-join-mixed-suppressed",
+                create: false, ring: false, notify: false));
+
+            harness.EnqueueCallUpdatedEvent("livestream", "call-join-mixed-suppressed", backstage: false);
+            harness.Client.Update();
+            Assert.That(stoppedCall.Backstage, Is.False,
+                "Coordinator events for a joining call with a mixed-case custom call type must not be suppressed.");
+            Assert.That(stoppedUpdatedCount, Is.EqualTo(1),
+                "Updated must fire for a joining call with a mixed-case custom call type even if previously stopped.");
+
+            // 2. StopWatching while joining with a mixed-case custom call type must untrack reconnect restore without
+            //    suppressing coordinator events for the joining call.
+            harness.SetGetCallResponse("livestream", "call-join-mixed-watched", backstage: true);
+            var watchedCall = await harness.Client.GetCallAsync(
+                StreamCallType.Livestream, "call-join-mixed-watched");
+            var watchedUpdatedCount = 0;
+            watchedCall.Updated += () => watchedUpdatedCount++;
+
+            harness.RtcSession.BeginPendingJoin(new JoinCallData(
+                StreamCallType.Custom("Livestream"), "call-join-mixed-watched",
+                create: false, ring: false, notify: false));
+
+            watchedCall.StopWatching();
+
+            harness.EnqueueCallUpdatedEvent("livestream", "call-join-mixed-watched", backstage: false);
+            harness.Client.Update();
+            Assert.That(watchedCall.Backstage, Is.False,
+                "StopWatching during a mixed-case custom call-type join must not suppress joining-call events.");
+            Assert.That(watchedUpdatedCount, Is.EqualTo(1),
+                "Updated must still fire after StopWatching during a mixed-case custom call-type join.");
+
+            harness.RtcSession.CallState = CallingState.Left;
+            harness.RequestedGetCallIds.Clear();
+            harness.ReconnectCoordinator("conn-2");
+            await Task.Yield();
+            Assert.That(harness.RequestedGetCallIds, Is.Empty,
+                "StopWatching during a mixed-case custom call-type join must still remove the call from reconnect restore.");
         }
 
         private static StreamCall CreateCall()
@@ -3044,6 +3121,12 @@ namespace StreamVideo.Tests.Editor
                 : base(sfuWebSocketFactory, httpClientFactory, logs, serializer, timeService, lowLevelClient, config,
                     networkMonitor)
             {
+            }
+
+            public void BeginPendingJoin(JoinCallData joinCallData)
+            {
+                StoreJoinCallData(joinCallData);
+                CallState = CallingState.Joining;
             }
         }
     }

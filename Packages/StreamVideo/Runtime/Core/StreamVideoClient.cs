@@ -847,7 +847,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            if (ReferenceEquals(ActiveCall, call) || CurrentOrJoiningCallCid == call.Cid)
+            if (ReferenceEquals(ActiveCall, call) || AreWatchCidsEqual(CurrentOrJoiningCallCid, call.Cid))
             {
                 UntrackWatchedCall(call.Cid);
                 if (call.EndedAt.HasValue)
@@ -1097,7 +1097,8 @@ namespace StreamVideo.Core
                 if ((rtcSession.CallState == CallingState.Joining || rtcSession.IsJoinInProgress) &&
                     !string.IsNullOrEmpty(rtcSession.CurrentJoinCallData.Id))
                 {
-                    return $"{rtcSession.CurrentJoinCallData.Type}:{rtcSession.CurrentJoinCallData.Id}";
+                    return NormalizeWatchCidKey(
+                        $"{rtcSession.CurrentJoinCallData.Type}:{rtcSession.CurrentJoinCallData.Id}");
                 }
 
                 return null;
@@ -1114,12 +1115,12 @@ namespace StreamVideo.Core
                     || (ReferenceEquals(call, _callInCallLeftCallback) && !ReferenceEquals(activeCall, call)))
                 {
                     _logs.Warning(
-                        $"{nameof(LeaveCallAsync)}: Ignoring leave request for call `{call?.Cid}` because it is not the active call.");
+                        $"{nameof(LeaveCallAsync)}: Ignoring leave request for call `{call?.Cid}` because active call is `{activeCall?.Cid}`.");
                     return;
                 }
 
                 var activeOrJoiningCid = CurrentOrJoiningCallCid;
-                if (activeOrJoiningCid == null || call.Cid != activeOrJoiningCid)
+                if (activeOrJoiningCid == null || !AreWatchCidsEqual(call.Cid, activeOrJoiningCid))
                 {
                     _logs.Warning(
                         $"{nameof(LeaveCallAsync)}: Ignoring leave request for call `{call?.Cid}` because active call is `{activeOrJoiningCid}`.");
@@ -1364,7 +1365,7 @@ namespace StreamVideo.Core
             }
 
             var activeOrJoiningCid = CurrentOrJoiningCallCid;
-            if (activeOrJoiningCid == null || call.Cid != activeOrJoiningCid)
+            if (activeOrJoiningCid == null || !AreWatchCidsEqual(call.Cid, activeOrJoiningCid))
             {
                 _logs.Warning(
                     $"Ignoring call.ended event for `{call.Cid}` because active call is `{activeOrJoiningCid}`.");
@@ -2005,6 +2006,11 @@ namespace StreamVideo.Core
             }
         }
 
+        private static bool AreWatchCidsEqual(string left, string right)
+            => !string.IsNullOrEmpty(left) &&
+               !string.IsNullOrEmpty(right) &&
+               string.Equals(NormalizeWatchCidKey(left), NormalizeWatchCidKey(right), StringComparison.Ordinal);
+
         private bool IsCallEventSuppressed(string cid)
         {
             if (string.IsNullOrEmpty(cid) || !_unwatchedCallCids.Contains(cid))
@@ -2012,7 +2018,7 @@ namespace StreamVideo.Core
                 return false;
             }
 
-            return CurrentOrJoiningCallCid != cid;
+            return !AreWatchCidsEqual(CurrentOrJoiningCallCid, cid);
         }
 
         private void ClearWatchedCallsIfSwitchingUser(string apiKey, string userId)
@@ -2138,7 +2144,7 @@ namespace StreamVideo.Core
             for (var i = 0; i < callsToRestore.Length; i++)
             {
                 var entry = callsToRestore[i];
-                if (!string.IsNullOrEmpty(activeCid) && entry.Key == activeCid)
+                if (!string.IsNullOrEmpty(activeCid) && AreWatchCidsEqual(entry.Key, activeCid))
                 {
                     continue;
                 }

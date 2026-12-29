@@ -106,8 +106,10 @@ namespace StreamVideo.Core
         /// <summary>
         /// Join an existing call. To create the call if it does not exist, pass <see cref="JoinCallOptions"/> with <see cref="JoinCallOptions.Create"/> set to <c>true</c>.
         /// Joining watches the call for coordinator updates while it is the active call and refreshes it automatically
-        /// after coordinator reconnects. Leaving the active call via <see cref="IStreamCall.LeaveAsync"/> stops watching it
-        /// so it is not restored on later reconnects. The client supports a single active media call at a time.
+        /// after coordinator reconnects. Leaving the active call via <see cref="IStreamCall.LeaveAsync"/> removes it
+        /// from watched-call reconnect restoration; call <see cref="IStreamCall.StopWatching"/> after leaving (or inside
+        /// <see cref="CallLeft"/>) if you also want to suppress remaining coordinator updates on the current connection.
+        /// The client supports a single active media call at a time.
         /// </summary>
         Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId);
 
@@ -117,8 +119,10 @@ namespace StreamVideo.Core
         /// <summary>
         /// Join a call with optional join settings. A <c>null</c> <paramref name="options"/> matches <see cref="JoinCallAsync(StreamCallType, string)"/>.
         /// Joining watches the call for coordinator updates while it is the active call and refreshes it automatically
-        /// after coordinator reconnects. Leaving the active call via <see cref="IStreamCall.LeaveAsync"/> stops watching it
-        /// so it is not restored on later reconnects. The client supports a single active media call at a time.
+        /// after coordinator reconnects. Leaving the active call via <see cref="IStreamCall.LeaveAsync"/> removes it
+        /// from watched-call reconnect restoration; call <see cref="IStreamCall.StopWatching"/> after leaving (or inside
+        /// <see cref="CallLeft"/>) if you also want to suppress remaining coordinator updates on the current connection.
+        /// The client supports a single active media call at a time.
         /// </summary>
         Task<IStreamCall> JoinCallAsync(StreamCallType callType, string callId, JoinCallOptions options);
 
@@ -183,10 +187,11 @@ namespace StreamVideo.Core
         Task<IStreamCall> GetOrCreateCallAsync(StreamCallType callType, string callId, CancellationToken cancellationToken);
 
         /// <summary>
-        /// Query calls matching optional filter and sort criteria without watching them. Returned calls are not
-        /// registered for coordinator updates or reconnect restoration; call <see cref="GetCallAsync(StreamCallType, string)"/>
-        /// or <see cref="GetOrCreateCallAsync(StreamCallType, string)"/> to watch a specific call, and
-        /// <see cref="IStreamCall.StopWatching"/> to stop watching.
+        /// Query calls matching optional filter and sort criteria without watching them (<c>watch: false</c>). Returned
+        /// calls are not watched server-side and are not registered for reconnect restoration, though cached handles
+        /// still apply any coordinator events delivered to the client unless suppressed; call
+        /// <see cref="GetCallAsync(StreamCallType, string)"/> or <see cref="GetOrCreateCallAsync(StreamCallType, string)"/>
+        /// to watch a specific call, and <see cref="IStreamCall.StopWatching"/> to stop watching.
         /// Returns an empty <see cref="QueryCallsResult"/> only for a successful query with no matches.
         /// Throws <see cref="OperationCanceledException"/> if <paramref name="cancellationToken"/> is canceled or if
         /// <see cref="DisconnectAsync"/>, switching to another user, or <see cref="IDisposable.Dispose"/> happens

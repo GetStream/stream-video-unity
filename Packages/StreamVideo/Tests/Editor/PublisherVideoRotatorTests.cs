@@ -150,6 +150,197 @@ namespace StreamVideo.Tests.Editor
             Assert.That(cameraSpace.height, Is.EqualTo(720), "Camera-space RT must keep the camera height.");
         }
 
+        [Test]
+        public void When_webcam_reports_transient_ios_orientation_on_startup_expect_gate_waits_until_settled()
+        {
+            var gate = new WebCamOrientationGate();
+            var camera = new object();
+
+            // 16x16 warmup placeholder before first hardware buffer arrives
+            Assert.That(gate.TryObserve(camera,
+                new WebCamFrameSnapshot(true, true, 16, 16, 0, false), out _, out _), Is.False,
+                "Placeholder 16x16 camera frames must never settle the orientation gate.");
+
+            // First real frame with default (0, false) orientation
+            Assert.That(gate.TryObserve(camera,
+                new WebCamFrameSnapshot(true, true, 1280, 720, 0, false), out _, out _), Is.False,
+                "First real frame with default orientation must be held back.");
+
+            // Second frame updates rotation but videoVerticallyMirrored has not settled yet (would flash mirrored)
+            Assert.That(gate.TryObserve(camera,
+                new WebCamFrameSnapshot(true, true, 1280, 720, 90, false), out _, out _), Is.False,
+                "Transitional frame with rotation updated but mirror still false must not settle.");
+
+            // Third frame updates mirror to true (first sighting of final orientation)
+            Assert.That(gate.TryObserve(camera,
+                new WebCamFrameSnapshot(true, true, 1280, 720, 90, true), out _, out _), Is.False,
+                "First frame of the final orientation must wait for a confirming frame.");
+
+            // Non-updating frame in between must not advance or reset stability
+            Assert.That(gate.TryObserve(camera,
+                new WebCamFrameSnapshot(true, false, 1280, 720, 90, true), out _, out _), Is.False,
+                "A frame with didUpdateThisFrame=false must not prematurely settle the gate.");
+
+            // Confirming fresh frame settles the gate with the final upright orientation
+            Assert.That(gate.TryObserve(camera,
+                new WebCamFrameSnapshot(true, true, 1280, 720, 90, true), out var rotation, out var mirrored), Is.True,
+                "Second consecutive matching fresh frame must settle the orientation gate.");
+            Assert.That(rotation, Is.EqualTo(90), "Settled rotation must match the stabilized camera angle.");
+            Assert.That(mirrored, Is.True, "Settled mirror flag must match the stabilized iOS camera mirror state.");
+            Assert.That(gate.IsSettled, Is.True, "Gate must report IsSettled once confirmed.");
+        }
+
+        [Test]
+        public void When_reset_after_toggle_or_resume_with_stale_did_update_expect_first_observation_ignored()
+        {
+            var gate = new WebCamOrientationGate();
+            var camera = new object();
+            var settledSnapshot = new WebCamFrameSnapshot(true, true, 1280, 720, 270, true);
+
+            Assert.That(gate.TryObserve(camera, settledSnapshot, out _, out _), Is.False,
+                "Precondition: first frame starts settling.");
+            Assert.That(gate.TryObserve(camera, settledSnapshot, out _, out _), Is.True,
+                "Precondition: second frame settles the gate.");
+
+            // Toggle OFF -> ON or pause -> resume with stale didUpdateThisFrame=true on frame 0
+            gate.Reset(ignoreNextUpdate: true);
+            var staleOrDefault = new WebCamFrameSnapshot(true, true, 1280, 720, 0, false);
+
+            // Frame 0: stale didUpdateThisFrame=true on same frame as resume/enable is discarded
+            Assert.That(gate.TryObserve(camera, staleOrDefault, out _, out _), Is.False,
+                "First observation after Reset(ignoreNextUpdate: true) must be dropped.");
+
+            // Frame 1: real frame still carrying transient (0, false) is only candidate #1, not settled
+            Assert.That(gate.TryObserve(camera, staleOrDefault, out _, out _), Is.False,
+                "First post-resume real frame with transient orientation must not settle even if it matched the dropped stale frame.");
+
+            // Frame 2 & 3: real iOS orientation settles
+            Assert.That(gate.TryObserve(camera, settledSnapshot, out _, out _), Is.False,
+                "First frame at the corrected orientation must wait for confirmation.");
+            Assert.That(gate.TryObserve(camera, settledSnapshot, out var rotation, out var mirrored), Is.True,
+                "Second matching frame at the corrected orientation must settle.");
+            Assert.That(rotation, Is.EqualTo(270), "Settled rotation must be the final post-resume angle.");
+            Assert.That(mirrored, Is.True, "Settled mirror flag must be the final post-resume mirror state.");
+        }
+
+        [Test]
+        public void When_camera_instance_switches_from_front_to_rear_expect_gate_resets_automatically()
+        {
+            var gate = new WebCamOrientationGate();
+            var frontCamera = new object();
+            var rearCamera = new object();
+
+            var frontFrame = new WebCamFrameSnapshot(true, true, 1280, 720, 270, true);
+            Assert.That(gate.TryObserve(frontCamera, frontFrame, out _, out _), Is.False,
+                "Precondition: front camera frame 1 starts settling.");
+            Assert.That(gate.TryObserve(frontCamera, frontFrame, out _, out _), Is.True,
+                "Precondition: front camera frame 2 settles.");
+
+            // Switch to rear camera whose first frame has unmirrored/wrong angle
+            Assert.That(gate.TryObserve(rearCamera,
+                new WebCamFrameSnapshot(true, true, 1280, 720, 90, false), out _, out _), Is.False,
+                "Switching to a new camera instance must reset the gate and hold back its first frame.");
+            Assert.That(gate.IsSettled, Is.False,
+                "Gate must remain unsettled while the new camera's orientation is still changing.");
+
+            var rearSettled = new WebCamFrameSnapshot(true, true, 1280, 720, 90, true);
+            Assert.That(gate.TryObserve(rearCamera, rearSettled, out _, out _), Is.False,
+                "First frame of rear camera's final orientation must wait for confirmation.");
+            Assert.That(gate.TryObserve(rearCamera, rearSettled, out var rotation, out var mirrored), Is.True,
+                "Second confirming frame of rear camera must settle.");
+            Assert.That(rotation, Is.EqualTo(90), "Rear camera rotation must replace the old front camera angle.");
+            Assert.That(mirrored, Is.True, "Rear camera mirror flag must match the settled rear camera state.");
+        }
+
+        [Test]
+        public void When_camera_stops_playing_expect_gate_resets_and_requires_resettling_on_restart()
+        {
+            var gate = new WebCamOrientationGate();
+            var camera = new object();
+            var frame = new WebCamFrameSnapshot(true, true, 1280, 720, 0, false);
+
+            Assert.That(gate.TryObserve(camera, frame, out _, out _), Is.False,
+                "Precondition: first frame starts settling.");
+            Assert.That(gate.TryObserve(camera, frame, out _, out _), Is.True,
+                "Precondition: desktop/zero-rotation camera settles in two fresh frames.");
+
+            // Camera stops
+            Assert.That(gate.TryObserve(camera,
+                new WebCamFrameSnapshot(false, false, 1280, 720, 0, false), out _, out _), Is.False,
+                "Stopped camera must immediately unsettle the gate.");
+            Assert.That(gate.IsSettled, Is.False, "IsSettled must be false after camera stops.");
+
+            // Camera restarts
+            Assert.That(gate.TryObserve(camera, frame, out _, out _), Is.False,
+                "First frame after restart must not settle immediately.");
+            Assert.That(gate.TryObserve(camera, frame, out var rotation, out var mirrored), Is.True,
+                "Second matching frame after restart must settle.");
+            Assert.That(rotation, Is.EqualTo(0), "Desktop camera rotation must stay 0.");
+            Assert.That(mirrored, Is.False, "Desktop camera mirror flag must stay false.");
+        }
+
+        [Test]
+        public void When_already_settled_and_device_rotates_expect_immediate_update_without_unsettling()
+        {
+            var gate = new WebCamOrientationGate();
+            var camera = new object();
+            var portrait = new WebCamFrameSnapshot(true, true, 1280, 720, 90, true);
+
+            gate.TryObserve(camera, portrait, out _, out _);
+            Assert.That(gate.TryObserve(camera, portrait, out _, out _), Is.True,
+                "Precondition: camera is settled in portrait.");
+
+            var landscape = new WebCamFrameSnapshot(true, false, 1280, 720, 0, true);
+            Assert.That(gate.TryObserve(camera, landscape, out var rotation, out var mirrored), Is.True,
+                "Steady-state device rotation must update immediately without hiding the preview.");
+            Assert.That(rotation, Is.EqualTo(0), "Rotation must update immediately to landscape.");
+            Assert.That(mirrored, Is.True, "Mirror state must be preserved during steady-state rotation.");
+        }
+
+        [Test]
+        public void When_seeding_gate_from_settled_gate_for_same_camera_expect_immediately_settled_without_regating()
+        {
+            var sourceGate = new WebCamOrientationGate();
+            var targetGate = new WebCamOrientationGate();
+            var camera = new object();
+            var portrait = new WebCamFrameSnapshot(true, true, 1280, 720, 90, true);
+
+            sourceGate.TryObserve(camera, portrait, out _, out _);
+            Assert.That(sourceGate.TryObserve(camera, portrait, out _, out _), Is.True,
+                "Precondition: source gate is settled for the active camera.");
+
+            Assert.That(targetGate.TrySeedFromSettled(sourceGate, camera), Is.True,
+                "Seeding from a settled gate for the same camera instance must succeed.");
+            Assert.That(targetGate.IsSettled, Is.True,
+                "Seeded gate must already be settled so join/rejoin/migration does not drop frames.");
+            Assert.That(targetGate.TryObserve(camera,
+                new WebCamFrameSnapshot(true, false, 1280, 720, 90, true), out var rotation, out var mirrored), Is.True,
+                "Seeded gate must allow rendering immediately on the next frame even when didUpdateThisFrame is false.");
+            Assert.That(rotation, Is.EqualTo(90), "Seeded gate must preserve the settled rotation.");
+            Assert.That(mirrored, Is.True, "Seeded gate must preserve the settled mirror state.");
+        }
+
+        [Test]
+        public void When_seeding_gate_from_unsettled_or_different_camera_expect_seed_rejected()
+        {
+            var sourceGate = new WebCamOrientationGate();
+            var targetGate = new WebCamOrientationGate();
+            var frontCamera = new object();
+            var rearCamera = new object();
+            var portrait = new WebCamFrameSnapshot(true, true, 1280, 720, 90, true);
+
+            sourceGate.TryObserve(frontCamera, portrait, out _, out _);
+            Assert.That(targetGate.TrySeedFromSettled(sourceGate, frontCamera), Is.False,
+                "An unsettled source gate must not seed a target gate.");
+
+            Assert.That(sourceGate.TryObserve(frontCamera, portrait, out _, out _), Is.True,
+                "Precondition: source gate settles for frontCamera.");
+            Assert.That(targetGate.TrySeedFromSettled(sourceGate, rearCamera), Is.False,
+                "A gate settled for a different camera instance must not seed a newly switched camera.");
+            Assert.That(targetGate.IsSettled, Is.False,
+                "Rejected seed must keep the target gate unsettled.");
+        }
+
         private PublisherVideoRotator _rotator;
         private RenderTexture _destination;
         private Texture2D _source;

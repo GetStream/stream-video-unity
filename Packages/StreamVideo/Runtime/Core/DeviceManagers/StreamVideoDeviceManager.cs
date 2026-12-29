@@ -65,9 +65,6 @@ namespace StreamVideo.Core.DeviceManagers
                 throw new ArgumentException($"{nameof(device)} argument is not valid. The device name is empty.");
             }
 
-            // A new selection owns the camera. A pending resume recovery must not overwrite it.
-            _resumeCameraRecoveryPending = false;
-            
             var deviceChanged = SelectedDevice != device;
             var newInstanceNeeded = IsNewInstanceNeeded(device, requestedResolution, requestedFPS);
             var effectiveEnable = enable && HasCapturePermission;
@@ -77,6 +74,13 @@ namespace StreamVideo.Core.DeviceManagers
                 && effectiveEnable
                 && RtcSession.IsPublisherVideoPublished
                 && _driver.IsPlaying(_activeCamera);
+
+            // A new selection owns the camera. Keep pending resume recovery armed when re-selecting the
+            // same already-playing camera without restarting it so a stalled post-resume camera still recovers.
+            if (!keepPlayingSameCamera)
+            {
+                _resumeCameraRecoveryPending = false;
+            }
 
             var invalidated = false;
             if (!keepPlayingSameCamera && _activeCamera != null && _driver.IsPlaying(_activeCamera))

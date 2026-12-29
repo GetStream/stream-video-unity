@@ -314,6 +314,30 @@ namespace StreamVideo.Core.LowLevelClient
         }
 
         /// <summary>
+        /// Copies settled orientation state from <paramref name="other"/> when it is already settled
+        /// for <paramref name="cameraKey"/>. Used when a new publisher takes over an already-running
+        /// camera (call join, rejoin, or SFU migration) so it does not re-gate a settled camera.
+        /// </summary>
+        internal bool TrySeedFromSettled(WebCamOrientationGate other, object cameraKey)
+        {
+            if (other == null || cameraKey == null || !other._isSettled
+                || !ReferenceEquals(other._trackedCamera, cameraKey))
+            {
+                return false;
+            }
+
+            _trackedCamera = cameraKey;
+            _isSettled = true;
+            _hasCandidate = true;
+            _candidate = other._candidate;
+            _stableFrameCount = RequiredStableFrames;
+            _ignoreNextUpdate = false;
+            _rotation = other._rotation;
+            _verticallyMirrored = other._verticallyMirrored;
+            return true;
+        }
+
+        /// <summary>
         /// Observes a camera frame and returns true once orientation metadata is safe to render.
         /// Automatically resets when <paramref name="cameraKey"/> changes to a different camera instance
         /// or when playback stops.

@@ -118,15 +118,44 @@ namespace StreamVideo.Core.LowLevelClient
         /// </summary>
         public RenderTexture PublishedVideoTexture => _hasValidPublishedVideoFrame ? _publisherVideoTrackTexture : null;
 
+        internal WebCamOrientationGate OrientationGate => _orientationGate;
+
+        internal bool HasValidPublishedVideoFrame => _hasValidPublishedVideoFrame;
+
+        internal int AppliedPublisherVideoRotation => _publisherVideoRotation;
+
+        internal bool AppliedPublisherVideoVerticallyMirrored => _publisherVideoVerticallyMirrored;
+
+        internal bool IsAwaitingPublishedVideoFrame
+            => !_hasValidPublishedVideoFrame
+               && !_orientationGate.IsSettled
+               && _publisherVideoTrackTexture != null
+               && _publisherVideoTrack != null
+               && _publisherVideoTrack.Enabled;
+
         /// <summary>
         /// Marks the published video texture as awaiting a fresh, orientation-settled camera frame.
-        /// Keeps the track alive while preventing stale or transitional-orientation frames from being
-        /// blitted or exposed through <see cref="PublishedVideoTexture"/>.
+        /// Keeps the track alive while clearing any previously published pixels so neither the encoder
+        /// nor <see cref="PublishedVideoTexture"/> exposes stale or transitional-orientation frames.
         /// </summary>
         internal void InvalidateVideoOrientation()
         {
+            var hadValidFrame = _hasValidPublishedVideoFrame;
             _hasValidPublishedVideoFrame = false;
             _orientationGate.Reset(ignoreNextUpdate: true);
+            if (hadValidFrame)
+            {
+                ClearRenderTextureToBlack(_publisherVideoTrackTexture);
+            }
+        }
+
+        internal void SeedPublishedVideoFrameForTests(RenderTexture texture, int rotation = 0,
+            bool verticallyMirrored = false)
+        {
+            _publisherVideoTrackTexture = texture;
+            _hasValidPublishedVideoFrame = texture != null;
+            _publisherVideoRotation = rotation;
+            _publisherVideoVerticallyMirrored = verticallyMirrored;
         }
 
         public PublisherPeerConnection(ILogs logs, IEnumerable<ICEServer> iceServers,
@@ -1018,7 +1047,7 @@ namespace StreamVideo.Core.LowLevelClient
         private bool IsPublisherVideoUprightPassActive
             => _publisherVideoRotation != 0 || _publisherVideoVerticallyMirrored;
 
-        private VideoResolution PublisherTargetResolution
+        internal VideoResolution PublisherTargetResolution
             => PublisherVideoRotator.Rotate(CameraSpaceTargetResolution, _publisherVideoRotation);
 
         private VideoResolution CameraSpaceTargetResolution
@@ -1375,19 +1404,7 @@ namespace StreamVideo.Core.LowLevelClient
                     $"Can't create publisher video track because `{nameof(_mediaInputProvider.VideoInput)}` is null");
             }
 
-            _hasValidPublishedVideoFrame = false;
-            _orientationGate.Clear(ignoreNextUpdate: true);
-            _publisherVideoRotation = 0;
-            _publisherVideoVerticallyMirrored = false;
-
-            // Use the current camera orientation only as an initial size hint when the camera is already
-            // delivering frames; BlitPublisherVideoFrame still waits for orientation stability before blitting.
-            if (PublisherVideoRotator.TryGetUprightOrientation(_mediaInputProvider.VideoInput, out var rotation,
-                    out var verticallyMirrored))
-            {
-                ApplyPublisherVideoOrientation(rotation, verticallyMirrored);
-            }
-
+            PrepareVideoOrientationForNewTrack(_mediaInputProvider.VideoInput);
             _publisherVideoTrackTexture = CreatePublisherVideoTrackTexture();
 
 #if STREAM_DEBUG_ENABLED
@@ -1405,6 +1422,47 @@ namespace StreamVideo.Core.LowLevelClient
                 + " | encodeCopy=VerticalFlipCopy after this RT");
 #endif
             return track;
+        }
+
+        internal void PrepareVideoOrientationForNewTrack(WebCamTexture videoInput,
+            WebCamFrameSnapshot? snapshotOverride = null)
+        {
+            _hasValidPublishedVideoFrame = false;
+
+            var canReadOrientation = false;
+            var rotation = 0;
+            var verticallyMirrored = false;
+
+            if (snapshotOverride.HasValue)
+            {
+                var snapshot = snapshotOverride.Value;
+                if (snapshot.IsPlaying && snapshot.HasValidDimensions)
+                {
+                    canReadOrientation = true;
+                    rotation = snapshot.Rotation;
+                    verticallyMirrored = snapshot.VerticallyMirrored;
+                }
+            }
+            else if (PublisherVideoRotator.TryGetUprightOrientation(videoInput, out rotation, out verticallyMirrored))
+            {
+                canReadOrientation = true;
+            }
+
+            if (canReadOrientation && _mediaInputProvider.TryCopySettledVideoOrientation(_orientationGate, videoInput))
+            {
+                ApplyPublisherVideoOrientation(rotation, verticallyMirrored);
+                return;
+            }
+
+            _orientationGate.Clear(ignoreNextUpdate: true);
+
+            // Preserve the last known orientation as the initial RT size hint when a newly started or
+            // switched camera still reports 16x16, avoiding a landscape RT resize and extra renegotiation
+            // on portrait camera switches. ApplyPublisherVideoOrientation overwrites it once settled.
+            if (canReadOrientation)
+            {
+                ApplyPublisherVideoOrientation(rotation, verticallyMirrored);
+            }
         }
 
 
@@ -1448,13 +1506,23 @@ namespace StreamVideo.Core.LowLevelClient
             var texture = new RenderTexture((int)res.Width, (int)res.Height, 0, format);
             if (texture.Create())
             {
-                var previous = RenderTexture.active;
-                RenderTexture.active = texture;
-                GL.Clear(false, true, Color.black);
-                RenderTexture.active = previous;
+                ClearRenderTextureToBlack(texture);
             }
 
             return texture;
+        }
+
+        private static void ClearRenderTextureToBlack(RenderTexture texture)
+        {
+            if (texture == null || !texture.IsCreated())
+            {
+                return;
+            }
+
+            var previous = RenderTexture.active;
+            RenderTexture.active = texture;
+            GL.Clear(false, true, Color.black);
+            RenderTexture.active = previous;
         }
 
         private void ReleasePublisherVideoTrackTexture()

@@ -297,6 +297,50 @@ namespace StreamVideo.Tests.Editor
             Assert.That(mirrored, Is.True, "Mirror state must be preserved during steady-state rotation.");
         }
 
+        [Test]
+        public void When_seeding_gate_from_settled_gate_for_same_camera_expect_immediately_settled_without_regating()
+        {
+            var sourceGate = new WebCamOrientationGate();
+            var targetGate = new WebCamOrientationGate();
+            var camera = new object();
+            var portrait = new WebCamFrameSnapshot(true, true, 1280, 720, 90, true);
+
+            sourceGate.TryObserve(camera, portrait, out _, out _);
+            Assert.That(sourceGate.TryObserve(camera, portrait, out _, out _), Is.True,
+                "Precondition: source gate is settled for the active camera.");
+
+            Assert.That(targetGate.TrySeedFromSettled(sourceGate, camera), Is.True,
+                "Seeding from a settled gate for the same camera instance must succeed.");
+            Assert.That(targetGate.IsSettled, Is.True,
+                "Seeded gate must already be settled so join/rejoin/migration does not drop frames.");
+            Assert.That(targetGate.TryObserve(camera,
+                new WebCamFrameSnapshot(true, false, 1280, 720, 90, true), out var rotation, out var mirrored), Is.True,
+                "Seeded gate must allow rendering immediately on the next frame even when didUpdateThisFrame is false.");
+            Assert.That(rotation, Is.EqualTo(90), "Seeded gate must preserve the settled rotation.");
+            Assert.That(mirrored, Is.True, "Seeded gate must preserve the settled mirror state.");
+        }
+
+        [Test]
+        public void When_seeding_gate_from_unsettled_or_different_camera_expect_seed_rejected()
+        {
+            var sourceGate = new WebCamOrientationGate();
+            var targetGate = new WebCamOrientationGate();
+            var frontCamera = new object();
+            var rearCamera = new object();
+            var portrait = new WebCamFrameSnapshot(true, true, 1280, 720, 90, true);
+
+            sourceGate.TryObserve(frontCamera, portrait, out _, out _);
+            Assert.That(targetGate.TrySeedFromSettled(sourceGate, frontCamera), Is.False,
+                "An unsettled source gate must not seed a target gate.");
+
+            Assert.That(sourceGate.TryObserve(frontCamera, portrait, out _, out _), Is.True,
+                "Precondition: source gate settles for frontCamera.");
+            Assert.That(targetGate.TrySeedFromSettled(sourceGate, rearCamera), Is.False,
+                "A gate settled for a different camera instance must not seed a newly switched camera.");
+            Assert.That(targetGate.IsSettled, Is.False,
+                "Rejected seed must keep the target gate unsettled.");
+        }
+
         private PublisherVideoRotator _rotator;
         private RenderTexture _destination;
         private Texture2D _source;

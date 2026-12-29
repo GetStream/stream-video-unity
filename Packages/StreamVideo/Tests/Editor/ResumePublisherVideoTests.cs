@@ -421,6 +421,44 @@ namespace StreamVideo.Tests.Editor
                 "A later Update must not overwrite the camera the user selected.");
         }
 
+        [Test]
+        public void When_same_playing_device_reselected_before_window_expires_expect_resume_recovery_remains_armed()
+        {
+            var front = new CameraDeviceInfo("Front Camera", true, _manager);
+            _manager.SelectDevice(front, VideoResolution.Res_720p, enable: true, requestedFPS: 30);
+            var camera = _manager.GetSelectedDeviceWebCamTexture();
+
+            Suspend();
+            _driver.SetDidUpdateThisFrame(camera, false);
+            Resume();
+            var playCountAfterResume = _driver.GetPlayCount(camera);
+            var createdCountAfterResume = _driver.Created.Count;
+
+            UpdateAt(0f);
+
+            // Re-selecting the same already-playing device must neither restart capture immediately
+            // nor cancel the pending resume recovery for a stalled camera.
+            _driver.UnscaledTime = 1f;
+            _manager.SelectDevice(front, VideoResolution.Res_720p, enable: true, requestedFPS: 30);
+
+            Assert.That(_driver.GetPlayCount(camera), Is.EqualTo(playCountAfterResume),
+                "Re-selecting the same playing device must not immediately restart capture.");
+            Assert.That(_driver.Created.Count, Is.EqualTo(createdCountAfterResume),
+                "Re-selecting the same playing device must not allocate a replacement camera.");
+
+            // Because the resumed camera is still delivering no frames, recovery must still restart it at Window.
+            UpdateAt(Window);
+            Assert.That(_driver.GetPlayCount(camera), Is.EqualTo(playCountAfterResume + 1),
+                "Pending resume recovery must remain armed after a no-op re-selection and restart the stalled camera.");
+
+            // And replace it after the second window if it still produces no frames.
+            UpdateAt(2 * Window);
+            Assert.That(_driver.Created.Count, Is.EqualTo(createdCountAfterResume + 1),
+                "Pending resume recovery must still replace a camera that remains stalled after restart.");
+            Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.Not.SameAs(camera),
+                "Replacement camera must take over after the stalled camera fails to recover.");
+        }
+
         private void PublishVideo() => _rtcSession.TrySetPublisherVideoTrackEnabled(true);
 
         private void Suspend() => _rtcSession.SetPublisherVideoSuspended(true);

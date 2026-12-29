@@ -360,6 +360,55 @@ namespace StreamVideo.Tests.Editor
             }
         }
 
+        [Test]
+        public void When_camera_fallback_disallowed_while_publisher_settling_expect_published_frame_held_and_orientation_synced()
+        {
+            var currentSnapshot = new WebCamFrameSnapshot(true, true, 64, 48, 90, true);
+            using (var gatedRenderer = new LocalPreviewRenderer(_ => currentSnapshot))
+            {
+                var texture = gatedRenderer.GetOrCreate();
+                var portraitPublished = CreatePublished(48, 64);
+                try
+                {
+                    // Settle preview while copying the published RT
+                    gatedRenderer.Render(_camera, portraitPublished);
+                    gatedRenderer.Render(_camera, portraitPublished);
+                    Assert.That(gatedRenderer.HasValidFrame, Is.True,
+                        "Precondition: preview has a valid published frame.");
+                    Assert.That(gatedRenderer.LastSource, Is.SameAs(portraitPublished),
+                        "Precondition: preview is copying the published RT.");
+
+                    // While a replacement publisher settles (published == null, allowCameraFallback: false),
+                    // hold the last published preview without falling back to the raw unfiltered camera.
+                    currentSnapshot = new WebCamFrameSnapshot(true, true, 64, 48, 0, false);
+                    gatedRenderer.Render(_camera, null, allowCameraFallback: false);
+                    Assert.That(gatedRenderer.LastSource, Is.SameAs(portraitPublished),
+                        "Disallowing camera fallback must hold the published preview instead of blitting raw camera.");
+                    Assert.That(texture.width, Is.EqualTo(48),
+                        "Holding preview while publisher settles must not bounce texture width to raw camera size.");
+                    Assert.That(texture.height, Is.EqualTo(64),
+                        "Holding preview while publisher settles must not bounce texture height to raw camera size.");
+                    Assert.That(gatedRenderer.AppliedCameraRotation, Is.EqualTo(0),
+                        "Camera rotation must stay synced even while camera fallback is disallowed.");
+                    Assert.That(gatedRenderer.AppliedCameraVerticallyMirrored, Is.False,
+                        "Camera mirror state must stay synced even while camera fallback is disallowed.");
+
+                    // Leaving the call re-enables camera fallback with the synced orientation
+                    gatedRenderer.Render(_camera, null, allowCameraFallback: true);
+                    Assert.That(gatedRenderer.LastSource, Is.SameAs(_camera),
+                        "Re-enabling camera fallback must immediately render the local camera.");
+                    Assert.That(texture.width, Is.EqualTo(64),
+                        "Fallback preview width must reflect the synced landscape camera orientation.");
+                    Assert.That(texture.height, Is.EqualTo(48),
+                        "Fallback preview height must reflect the synced landscape camera orientation.");
+                }
+                finally
+                {
+                    DestroyPublished(portraitPublished);
+                }
+            }
+        }
+
         private static Color ReadPixel(RenderTexture rt, int x, int y)
         {
             var previous = RenderTexture.active;

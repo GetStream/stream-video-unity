@@ -29,6 +29,8 @@ namespace StreamVideo.Core.BackgroundFilters
 
         internal bool AppliedCameraVerticallyMirrored => _cameraVerticallyMirrored;
 
+        internal WebCamOrientationGate OrientationGate => _orientationGate;
+
         /// <summary>
         /// Returns the preview texture, creating it on first access. Main thread only.
         /// </summary>
@@ -70,7 +72,11 @@ namespace StreamVideo.Core.BackgroundFilters
 
         /// <param name="camera">Local camera, shown rotated upright while <paramref name="published"/> is null.</param>
         /// <param name="published">Upright frame sent to other participants, or null while nothing is published.</param>
-        public void Render(Texture camera, RenderTexture published)
+        /// <param name="allowCameraFallback">
+        /// When false and <paramref name="published"/> is null, advances orientation tracking without blitting
+        /// the raw <paramref name="camera"/> so self-view holds steady while a publisher settles.
+        /// </param>
+        public void Render(Texture camera, RenderTexture published, bool allowCameraFallback = true)
         {
             if (_texture == null || camera == null)
             {
@@ -115,6 +121,11 @@ namespace StreamVideo.Core.BackgroundFilters
 
                 LastSource = published;
                 MarkFrameRendered(wasValid, prevWidth, prevHeight);
+                return;
+            }
+
+            if (!allowCameraFallback)
+            {
                 return;
             }
 

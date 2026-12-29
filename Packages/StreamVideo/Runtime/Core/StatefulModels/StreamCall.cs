@@ -579,7 +579,7 @@ namespace StreamVideo.Core.StatefulModels
         public void StopWatching()
         {
             ThrowIfHandleInvalid();
-            Client.StopWatchingCall(this);
+            Client.StopWatchingCall(this, SessionGeneration);
         }
 
         public Task EndAsync()

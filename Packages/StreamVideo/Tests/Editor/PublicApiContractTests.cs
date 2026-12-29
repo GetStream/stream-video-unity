@@ -1218,6 +1218,117 @@ namespace StreamVideo.Tests.Editor
                 "ActiveCall must be cleared after call.ended tears down the joined call.");
         }
 
+        [UnityTest]
+        public IEnumerator When_stop_watching_called_inside_connected_call_left_expect_subsequent_events_suppressed()
+            => When_stop_watching_called_inside_connected_call_left_expect_subsequent_events_suppressed_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_stop_watching_called_inside_connected_call_left_expect_subsequent_events_suppressed_Async()
+        {
+            using var harness = new RtcSessionRecoveryHarness();
+            var joined = await harness.ConnectAndJoinAsync("call-stop-in-callleft");
+
+            var stopCalledInCallLeft = false;
+            var endedCount = 0;
+            harness.Client.CallLeft += (call, _) =>
+            {
+                if (ReferenceEquals(call, joined))
+                {
+                    call.StopWatching();
+                    stopCalledInCallLeft = true;
+                }
+            };
+            joined.Ended += () => endedCount++;
+
+            await joined.LeaveAsync();
+            Assert.That(stopCalledInCallLeft, Is.True,
+                "Precondition: CallLeft must fire on connected LeaveAsync.");
+
+            harness.Coordinator.SendCallEndedEvent(joined.Cid);
+            await harness.SettleAsync();
+
+            Assert.That(endedCount, Is.EqualTo(0),
+                "Calling StopWatching inside a connected CallLeft callback must suppress subsequent coordinator events for the left call.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_stop_watching_called_inside_connected_call_left_after_reentrant_join_expect_new_join_receives_events()
+            => When_stop_watching_called_inside_connected_call_left_after_reentrant_join_expect_new_join_receives_events_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_stop_watching_called_inside_connected_call_left_after_reentrant_join_expect_new_join_receives_events_Async()
+        {
+            using var harness = new RtcSessionRecoveryHarness();
+            var joined = await harness.ConnectAndJoinAsync("call-reentrant-stop");
+
+            Task<IStreamCall> reentrantJoinTask = null;
+            CallLeaveReason? secondLeaveReason = null;
+            harness.Client.CallLeft += (call, reason) =>
+            {
+                if (ReferenceEquals(call, joined) && reentrantJoinTask == null)
+                {
+                    reentrantJoinTask = harness.Client.JoinCallAsync(
+                        StreamCallType.Default, "call-reentrant-stop", new JoinCallOptions { Create = true });
+                }
+                else if (reentrantJoinTask != null)
+                {
+                    secondLeaveReason = reason;
+                }
+            };
+            harness.Client.CallLeft += (call, reason) =>
+            {
+                if (ReferenceEquals(call, joined) && reason == CallLeaveReason.UserLeft)
+                {
+                    call.StopWatching();
+                }
+            };
+
+            await joined.LeaveAsync();
+            Assert.That(reentrantJoinTask, Is.Not.Null,
+                "Precondition: first CallLeft handler must start a re-entrant join.");
+
+            var rejoined = await reentrantJoinTask;
+            await harness.SettleAsync();
+            Assert.That(harness.Client.ActiveCall, Is.SameAs(rejoined),
+                "Re-entrant join from CallLeft must complete.");
+
+            var endedCount = 0;
+            rejoined.Ended += () => endedCount++;
+
+            harness.Coordinator.SendCallEndedEvent(rejoined.Cid);
+            await harness.SettleAsync();
+
+            Assert.That(secondLeaveReason, Is.EqualTo(CallLeaveReason.CallEndedByServer),
+                "StopWatching in CallLeft must not suppress coordinator events for a re-entrant join of the same call.");
+            Assert.That(endedCount, Is.EqualTo(1),
+                "Re-joined active call must still raise Ended.");
+            Assert.That(harness.Client.ActiveCall, Is.Null,
+                "ActiveCall must be cleared after call.ended tears down the re-joined call.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_stop_watching_called_after_leave_async_expect_subsequent_events_suppressed()
+            => When_stop_watching_called_after_leave_async_expect_subsequent_events_suppressed_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_stop_watching_called_after_leave_async_expect_subsequent_events_suppressed_Async()
+        {
+            using var harness = new RtcSessionRecoveryHarness();
+            var joined = await harness.ConnectAndJoinAsync("call-stop-after-leave");
+
+            await joined.LeaveAsync();
+            joined.StopWatching();
+
+            var endedCount = 0;
+            joined.Ended += () => endedCount++;
+
+            harness.Coordinator.SendCallEndedEvent(joined.Cid);
+            await harness.SettleAsync();
+
+            Assert.That(endedCount, Is.EqualTo(0),
+                "Calling StopWatching after LeaveAsync on a previously joined call must suppress subsequent coordinator events on the current connection.");
+        }
+
         #endregion
 
         #region T08 — Custom Events, Reactions, Empty OwnCapabilities

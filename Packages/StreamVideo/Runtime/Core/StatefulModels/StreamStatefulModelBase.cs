@@ -53,6 +53,8 @@ namespace StreamVideo.Core.StatefulModels
         protected bool IsHandleValid => !Client.IsDisposed
             && (Client.SessionGeneration == _sessionGeneration || Client.IsActiveOrLeavingHandle(this));
 
+        internal int SessionGeneration => _sessionGeneration;
+
         protected void ThrowIfHandleInvalid() => Client.ThrowIfHandleInvalid(this, _sessionGeneration);
 
         protected void LoadCustomData(Dictionary<string, object> customData)

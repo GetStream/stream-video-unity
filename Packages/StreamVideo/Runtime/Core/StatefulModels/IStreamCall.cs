@@ -242,15 +242,33 @@ namespace StreamVideo.Core.StatefulModels
         CallEgress Egress { get; }
 
         /// <summary>
-        /// Leave the call without ending it. Other participants will remain connected.
-        /// Performs best-effort local cleanup and teardown without throwing on network or teardown errors;
-        /// safe to call (no-op) on a valid handle when this call is not currently active.
+        /// Leave the active call without ending it. Other participants will remain connected.
+        /// When this call is currently active, performs best-effort local cleanup and teardown without throwing on
+        /// network or teardown errors, and removes this call from watched-call reconnect restoration.
+        /// Call <see cref="StopWatching"/> after leaving (or inside <see cref="IStreamVideoClient.CallLeft"/>)
+        /// if you also want to suppress remaining coordinator updates for this call on the current connection.
+        /// When this call is not currently active (including a watched, non-active call), this method is a safe no-op
+        /// and does not stop watching; call <see cref="StopWatching"/> to stop watching a non-active call.
         /// Throws <see cref="InvalidOperationException"/> if this handle belongs to a previous client session
         /// (for example after <see cref="IStreamVideoClient.DisconnectAsync"/> or switching users),
         /// or <see cref="ObjectDisposedException"/> if the client has been disposed.
         /// If you wish to end the call for all participants you can use <see cref="EndAsync"/>.
         /// </summary>
         Task LeaveAsync();
+
+        /// <summary>
+        /// Stops watching this call for coordinator updates on the current connection and removes it from watched-call
+        /// reconnect restoration (for calls watched via <see cref="IStreamVideoClient.GetCallAsync(StreamCallType, string)"/>,
+        /// <see cref="IStreamVideoClient.GetOrCreateCallAsync(StreamCallType, string)"/>, or a previously joined call
+        /// after leaving).
+        /// Safe to call (no-op) when this call is not currently watched; does not suppress events for unwatched calls.
+        /// Does not leave an active media call or suppress events for the active or currently joining call;
+        /// use <see cref="LeaveAsync"/> to leave an active call.
+        /// Throws <see cref="InvalidOperationException"/> if this handle belongs to a previous client session
+        /// (for example after <see cref="IStreamVideoClient.DisconnectAsync"/> or switching users),
+        /// or <see cref="ObjectDisposedException"/> if the client has been disposed.
+        /// </summary>
+        void StopWatching();
 
         /// <summary>
         /// Requests the server to end the call for all participants.

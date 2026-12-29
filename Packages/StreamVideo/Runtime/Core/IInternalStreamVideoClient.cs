@@ -29,6 +29,8 @@ namespace StreamVideo.Core
 
         Task LeaveCallAsync(IStreamCall call);
 
+        void StopWatchingCall(IStreamCall call, int handleSessionGeneration);
+
         Task EndCallAsync(IStreamCall call);
 
         Task StartHLSAsync(IStreamCall call);

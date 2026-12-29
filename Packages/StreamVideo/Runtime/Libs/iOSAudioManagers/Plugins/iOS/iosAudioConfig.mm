@@ -22,6 +22,12 @@ static BOOL s_streamAudioDeviceRestartRequested = NO;
 // interruption (such as Siri or an incoming phone call banner).
 static BOOL s_streamAudioInterrupted = NO;
 
+// Actual I/O buffer duration and sample rate observed right after Configure succeeded.
+// Used to detect regression (e.g. 10 ms / 48 kHz -> 43 ms / 24 kHz) without falsely
+// flagging projects whose Unity engine permanently locks a >20 ms buffer.
+static double s_streamConfiguredIOBufferDuration = 0.0;
+static double s_streamConfiguredSampleRate = 0.0;
+
 // Matches StreamVideo.Core.DeviceManagers.AudioOutputRoute.
 static const int kStreamOutputRouteSpeaker = 0;
 static const int kStreamOutputRouteEarpiece = 1;
@@ -349,7 +355,12 @@ static BOOL StreamReapplySession() {
     BOOL playAndRecord = [audioSession.category isEqualToString:AVAudioSessionCategoryPlayAndRecord];
     BOOL voiceProcessing = [audioSession.mode isEqualToString:AVAudioSessionModeVideoChat] ||
                            [audioSession.mode isEqualToString:AVAudioSessionModeVoiceChat];
-    return categoryOk && activateOk && playAndRecord && voiceProcessing;
+    BOOL ok = categoryOk && activateOk && playAndRecord && voiceProcessing;
+    if (ok) {
+        s_streamConfiguredIOBufferDuration = audioSession.IOBufferDuration;
+        s_streamConfiguredSampleRate = audioSession.sampleRate;
+    }
+    return ok;
 }
 
 // A suspended app gets the interruption only on resume, and no end follows it.
@@ -542,6 +553,8 @@ void _StreamDeconfigureAudioSession() {
     s_streamSessionConfigured = NO;
     s_streamAudioDeviceRestartRequested = NO;
     s_streamAudioInterrupted = NO;
+    s_streamConfiguredIOBufferDuration = 0.0;
+    s_streamConfiguredSampleRate = 0.0;
     s_streamObservedOutputRoute = -1;
     s_streamActiveOutputRouteChanged = NO;
     if (!s_streamOutputRouteExplicit) {
@@ -648,28 +661,37 @@ int _StreamIsHardwareNoiseCancellationActive() {
 }
 
 // Returns 1 if AVAudioSession is currently healthy for VoiceProcessingIO WebRTC calls:
-// PlayAndRecord + VideoChat/VoiceChat, plus IOBufferDuration <= 20 ms and sampleRate >= 44.1 kHz
-// on non-Bluetooth-voice routes (catching Unity FMOD's AmbientSound / 24 kHz / 43 ms clobber
-// on foreground resume without false-positiving on Bluetooth HFP 8/16 kHz headsets).
+// PlayAndRecord + VideoChat/VoiceChat, plus no regression of IOBufferDuration (> 20 ms)
+// or sampleRate (< 44.1 kHz) relative to what Configure achieved on non-Bluetooth-voice
+// routes (catching Unity FMOD's AmbientSound / 24 kHz / 43 ms clobber on foreground
+// resume without false-positiving on Bluetooth HFP headsets or projects where Unity
+// permanently locked a >20 ms DSP buffer).
 int _StreamIsAudioSessionReadyForWebRTC() {
     AVAudioSession *audioSession = [AVAudioSession sharedInstance];
     BOOL playAndRecord = [audioSession.category isEqualToString:AVAudioSessionCategoryPlayAndRecord];
     BOOL voiceProcessing = [audioSession.mode isEqualToString:AVAudioSessionModeVideoChat] ||
                            [audioSession.mode isEqualToString:AVAudioSessionModeVoiceChat];
     BOOL isBluetoothVoice = StreamIsCurrentRouteBluetoothVoice(audioSession);
-    BOOL ioBufferOk = isBluetoothVoice ||
-                      audioSession.IOBufferDuration <= kStreamPreferredIOBufferDuration * 2.0;
-    BOOL sampleRateOk = isBluetoothVoice ||
-                        audioSession.sampleRate >= kStreamMinBuiltInSampleRate;
+    double maxPreferredIOBuffer = kStreamPreferredIOBufferDuration * 2.0;
+    BOOL ioBufferRegressed = !isBluetoothVoice &&
+                             s_streamConfiguredIOBufferDuration > 0.0 &&
+                             s_streamConfiguredIOBufferDuration <= maxPreferredIOBuffer &&
+                             audioSession.IOBufferDuration > maxPreferredIOBuffer;
+    BOOL sampleRateRegressed = !isBluetoothVoice &&
+                               s_streamConfiguredSampleRate >= kStreamMinBuiltInSampleRate &&
+                               audioSession.sampleRate < kStreamMinBuiltInSampleRate;
 
-    BOOL ready = playAndRecord && voiceProcessing && ioBufferOk && sampleRateOk;
+    BOOL ready = playAndRecord && voiceProcessing && !ioBufferRegressed && !sampleRateRegressed;
     if (!ready) {
         NSLog(@"[StreamVideo iOS Audio] Session not ready for WebRTC: category=%@ mode=%@ "
-              "sampleRate=%.0f IOBuffer=%.1fms btVoice=%@ input=%@ output=%@",
+              "sampleRate=%.0f (configured=%.0f) IOBuffer=%.1fms (configured=%.1fms) "
+              "btVoice=%@ input=%@ output=%@",
               audioSession.category,
               audioSession.mode,
               audioSession.sampleRate,
+              s_streamConfiguredSampleRate,
               audioSession.IOBufferDuration * 1000.0,
+              s_streamConfiguredIOBufferDuration * 1000.0,
               isBluetoothVoice ? @"YES" : @"NO",
               audioSession.currentRoute.inputs.firstObject.portType,
               audioSession.currentRoute.outputs.firstObject.portType);

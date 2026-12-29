@@ -479,7 +479,7 @@ This section is mandatory for changes to Stream's Unity Video SDK and its custom
   - **Work:**
     1. Push the `bugfix/<issue-id>-...` branch and open a draft/PR (only after local static checks on `.asmdef`, `#if UNITY_*` guards, C# 9 compatibility, and `DocsCodeSamples/` pass).
     2. Monitor GitHub Actions CI (`main.ci.cd.workflow.yml`): EditMode tests, PlayMode tests, and the multi-Editor Android IL2CPP build matrix (`2021.3.36f1`, `2021.3.45f2`, `2022.3.62f2`, `2023.2.20f1`, `6000.0.63f1`, `6000.1.17f1`, `6000.2.12f1`).
-    3. Use `python3 ~/.cursor/scripts/ci-digest.py <pr-or-run-id>` on any failure and fix before proceeding.
+    3. Inspect any GitHub Actions CI failures and fix before proceeding.
   - **Touchpoints:** GitHub Actions CI on the PR branch.
   - **Dependencies:** T03, T04, T05.
   - **Caveats:** Per policy, do not merge without an approving human review; do not run local Unity CLI tests unless explicitly requested.
@@ -512,7 +512,7 @@ This section is mandatory for changes to Stream's Unity Video SDK and its custom
     1. Create a Linear issue and branch in the WebRTC fork (`stream_com.unity.webrtc`).
     2. Implement the minimal fix indicated by `T02` in `Plugin~/WebRTCPlugin/Context.cpp` (and/or `UnityAudioTrackSource.cpp` / `MiniaudioDuplexDevice.cpp`).
     3. Add C++ host regression tests in `Plugin~/WebRTCPluginTest/ContextTest.cpp` covering the reproduced scenario while keeping all existing `UNI-361` and `UNI-363` tests (`IosQuietSpeechAndImpactsDuringSpeechPauses`, `DelayedSpeakerEchoWithChangingLatencyAndQuietDoubleTalk`, `NearEndSpeechKeepsItsLevelWhileTakingTurnsWithFarEnd`) green.
-    4. Rebuild affected native plugin binaries in the WebRTC fork (using the `native-builder` subagent + quiet build wrapper per workspace rules).
+    4. Rebuild affected native plugin binaries in the WebRTC fork (e.g. via `BuildScripts~/build_plugin_ios.sh` and any other affected platform build scripts).
     5. Land and merge the WebRTC fork PR (with required human approval).
     6. Copy the merged fork's `Runtime/` directory over `Packages/StreamVideo/Runtime/Libs/io.stream.unity.webrtc/Runtime/` (never replacing `package.json`, README, changelog, license, third-party notices, or `Editor/*.meta`), verify CI across `2021.3`–`6000.x`, and re-verify on physical iPhone + Android (echo check + 5–10 min idle-then-talk check).
   - **Touchpoints:**

@@ -75,6 +75,8 @@ namespace StreamVideo.Core.StatefulModels
 
         public event Action Ended;
 
+        public event Action BlockedUserIdsChanged;
+
         public event Action<BackgroundFilterPerformance> BackgroundFilterPerformanceChanged
         {
             add
@@ -144,7 +146,6 @@ namespace StreamVideo.Core.StatefulModels
         public IReadOnlyList<string> BlockedUserIds => _blockedUserIds;
         public IReadOnlyList<OwnCapability> OwnCapabilities => _ownCapabilities;
         public IEnumerable<CallMember> Members => _members.Values;
-        public IEnumerable<IStreamVideoUser> BlockedUsers => _blockedUsers;
 
         public string Cid { get; private set; }
 
@@ -738,7 +739,7 @@ namespace StreamVideo.Core.StatefulModels
 
             JoinAheadTimeSeconds = dto.JoinAheadTimeSeconds;
             Captioning = dto.Captioning;
-            _blockedUserIds.TryReplaceValuesFromDto(dto.BlockedUserIds);
+            var blockedUserIdsChanged = TryUpdateBlockedUserIdsFromDto(dto.BlockedUserIds);
             Cid = dto.Cid;
             if (dto.CreatedAt != default || isNewCallInstance)
             {
@@ -810,6 +811,11 @@ namespace StreamVideo.Core.StatefulModels
 
             // Depends on Session.Participants so load as last
             LoadCustomData(dto.Custom);
+
+            if (blockedUserIdsChanged)
+            {
+                BlockedUserIdsChanged.SafeInvoke(Logs);
+            }
         }
 
         void IUpdateableFrom<GetCallResponseInternalDTO, StreamCall>.UpdateFromDto(GetCallResponseInternalDTO dto,
@@ -1181,6 +1187,70 @@ namespace StreamVideo.Core.StatefulModels
             }
         }
 
+        internal void ApplyBlockedUser(string userId)
+        {
+            if (string.IsNullOrEmpty(userId) || _blockedUserIds.Contains(userId))
+            {
+                return;
+            }
+
+            _blockedUserIds.Add(userId);
+            BlockedUserIdsChanged.SafeInvoke(Logs);
+            NotifyUpdated();
+        }
+
+        internal void ApplyUnblockedUser(string userId)
+        {
+            if (string.IsNullOrEmpty(userId) || !_blockedUserIds.Remove(userId))
+            {
+                return;
+            }
+
+            BlockedUserIdsChanged.SafeInvoke(Logs);
+            NotifyUpdated();
+        }
+
+        private bool TryUpdateBlockedUserIdsFromDto(List<string> dtoBlockedUserIds)
+        {
+            if (dtoBlockedUserIds == null)
+            {
+                return false;
+            }
+
+            var deduped = new List<string>(dtoBlockedUserIds.Count);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < dtoBlockedUserIds.Count; i++)
+            {
+                var userId = dtoBlockedUserIds[i];
+                if (!string.IsNullOrEmpty(userId) && seen.Add(userId))
+                {
+                    deduped.Add(userId);
+                }
+            }
+
+            var changed = deduped.Count != _blockedUserIds.Count;
+            if (!changed)
+            {
+                for (var i = 0; i < _blockedUserIds.Count; i++)
+                {
+                    if (!seen.Contains(_blockedUserIds[i]))
+                    {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!changed)
+            {
+                return false;
+            }
+
+            _blockedUserIds.Clear();
+            _blockedUserIds.AddRange(deduped);
+            return true;
+        }
+
         //StreamTOdo: check why this is not handled by UpdateFromDto
         internal void UpdateOwnCapabilitiesFrom(
             UpdatedCallPermissionsEventInternalDTO updatedCallPermissionsEvent)
@@ -1379,16 +1449,12 @@ namespace StreamVideo.Core.StatefulModels
 
         #region State
 
-        //StreamTodo: is this always in sync with _blockedUsers? 
         private readonly List<string> _blockedUserIds = new List<string>();
 
         // Below is not part of call response
 
         private readonly Dictionary<string, CallMember> _members = new Dictionary<string, CallMember>();
         private readonly List<OwnCapability> _ownCapabilities = new List<OwnCapability>();
-
-        //StreamTodo: update this from BlockedUserEvent & UnblockedUserEvent + what about the initial state when we join? We only receive _blockedUserIds
-        private readonly List<StreamVideoUser> _blockedUsers = new List<StreamVideoUser>();
 
         private readonly LinkedList<string> _localPinsSessionIds = new LinkedList<string>();
         private readonly List<string> _serverPinsSessionIds = new List<string>();

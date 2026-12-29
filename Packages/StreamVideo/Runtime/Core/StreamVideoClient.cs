@@ -199,7 +199,9 @@ namespace StreamVideo.Core
                     return existingCall;
                 }
 
-                if (existingCall.EndedAt.HasValue && !callData.Call.EndedAt.HasValue)
+                if (existingCall.EndedAt.HasValue && !callData.Call.EndedAt.HasValue &&
+                    !StreamCall.IsNewCallInstanceForEndedCall(existingCall.CreatedAt, existingCall.EndedAt,
+                        callData.Call))
                 {
                     if (IsWatchSessionActive())
                     {
@@ -267,7 +269,9 @@ namespace StreamVideo.Core
                     return existingCall;
                 }
 
-                if (existingCall.EndedAt.HasValue && !callData.Call.EndedAt.HasValue)
+                if (existingCall.EndedAt.HasValue && !callData.Call.EndedAt.HasValue &&
+                    !StreamCall.IsNewCallInstanceForEndedCall(existingCall.CreatedAt, existingCall.EndedAt,
+                        callData.Call, callData.Created))
                 {
                     if (IsWatchSessionActive())
                     {

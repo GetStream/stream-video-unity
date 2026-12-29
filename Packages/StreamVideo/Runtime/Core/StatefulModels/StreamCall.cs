@@ -697,13 +697,41 @@ namespace StreamVideo.Core.StatefulModels
             return null;
         }
 
+        internal static bool IsNewCallInstanceForEndedCall(
+            DateTimeOffset existingCreatedAt,
+            DateTimeOffset? existingEndedAt,
+            CallResponseInternalDTO dto,
+            bool isNewlyCreated = false)
+        {
+            if (dto == null || !existingEndedAt.HasValue || dto.EndedAt.HasValue)
+            {
+                return false;
+            }
+
+            if (dto.CreatedAt != default)
+            {
+                if (existingCreatedAt != default)
+                {
+                    return dto.CreatedAt > existingCreatedAt;
+                }
+
+                return isNewlyCreated || dto.CreatedAt > existingEndedAt.Value;
+            }
+
+            return isNewlyCreated;
+        }
+
         void IUpdateableFrom<CallResponseInternalDTO, StreamCall>.UpdateFromDto(CallResponseInternalDTO dto,
             ICache cache)
+            => UpdateCallFromDto(dto, cache, isNewlyCreated: false);
+
+        private void UpdateCallFromDto(CallResponseInternalDTO dto, ICache cache, bool isNewlyCreated)
         {
             var wasBefore = IsLocalParticipantIncluded();
+            var isNewCallInstance = IsNewCallInstanceForEndedCall(CreatedAt, EndedAt, dto, isNewlyCreated);
 
             Backstage = dto.Backstage;
-            if (Backstage)
+            if (Backstage || isNewCallInstance)
             {
                 _liveStartedNotified = false;
             }
@@ -712,7 +740,10 @@ namespace StreamVideo.Core.StatefulModels
             Captioning = dto.Captioning;
             _blockedUserIds.TryReplaceValuesFromDto(dto.BlockedUserIds);
             Cid = dto.Cid;
-            CreatedAt = dto.CreatedAt;
+            if (dto.CreatedAt != default || isNewCallInstance)
+            {
+                CreatedAt = dto.CreatedAt;
+            }
             // Stop-live and some call.updated payloads send created_by with an empty id.
             // Keep the creator already on the call instead of tracking a user with no id.
             if (dto.CreatedBy != null && !string.IsNullOrEmpty(dto.CreatedBy.Id))
@@ -724,6 +755,10 @@ namespace StreamVideo.Core.StatefulModels
             if (dto.EndedAt.HasValue)
             {
                 EndedAt = dto.EndedAt;
+            }
+            else if (isNewCallInstance)
+            {
+                EndedAt = null;
             }
             Id = dto.Id;
             Ingress = cache.TryUpdateOrCreateFromDto(Ingress, dto.Ingress, () => new CallIngress());
@@ -780,7 +815,7 @@ namespace StreamVideo.Core.StatefulModels
         void IUpdateableFrom<GetCallResponseInternalDTO, StreamCall>.UpdateFromDto(GetCallResponseInternalDTO dto,
             ICache cache)
         {
-            ((IUpdateableFrom<CallResponseInternalDTO, StreamCall>)this).UpdateFromDto(dto.Call, cache);
+            UpdateCallFromDto(dto.Call, cache, isNewlyCreated: false);
 
             _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache, () => new CallMember());
             Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership, () => new CallMember());
@@ -790,7 +825,7 @@ namespace StreamVideo.Core.StatefulModels
         void IUpdateableFrom<GetOrCreateCallResponseInternalDTO, StreamCall>.UpdateFromDto(
             GetOrCreateCallResponseInternalDTO dto, ICache cache)
         {
-            ((IUpdateableFrom<CallResponseInternalDTO, StreamCall>)this).UpdateFromDto(dto.Call, cache);
+            UpdateCallFromDto(dto.Call, cache, isNewlyCreated: dto.Created);
 
             Created = dto.Created;
             _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache, () => new CallMember());
@@ -801,7 +836,7 @@ namespace StreamVideo.Core.StatefulModels
         void IUpdateableFrom<JoinCallResponseInternalDTO, StreamCall>.UpdateFromDto(JoinCallResponseInternalDTO dto,
             ICache cache)
         {
-            ((IUpdateableFrom<CallResponseInternalDTO, StreamCall>)this).UpdateFromDto(dto.Call, cache);
+            UpdateCallFromDto(dto.Call, cache, isNewlyCreated: dto.Created);
 
             Created = dto.Created;
             Credentials = cache.TryUpdateOrCreateFromDto(Credentials, dto.Credentials, () => new Credentials());
@@ -815,7 +850,7 @@ namespace StreamVideo.Core.StatefulModels
         void IUpdateableFrom<CallStateResponseFieldsInternalDTO, StreamCall>.UpdateFromDto(
             CallStateResponseFieldsInternalDTO dto, ICache cache)
         {
-            ((IUpdateableFrom<CallResponseInternalDTO, StreamCall>)this).UpdateFromDto(dto.Call, cache);
+            UpdateCallFromDto(dto.Call, cache, isNewlyCreated: false);
 
             _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache, () => new CallMember());
             Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership, () => new CallMember());

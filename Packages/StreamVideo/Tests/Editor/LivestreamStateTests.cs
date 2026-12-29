@@ -483,6 +483,11 @@ namespace StreamVideo.Tests.Editor
             => When_stop_watching_races_in_flight_fetch_with_normalized_response_cid_expect_watch_superseded_Async()
                 .RunAsIEnumerator();
 
+        [UnityTest]
+        public IEnumerator When_call_id_reused_after_ended_call_expect_ended_at_cleared_and_watched()
+            => When_call_id_reused_after_ended_call_expect_ended_at_cleared_and_watched_Async()
+                .RunAsIEnumerator();
+
         [Test]
         public void When_join_ahead_viewer_receives_backstage_call_updated_expect_viewer_stays_joined()
         {
@@ -2320,6 +2325,149 @@ namespace StreamVideo.Tests.Editor
                 "Stop-watching generation map must be pruned once all in-flight watch requests complete.");
         }
 
+        private async Task When_call_id_reused_after_ended_call_expect_ended_at_cleared_and_watched_Async()
+        {
+            using var harness = new LivestreamClientHarness();
+            await harness.ConnectUserAsync("viewer-1", "conn-1");
+
+            var createdAt1 = new DateTimeOffset(2026, 12, 29, 15, 0, 0, TimeSpan.Zero);
+            var endedAt1 = new DateTimeOffset(2026, 12, 29, 15, 10, 0, TimeSpan.Zero);
+            var createdAt2 = new DateTimeOffset(2026, 12, 29, 15, 20, 0, TimeSpan.Zero);
+
+            // 1. Reused cid fetched via GetCallAsync with a newer CreatedAt clears EndedAt and resumes watching.
+            harness.NextGetCallTask = Task.FromResult(harness.CreateGetCallHttpResponse(
+                "livestream", "call-reuse-get", backstage: false, createdAt: createdAt1));
+            var reusedGetCall = await harness.Client.GetCallAsync(StreamCallType.Livestream, "call-reuse-get");
+            var liveStartedCount = 0;
+            reusedGetCall.LiveStarted += () => liveStartedCount++;
+            ((StreamCall)reusedGetCall).NotifyLiveStarted();
+            Assert.That(liveStartedCount, Is.EqualTo(1));
+
+            harness.EnqueueCallEndedEvent("livestream", "call-reuse-get", endedAt1, createdAt: createdAt1);
+            harness.Client.Update();
+            Assert.That(reusedGetCall.EndedAt, Is.EqualTo(endedAt1));
+
+            harness.NextGetCallTask = Task.FromResult(harness.CreateGetCallHttpResponse(
+                "livestream", "call-reuse-get", backstage: false, createdAt: createdAt2));
+            var refetchedGetCall = await harness.Client.GetCallAsync(StreamCallType.Livestream, "call-reuse-get");
+            Assert.That(refetchedGetCall, Is.SameAs(reusedGetCall));
+            Assert.That(reusedGetCall.EndedAt, Is.Null,
+                "GetCallAsync returning a new call instance (newer CreatedAt) for a reused cid must clear EndedAt.");
+            Assert.That(reusedGetCall.CreatedAt, Is.EqualTo(createdAt2));
+            Assert.That(reusedGetCall.Backstage, Is.False);
+
+            ((StreamCall)reusedGetCall).NotifyLiveStarted();
+            Assert.That(liveStartedCount, Is.EqualTo(2),
+                "A new call instance reusing a cid must reset LiveStarted deduplication.");
+
+            // 2. Reused cid created via GetOrCreateCallAsync (Created == true) clears EndedAt and watches on reconnect,
+            //    both when CreatedAt advances and when timestamps are omitted.
+            harness.NextGetCallTask = Task.FromResult(harness.CreateGetOrCreateCallHttpResponse(
+                "livestream", "call-reuse-create", backstage: false, createdAt: createdAt1));
+            var reusedCreateCall = await harness.Client.GetOrCreateCallAsync(
+                StreamCallType.Livestream, "call-reuse-create");
+            harness.EnqueueCallEndedEvent("livestream", "call-reuse-create", endedAt1, createdAt: createdAt1);
+            harness.Client.Update();
+            Assert.That(reusedCreateCall.EndedAt, Is.EqualTo(endedAt1));
+
+            harness.NextGetCallTask = Task.FromResult(harness.CreateGetOrCreateCallHttpResponse(
+                "livestream", "call-reuse-create", backstage: false, createdAt: createdAt2, created: true));
+            var recreatedCall = await harness.Client.GetOrCreateCallAsync(
+                StreamCallType.Livestream, "call-reuse-create");
+            Assert.That(recreatedCall, Is.SameAs(reusedCreateCall));
+            Assert.That(reusedCreateCall.EndedAt, Is.Null,
+                "GetOrCreateCallAsync returning a newly created call for a reused cid must clear EndedAt.");
+            Assert.That(((StreamCall)reusedCreateCall).Created, Is.True);
+            Assert.That(reusedCreateCall.Backstage, Is.False);
+
+            harness.NextGetCallTask = Task.FromResult(harness.CreateGetOrCreateCallHttpResponse(
+                "livestream", "call-reuse-create-no-ts", backstage: false));
+            var reusedNoTsCall = await harness.Client.GetOrCreateCallAsync(
+                StreamCallType.Livestream, "call-reuse-create-no-ts");
+            harness.EnqueueCallEndedEvent("livestream", "call-reuse-create-no-ts", endedAt1);
+            harness.Client.Update();
+            Assert.That(reusedNoTsCall.EndedAt, Is.EqualTo(endedAt1));
+
+            harness.NextGetCallTask = Task.FromResult(harness.CreateGetOrCreateCallHttpResponse(
+                "livestream", "call-reuse-create-no-ts", backstage: false, created: true));
+            await harness.Client.GetOrCreateCallAsync(StreamCallType.Livestream, "call-reuse-create-no-ts");
+            Assert.That(reusedNoTsCall.EndedAt, Is.Null,
+                "GetOrCreateCallAsync with Created == true must clear EndedAt even when timestamps are default.");
+
+            // 3. Delayed pre-end GetOrCreateCallAsync with Created == true and the SAME CreatedAt must still be
+            //    treated as stale once QueryCallsAsync observed EndedAt for that same call instance.
+            harness.NextGetCallTask = Task.FromResult(harness.CreateGetCallHttpResponse(
+                "livestream", "call-stale-created-flag", backstage: false, createdAt: createdAt1));
+            var staleCreatedCall = await harness.Client.GetCallAsync(
+                StreamCallType.Livestream, "call-stale-created-flag");
+            staleCreatedCall.StopWatching();
+
+            var pendingStaleCreated = new TaskCompletionSource<HttpResponse>();
+            harness.NextGetCallTask = pendingStaleCreated.Task;
+            var staleCreatedTask = harness.Client.GetOrCreateCallAsync(
+                StreamCallType.Livestream, "call-stale-created-flag");
+
+            harness.SetQueryCallsResponse(("livestream", "call-stale-created-flag", true, endedAt1));
+            await harness.Client.QueryCallsAsync();
+            Assert.That(staleCreatedCall.EndedAt, Is.EqualTo(endedAt1));
+
+            pendingStaleCreated.SetResult(harness.CreateGetOrCreateCallHttpResponse(
+                "livestream", "call-stale-created-flag", backstage: false, createdAt: createdAt1, created: true));
+            await staleCreatedTask;
+            Assert.That(staleCreatedCall.EndedAt, Is.EqualTo(endedAt1),
+                "A delayed GetOrCreateCallAsync with Created == true for the same CreatedAt must not clear EndedAt.");
+            Assert.That(staleCreatedCall.Backstage, Is.True,
+                "A delayed GetOrCreateCallAsync for the same ended call instance must not overwrite ended state.");
+
+            harness.RequestedGetCallIds.Clear();
+            harness.ReconnectCoordinator("conn-2");
+            await Task.Yield();
+            Assert.That(harness.RequestedGetCallIds,
+                Is.EquivalentTo(new[] { "call-reuse-get", "call-reuse-create", "call-reuse-create-no-ts" }),
+                "New calls reusing ended cids must be restored on reconnect, while stale pre-end responses must not.");
+
+            // 4. JoinCallResponseInternalDTO for a reused cid clears EndedAt so subsequent active DTOs without Session
+            //    do not drop the active call's Session.
+            var endedJoinCall = harness.CreateCachedCall("livestream", "call-reuse-join", backstage: true,
+                endedAt: endedAt1, createdAt: createdAt1);
+            Assert.That(endedJoinCall.EndedAt, Is.EqualTo(endedAt1));
+
+            var joinedNewCall = harness.ApplyJoinCallResponse("livestream", "call-reuse-join", backstage: false,
+                createdAt: createdAt2, created: true);
+            Assert.That(joinedNewCall, Is.SameAs(endedJoinCall));
+            Assert.That(joinedNewCall.EndedAt, Is.Null,
+                "JoinCallResponseInternalDTO for a new call reusing an ended cid must clear EndedAt.");
+            Assert.That(joinedNewCall.Session, Is.Not.Null);
+
+            harness.RtcSession.ActiveCall = joinedNewCall;
+            harness.RtcSession.CallState = CallingState.Joined;
+
+            harness.EnqueueCallUpdatedEvent("livestream", "call-reuse-join", backstage: false,
+                createdAt: createdAt2, includeSession: false);
+            harness.Client.Update();
+            Assert.That(joinedNewCall.EndedAt, Is.Null);
+            Assert.That(joinedNewCall.Session, Is.Not.Null,
+                "An active reused call must keep its Session when a call.updated payload omits Session.");
+
+            // 5. Coordinator call.updated preserves EndedAt for a stale pre-end payload of the same call instance
+            //    and clears EndedAt when a new call instance arrives with a newer CreatedAt.
+            var eventCall = harness.CreateCachedCall("livestream", "call-reuse-event", backstage: true,
+                endedAt: endedAt1, createdAt: createdAt1);
+
+            harness.EnqueueCallUpdatedEvent("livestream", "call-reuse-event", backstage: false,
+                createdAt: createdAt1);
+            harness.Client.Update();
+            Assert.That(eventCall.EndedAt, Is.EqualTo(endedAt1),
+                "A stale pre-end call.updated with the same CreatedAt must preserve EndedAt.");
+
+            harness.EnqueueCallUpdatedEvent("livestream", "call-reuse-event", backstage: false,
+                createdAt: createdAt2);
+            harness.Client.Update();
+            Assert.That(eventCall.EndedAt, Is.Null,
+                "A call.updated with a newer CreatedAt for a reused cid must clear EndedAt.");
+            Assert.That(eventCall.CreatedAt, Is.EqualTo(createdAt2));
+        }
+
         private static StreamCall CreateCall()
         {
             var cache = Substitute.For<ICache>();
@@ -2549,11 +2697,12 @@ namespace StreamVideo.Tests.Editor
             }
 
             public HttpResponse CreateGetCallHttpResponse(string callType, string callId, bool backstage,
-                List<OwnCapabilityInternalEnumDTO> ownCapabilities = null, DateTimeOffset? endedAt = null)
+                List<OwnCapabilityInternalEnumDTO> ownCapabilities = null, DateTimeOffset? endedAt = null,
+                DateTimeOffset createdAt = default)
             {
                 var dto = new GetCallResponseInternalDTO
                 {
-                    Call = CreateCallDto(callType, callId, backstage, endedAt: endedAt),
+                    Call = CreateCallDto(callType, callId, backstage, endedAt: endedAt, createdAt: createdAt),
                     Members = new List<MemberResponseInternalDTO>(),
                     OwnCapabilities = ownCapabilities ?? new List<OwnCapabilityInternalEnumDTO>()
                 };
@@ -2561,44 +2710,62 @@ namespace StreamVideo.Tests.Editor
             }
 
             public HttpResponse CreateGetOrCreateCallHttpResponse(string callType, string callId, bool backstage,
-                List<OwnCapabilityInternalEnumDTO> ownCapabilities = null, DateTimeOffset? endedAt = null)
+                List<OwnCapabilityInternalEnumDTO> ownCapabilities = null, DateTimeOffset? endedAt = null,
+                DateTimeOffset createdAt = default, bool created = false)
             {
                 var dto = new GetOrCreateCallResponseInternalDTO
                 {
-                    Call = CreateCallDto(callType, callId, backstage, endedAt: endedAt),
+                    Call = CreateCallDto(callType, callId, backstage, endedAt: endedAt, createdAt: createdAt),
+                    Created = created,
                     Members = new List<MemberResponseInternalDTO>(),
                     OwnCapabilities = ownCapabilities ?? new List<OwnCapabilityInternalEnumDTO>()
                 };
                 return new HttpResponse(true, 200, _serializer.Serialize(dto));
             }
 
-            public StreamCall CreateCachedCall(string callType, string callId, bool backstage,
-                DateTimeOffset? endedAt = null)
+            public StreamCall ApplyJoinCallResponse(string callType, string callId, bool backstage,
+                DateTimeOffset? endedAt = null, DateTimeOffset createdAt = default, bool created = false)
             {
-                var dto = CreateCallDto(callType, callId, backstage, endedAt: endedAt);
+                var dto = new JoinCallResponseInternalDTO
+                {
+                    Call = CreateCallDto(callType, callId, backstage, endedAt: endedAt, createdAt: createdAt),
+                    Created = created,
+                    Members = new List<MemberResponseInternalDTO>(),
+                    OwnCapabilities = new List<OwnCapabilityInternalEnumDTO>()
+                };
+                return _cache.TryCreateOrUpdate(dto);
+            }
+
+            public StreamCall CreateCachedCall(string callType, string callId, bool backstage,
+                DateTimeOffset? endedAt = null, DateTimeOffset createdAt = default)
+            {
+                var dto = CreateCallDto(callType, callId, backstage, endedAt: endedAt, createdAt: createdAt);
                 return _cache.TryCreateOrUpdate(dto);
             }
 
             public void EnqueueCallUpdatedEvent(string callType, string callId, bool backstage,
-                Dictionary<string, object> custom = null, DateTimeOffset? endedAt = null)
+                Dictionary<string, object> custom = null, DateTimeOffset? endedAt = null,
+                DateTimeOffset createdAt = default, bool includeSession = true)
             {
                 var dto = new CallUpdatedEventInternalDTO
                 {
                     Type = CoordinatorEventType.CallUpdated,
                     CallCid = $"{callType}:{callId}",
-                    Call = CreateCallDto(callType, callId, backstage, endedAt: endedAt, custom: custom),
+                    Call = CreateCallDto(callType, callId, backstage, endedAt: endedAt, custom: custom,
+                        createdAt: createdAt, includeSession: includeSession),
                     CapabilitiesByRole = new Dictionary<string, List<string>>()
                 };
                 _wsMessages.Enqueue(Encoding.UTF8.GetBytes(_serializer.Serialize(dto)));
             }
 
-            public void EnqueueCallEndedEvent(string callType, string callId, DateTimeOffset endedAt)
+            public void EnqueueCallEndedEvent(string callType, string callId, DateTimeOffset endedAt,
+                DateTimeOffset createdAt = default)
             {
                 var dto = new CallEndedEventInternalDTO
                 {
                     Type = CoordinatorEventType.CallEnded,
                     CallCid = $"{callType}:{callId}",
-                    Call = CreateCallDto(callType, callId, backstage: true, endedAt: endedAt)
+                    Call = CreateCallDto(callType, callId, backstage: true, endedAt: endedAt, createdAt: createdAt)
                 };
                 _wsMessages.Enqueue(Encoding.UTF8.GetBytes(_serializer.Serialize(dto)));
             }
@@ -2816,7 +2983,8 @@ namespace StreamVideo.Tests.Editor
             }
 
             private static CallResponseInternalDTO CreateCallDto(string callType, string callId, bool backstage,
-                DateTimeOffset? endedAt = null, Dictionary<string, object> custom = null)
+                DateTimeOffset? endedAt = null, Dictionary<string, object> custom = null,
+                DateTimeOffset createdAt = default, bool includeSession = true)
             {
                 return new CallResponseInternalDTO
                 {
@@ -2824,18 +2992,21 @@ namespace StreamVideo.Tests.Editor
                     Type = callType,
                     Id = callId,
                     Backstage = backstage,
+                    CreatedAt = createdAt,
                     EndedAt = endedAt,
                     CreatedBy = new UserResponseInternalDTO
                     {
                         Id = "host-1",
                         Custom = new Dictionary<string, object>()
                     },
-                    Session = new CallSessionResponseInternalDTO
-                    {
-                        Id = $"session-{callId}",
-                        Participants = new List<CallParticipantResponseInternalDTO>(),
-                        ParticipantsCountByRole = new Dictionary<string, int>()
-                    },
+                    Session = includeSession
+                        ? new CallSessionResponseInternalDTO
+                        {
+                            Id = $"session-{callId}",
+                            Participants = new List<CallParticipantResponseInternalDTO>(),
+                            ParticipantsCountByRole = new Dictionary<string, int>()
+                        }
+                        : null,
                     Custom = custom ?? new Dictionary<string, object>()
                 };
             }

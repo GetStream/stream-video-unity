@@ -214,6 +214,8 @@ namespace StreamVideo.Tests.Editor
             _manager.SetAudioREDundancyEncoding(true);
             await _manager.JoinAsync("room-speaker", create: false);
 
+            Assert.That(_createdClients.Count, Is.EqualTo(2),
+                "Enabling RED before join should recreate the client.");
             var secondClient = _createdClients[1];
             secondClient.AudioDeviceManager.DidNotReceive().SelectOutputRoute(Arg.Any<AudioOutputRoute>());
         }
@@ -225,9 +227,13 @@ namespace StreamVideo.Tests.Editor
             _manager.SetAudioREDundancyEncoding(true);
             await _manager.JoinAsync("room-1", create: true);
 
+            Assert.That(_createdClients.Count, Is.EqualTo(2),
+                "Enabling RED before the first join should recreate the client.");
             var secondClient = _createdClients[1];
             var activeCall = Substitute.For<IStreamCall>();
+            secondClient.ActiveCall.Returns(activeCall);
             secondClient.CallJoined += Raise.Event<CallHandler>(activeCall);
+            secondClient.ActiveCall.Returns((IStreamCall)null);
             secondClient.CallLeft += Raise.Event<CallLeftHandler>(activeCall, CallLeaveReason.UserLeft);
 
             _manager.SetAudioREDundancyEncoding(false);
@@ -305,6 +311,9 @@ namespace StreamVideo.Tests.Editor
             client.VideoDeviceManager.Returns(videoManager);
             client.AudioDeviceManager.Returns(audioManager);
             client.IsConnected.Returns(isConnected);
+            // NSubstitute auto-creates substitutes for interface properties, so ActiveCall
+            // would otherwise be non-null and look like an active call.
+            client.ActiveCall.Returns((IStreamCall)null);
             client.DisconnectAsync().Returns(Task.CompletedTask);
             client.ConnectUserAsync(Arg.Any<AuthCredentials>())
                 .Returns(Task.FromResult(Substitute.For<IStreamVideoUser>()));

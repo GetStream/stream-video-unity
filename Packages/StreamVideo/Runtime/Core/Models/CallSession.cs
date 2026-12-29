@@ -296,10 +296,11 @@ namespace StreamVideo.Core.Models
         {
             var sessionId = participantJoined.Participant?.UserSessionId;
             DateTimeOffset? previousJoinedAt = null;
-            var hadExistingParticipant = !string.IsNullOrEmpty(sessionId)
-                && cache.CallParticipants.TryGet(sessionId, out var existingParticipant);
-            if (hadExistingParticipant)
+            var hadExistingParticipant = false;
+            if (!string.IsNullOrEmpty(sessionId)
+                && cache.CallParticipants.TryGet(sessionId, out var existingParticipant))
             {
+                hadExistingParticipant = true;
                 previousJoinedAt = existingParticipant.JoinedAt;
             }
 

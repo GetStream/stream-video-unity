@@ -75,10 +75,7 @@ namespace StreamVideo.Tests.Editor
             _cache.Users.Returns(_usersRepository);
             _cache.CallParticipants.Returns(_participantsRepository);
 
-            var sessionCacheField = typeof(RtcSession).GetField("_cache",
-                BindingFlags.Instance | BindingFlags.NonPublic);
-            Assert.That(sessionCacheField, Is.Not.Null, "Expected RtcSession._cache field.");
-            sessionCacheField.SetValue(_session, _cache);
+            _session.SetCache(_cache);
         }
 
         [TearDown]
@@ -599,6 +596,47 @@ namespace StreamVideo.Tests.Editor
                 "Partial coordinator payload with empty User.Id must preserve Image.");
             Assert.That(hydrated.JoinedAt, Is.EqualTo(laterJoinedAt),
                 "Partial coordinator payload with empty User.Id must still apply non-default JoinedAt.");
+        }
+
+        [Test]
+        public void When_partial_coordinator_payload_omits_role_expect_existing_role_preserved()
+        {
+            var participant = _cache.TryCreateOrUpdate(new CallParticipantResponseInternalDTO
+            {
+                UserSessionId = "session-preserve-role",
+                Role = "host",
+                User = new UserResponseInternalDTO
+                {
+                    Id = "user-preserve-role",
+                    Name = "Judy",
+                },
+            });
+            Assert.That(participant.Role, Is.EqualTo("host"),
+                "Precondition: coordinator payload must populate Role.");
+
+            _cache.TryCreateOrUpdate(new CallParticipantResponseInternalDTO
+            {
+                UserSessionId = "session-preserve-role",
+                Role = null,
+            });
+            Assert.That(participant.Role, Is.EqualTo("host"),
+                "Partial coordinator payload with null Role must not overwrite an existing Role.");
+
+            _cache.TryCreateOrUpdate(new CallParticipantResponseInternalDTO
+            {
+                UserSessionId = "session-preserve-role",
+                Role = string.Empty,
+            });
+            Assert.That(participant.Role, Is.EqualTo("host"),
+                "Partial coordinator payload with empty Role must not overwrite an existing Role.");
+
+            _cache.TryCreateOrUpdate(new CallParticipantResponseInternalDTO
+            {
+                UserSessionId = "session-preserve-role",
+                Role = "user",
+            });
+            Assert.That(participant.Role, Is.EqualTo("user"),
+                "Coordinator payload with non-empty Role must still update Role.");
         }
 
         [Test]

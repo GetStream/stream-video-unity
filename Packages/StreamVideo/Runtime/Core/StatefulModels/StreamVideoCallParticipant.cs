@@ -297,7 +297,10 @@ namespace StreamVideo.Core.StatefulModels
                 JoinedAt = dto.JoinedAt;
             }
 
-            Role = dto.Role;
+            if (!string.IsNullOrEmpty(dto.Role))
+            {
+                Role = dto.Role;
+            }
 
             if (dto.User != null && !string.IsNullOrEmpty(dto.User.Id))
             {

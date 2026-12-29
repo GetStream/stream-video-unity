@@ -85,6 +85,8 @@ namespace StreamVideo.Tests.Editor
                 "Selecting the same camera with identical resolution and FPS must not recreate the WebCamTexture.");
             Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.SameAs(firstCamera),
                 "The existing WebCamTexture instance must be reused when device, resolution, and FPS are unchanged.");
+            Assert.That(_driver.Destroyed, Is.Empty,
+                "Reusing the existing WebCamTexture must not destroy it.");
         }
 
         [Test]
@@ -104,6 +106,8 @@ namespace StreamVideo.Tests.Editor
                 "A new WebCamTexture instance must replace the previous one when the device name changes.");
             Assert.That(secondCamera.deviceName, Is.EqualTo("Rear Camera"),
                 "The newly created WebCamTexture must target the newly selected device.");
+            Assert.That(_driver.Destroyed, Is.EqualTo(new[] { firstCamera }),
+                "Switching to a different camera device must destroy the replaced WebCamTexture.");
         }
 
         [Test]
@@ -122,6 +126,8 @@ namespace StreamVideo.Tests.Editor
                 "A new WebCamTexture instance must be created when FPS changes.");
             Assert.That(secondCamera.requestedFPS, Is.EqualTo(60f).Within(0.01f),
                 "The newly created WebCamTexture must use the updated FPS.");
+            Assert.That(_driver.Destroyed, Is.EqualTo(new[] { firstCamera }),
+                "Changing requested FPS must destroy the replaced WebCamTexture.");
         }
 
         [Test]
@@ -142,6 +148,32 @@ namespace StreamVideo.Tests.Editor
                 "The newly created WebCamTexture must use the updated width.");
             Assert.That(secondCamera.requestedHeight, Is.EqualTo(1080),
                 "The newly created WebCamTexture must use the updated height.");
+            Assert.That(_driver.Destroyed, Is.EqualTo(new[] { firstCamera }),
+                "Changing requested resolution must destroy the replaced WebCamTexture.");
+        }
+
+        [Test]
+        public void When_switching_enabled_camera_expect_new_source_assigned_before_previous_texture_destroyed()
+        {
+            var front = new CameraDeviceInfo("Front Camera", true, _manager);
+            var rear = new CameraDeviceInfo("Rear Camera", false, _manager);
+            _manager.SelectDevice(front, VideoResolution.Res_720p, enable: true, requestedFPS: 30);
+            var firstCamera = _manager.GetSelectedDeviceWebCamTexture();
+
+            var order = new List<string>();
+            _client.When(c => c.SetCameraInputSource(Arg.Any<WebCamTexture>()))
+                .Do(_ => order.Add("assign"));
+            _driver.OnDestroyed = _ => order.Add("destroy");
+
+            _manager.SelectDevice(rear, VideoResolution.Res_720p, enable: true, requestedFPS: 30);
+            var secondCamera = _manager.GetSelectedDeviceWebCamTexture();
+
+            Assert.That(secondCamera, Is.Not.Null.And.Not.SameAs(firstCamera),
+                "Switching enabled cameras must install a new WebCamTexture.");
+            Assert.That(_driver.Destroyed, Is.EqualTo(new[] { firstCamera }),
+                "Switching enabled cameras must destroy the replaced WebCamTexture.");
+            Assert.That(order, Is.EqualTo(new[] { "assign", "destroy" }),
+                "The new camera input source must be assigned before the previous WebCamTexture is destroyed.");
         }
 
         [Test]
@@ -203,7 +235,8 @@ namespace StreamVideo.Tests.Editor
             var broken = new CameraDeviceInfo("Uncreatable Camera", false, _manager);
 
             _manager.SelectDevice(front, VideoResolution.Res_720p, enable: true);
-            _driver.SetDidUpdateThisFrame(_manager.GetSelectedDeviceWebCamTexture(), true);
+            var previousCamera = _manager.GetSelectedDeviceWebCamTexture();
+            _driver.SetDidUpdateThisFrame(previousCamera, true);
             AdvanceTo(0.1f);
             _eventTimeline.Clear();
             _errors.Clear();
@@ -213,6 +246,10 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(_manager.IsEnabled, Is.False,
                 "IsEnabled must revert to false when creating the newly selected camera throws.");
+            Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.Null,
+                "Active camera must be cleared when creating the newly selected camera throws.");
+            Assert.That(_driver.Destroyed, Is.EqualTo(new[] { previousCamera }),
+                "Previous WebCamTexture must be destroyed when creating the newly selected camera throws.");
             Assert.That(_eventTimeline, Is.EqualTo(new[] { "enabled:False", "error:StartFailed" }),
                 "Create failure while enabled must revert IsEnabled to false before raising DeviceError.");
             Assert.That(_errors.Count, Is.EqualTo(1),
@@ -221,6 +258,26 @@ namespace StreamVideo.Tests.Editor
                 "VideoDeviceError must identify the device whose creation failed.");
             Assert.That(_errors[0].Kind, Is.EqualTo(VideoDeviceErrorKind.StartFailed),
                 "VideoDeviceError.Kind must be StartFailed when camera creation throws.");
+        }
+
+        [Test]
+        public void When_camera_create_returns_null_while_replacing_existing_camera_expect_previous_texture_destroyed()
+        {
+            var front = new CameraDeviceInfo("Front Camera", true, _manager);
+            var broken = new CameraDeviceInfo("Null Camera", false, _manager);
+
+            _manager.SelectDevice(front, VideoResolution.Res_720p, enable: false);
+            var previousCamera = _manager.GetSelectedDeviceWebCamTexture();
+
+            _driver.CreateReturnsNull = true;
+            _manager.SelectDevice(broken, VideoResolution.Res_720p, enable: false);
+
+            Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.Null,
+                "Active camera must be cleared when camera creation returns null.");
+            Assert.That(_driver.Destroyed, Is.EqualTo(new[] { previousCamera }),
+                "Previous WebCamTexture must be destroyed when replacement creation returns null.");
+            Assert.That(_errors, Is.Empty,
+                "Selecting with enable: false must not raise DeviceError when replacement creation returns null.");
         }
 
         [Test]
@@ -651,6 +708,8 @@ namespace StreamVideo.Tests.Editor
             public int CreatedCount => _ownedTextures.Count;
             public int PlayCount { get; private set; }
             public int StopCount { get; private set; }
+            public List<WebCamTexture> Destroyed { get; } = new List<WebCamTexture>();
+            public Action<WebCamTexture> OnDestroyed { get; set; }
 
             public bool IsPlaying(WebCamTexture camera) => camera != null && _playing.Contains(camera);
 
@@ -707,8 +766,10 @@ namespace StreamVideo.Tests.Editor
 
             public void Destroy(WebCamTexture camera)
             {
+                Destroyed.Add(camera);
                 _playing.Remove(camera);
                 _updatedThisFrame.Remove(camera);
+                OnDestroyed?.Invoke(camera);
             }
 
             public void DisposeAll()

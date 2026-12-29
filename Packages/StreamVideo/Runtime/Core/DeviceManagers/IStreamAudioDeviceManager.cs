@@ -151,7 +151,7 @@ namespace StreamVideo.Core.DeviceManagers
         /// This does not select speaker, earpiece, or headset output. Use <see cref="SelectOutputRoute"/> for playback routing.
         /// </summary>
         /// <param name="device">Device to select</param>
-        /// <param name="enable">Requested enabled state. Ignored when <see cref="HasCapturePermission"/> is <c>false</c>.</param>
+        /// <param name="enable">Requested enabled state. Passing <c>true</c> while <see cref="HasCapturePermission"/> is <c>false</c> does not enable capture and clears <see cref="IDeviceManager{TDeviceInfo}.IsEnabled"/> to <c>false</c> if it was already <c>true</c>.</param>
         void SelectDevice(MicrophoneDeviceInfo device, bool enable);
 
         /// <summary>

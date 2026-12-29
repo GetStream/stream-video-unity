@@ -61,8 +61,9 @@ namespace StreamVideo.Core.DeviceManagers
         /// <summary>
         /// Requests enabling capture from <see cref="SelectedDevice"/>.
         /// This is a synchronous request that updates <see cref="IsEnabled"/> immediately when capture permission is
-        /// granted; OS capture startup and call publishing proceed asynchronously. Has no effect when capture
-        /// permission is not granted.
+        /// granted; OS capture startup and call publishing proceed asynchronously. When capture permission is not
+        /// granted, capture is not enabled and <see cref="IsEnabled"/> is cleared to <c>false</c> if it was already
+        /// <c>true</c>.
         /// </summary>
         void Enable();
 
@@ -77,8 +78,8 @@ namespace StreamVideo.Core.DeviceManagers
         /// Sets the requested <see cref="IsEnabled"/> state for this device.
         /// Enabling is a synchronous request whose OS capture startup and call publishing proceed asynchronously; if
         /// capture startup fails or times out, <see cref="IsEnabled"/> reverts to <c>false</c> and <c>DeviceError</c>
-        /// is raised on the concrete device manager. Requests to enable are ignored when capture permission is not
-        /// granted.
+        /// is raised on the concrete device manager. When capture permission is not granted, requests to enable do not
+        /// enable the device and clear <see cref="IsEnabled"/> to <c>false</c> if it was already <c>true</c>.
         /// </summary>
         void SetEnabled(bool isEnabled);
 

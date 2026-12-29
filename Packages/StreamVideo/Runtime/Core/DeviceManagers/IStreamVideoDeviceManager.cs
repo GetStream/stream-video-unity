@@ -99,7 +99,7 @@ namespace StreamVideo.Core.DeviceManagers
         /// <see cref="IDeviceManager{TDeviceInfo}.IsEnabled"/> reverts to <c>false</c> and <see cref="DeviceError"/> is raised.
         /// </summary>
         /// <param name="device">Camera device</param>
-        /// <param name="enable">Requested enabled state. Ignored when <see cref="HasCapturePermission"/> is <c>false</c>.</param>
+        /// <param name="enable">Requested enabled state. Passing <c>true</c> while <see cref="HasCapturePermission"/> is <c>false</c> does not enable capture and clears <see cref="IDeviceManager{TDeviceInfo}.IsEnabled"/> to <c>false</c> if it was already <c>true</c>.</param>
         /// <param name="requestedFPS">Requested frame rate for the captured video. If the requested FPS is not supported by the camera, the closest available value will be selected.</param>
         void SelectDevice(CameraDeviceInfo device, bool enable, int requestedFPS = 30);
 
@@ -110,7 +110,7 @@ namespace StreamVideo.Core.DeviceManagers
         /// </summary>
         /// <param name="device">Camera device</param>
         /// <param name="requestedResolution">Requested video resolution for the captured video. If the requested resolution is not supported by the camera, the closest available one will be selected.</param>
-        /// <param name="enable">Requested enabled state. Ignored when <see cref="HasCapturePermission"/> is <c>false</c>.</param>
+        /// <param name="enable">Requested enabled state. Passing <c>true</c> while <see cref="HasCapturePermission"/> is <c>false</c> does not enable capture and clears <see cref="IDeviceManager{TDeviceInfo}.IsEnabled"/> to <c>false</c> if it was already <c>true</c>.</param>
         /// <param name="requestedFPS">Requested frame rate for the captured video. If the requested FPS is not supported by the camera, the closest available value will be selected.</param>
         void SelectDevice(CameraDeviceInfo device, VideoResolution requestedResolution, bool enable, int requestedFPS = 30);
 

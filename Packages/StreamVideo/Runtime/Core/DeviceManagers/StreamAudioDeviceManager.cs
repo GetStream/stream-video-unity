@@ -199,7 +199,7 @@ namespace StreamVideo.Core.DeviceManagers
         /// Output routing uses <see cref="SelectOutputRoute"/>.
         /// </summary>
         /// <param name="device">Device to set as currently selected one. Only devices obtained via <see cref="EnumerateDevices"/> are valid</param>
-        /// <param name="enable">Requested enabled state. Capture starts asynchronously once a call's publisher audio track is active; ignored when capture permission is not granted.</param>
+        /// <param name="enable">Requested enabled state. Capture starts asynchronously once a call's publisher audio track is active; passing <c>true</c> without capture permission does not enable capture and clears <see cref="IsEnabled"/> to <c>false</c> if it was already <c>true</c>.</param>
         /// <exception cref="ArgumentException">Thrown when the provided device has an invalid name</exception>
         public void SelectDevice(MicrophoneDeviceInfo device, bool enable)
         {

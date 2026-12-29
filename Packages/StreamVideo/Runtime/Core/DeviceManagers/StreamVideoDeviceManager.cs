@@ -99,52 +99,66 @@ namespace StreamVideo.Core.DeviceManagers
                 invalidated = true;
             }
 
-            if (newInstanceNeeded)
+            WebCamTexture replacedCamera = null;
+            try
             {
-                if (!TryCreateActiveCamera(device, requestedResolution, requestedFPS, out var createFailure))
+                if (newInstanceNeeded)
                 {
+                    replacedCamera = _activeCamera;
+                    if (!TryCreateActiveCamera(device, requestedResolution, requestedFPS, out var createFailure))
+                    {
+                        DestroyCamera(replacedCamera);
+                        replacedCamera = null;
+                        SelectedDevice = device;
+                        InvalidateLocalCameraCapture();
+                        if (enable && HasCapturePermission)
+                        {
+                            FailCameraStart(device, VideoDeviceErrorKind.StartFailed, createFailure);
+                        }
+                        else
+                        {
+                            SetEnabled(enable);
+                        }
+                        return;
+                    }
+
                     SelectedDevice = device;
-                    InvalidateLocalCameraCapture();
-                    if (enable && HasCapturePermission)
-                    {
-                        FailCameraStart(device, VideoDeviceErrorKind.StartFailed, createFailure);
-                    }
-                    else
-                    {
-                        SetEnabled(enable);
-                    }
-                    return;
+                    invalidated = true;
+                }
+                else if (deviceChanged)
+                {
+                    _activeCamera.deviceName = device.Name;
+                    SelectedDevice = device;
+                    invalidated = true;
                 }
 
-                SelectedDevice = device;
-                invalidated = true;
-            }
-            else if (deviceChanged)
-            {
-                _activeCamera.deviceName = device.Name;
-                SelectedDevice = device;
-                invalidated = true;
-            }
-
-            if (invalidated)
-            {
-                InvalidateLocalCameraCapture();
-            }
+                if (invalidated)
+                {
+                    InvalidateLocalCameraCapture();
+                }
 
 #if STREAM_DEBUG_ENABLED && STREAM_LOG_BG_FILTER
-            CameraOrientationDebug.Log(Logs, "camera.select",
-                "device=" + device.Name + " front=" + device.IsFrontFacing + " enable=" + enable
-                + " requested=" + requestedResolution.Width + "x" + requestedResolution.Height + "@" + requestedFPS
-                + " | " + CameraOrientationDebug.DescribeWebCam(_activeCamera)
-                + " | " + CameraOrientationDebug.DescribeScreen());
+                CameraOrientationDebug.Log(Logs, "camera.select",
+                    "device=" + device.Name + " front=" + device.IsFrontFacing + " enable=" + enable
+                    + " requested=" + requestedResolution.Width + "x" + requestedResolution.Height + "@" + requestedFPS
+                    + " | " + CameraOrientationDebug.DescribeWebCam(_activeCamera)
+                    + " | " + CameraOrientationDebug.DescribeScreen());
 #endif
 
-            var wasEnabled = IsEnabled;
-            SetEnabled(enable);
+                var wasEnabled = IsEnabled;
+                SetEnabled(enable);
 
-            if (wasEnabled == IsEnabled && IsEnabled)
+                if (wasEnabled == IsEnabled && IsEnabled)
+                {
+                    UpdateVideoHandling();
+                }
+            }
+            finally
             {
-                UpdateVideoHandling();
+                if (replacedCamera != null && !ReferenceEquals(replacedCamera, _activeCamera))
+                {
+                    DestroyCamera(replacedCamera);
+                }
             }
         }
 
@@ -422,6 +436,7 @@ namespace StreamVideo.Core.DeviceManagers
             }
         }
 
+        // Callers replacing an existing _activeCamera own destroying the previous texture once replacement finishes.
         private bool TryCreateActiveCamera(CameraDeviceInfo device, VideoResolution resolution, int fps,
             out string failureReason)
         {
@@ -614,6 +629,23 @@ namespace StreamVideo.Core.DeviceManagers
             {
                 RtcSession.Publisher?.InvalidateVideoOrientation();
                 _driver.Stop(_activeCamera);
+            }
+            catch (Exception e)
+            {
+                Logs.Exception(e);
+            }
+        }
+
+        private void DestroyCamera(WebCamTexture camera)
+        {
+            if (camera == null)
+            {
+                return;
+            }
+
+            try
+            {
+                _driver.Destroy(camera);
             }
             catch (Exception e)
             {

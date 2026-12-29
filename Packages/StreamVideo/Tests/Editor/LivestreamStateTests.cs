@@ -473,6 +473,16 @@ namespace StreamVideo.Tests.Editor
             => When_calls_end_or_in_flight_watch_finishes_expect_stop_watching_generation_map_pruned_Async()
                 .RunAsIEnumerator();
 
+        [UnityTest]
+        public IEnumerator When_call_end_learned_via_query_or_call_updated_expect_stop_watching_noop_and_not_restored()
+            => When_call_end_learned_via_query_or_call_updated_expect_stop_watching_noop_and_not_restored_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_stop_watching_races_in_flight_fetch_with_normalized_response_cid_expect_watch_superseded()
+            => When_stop_watching_races_in_flight_fetch_with_normalized_response_cid_expect_watch_superseded_Async()
+                .RunAsIEnumerator();
+
         [Test]
         public void When_join_ahead_viewer_receives_backstage_call_updated_expect_viewer_stays_joined()
         {
@@ -1972,6 +1982,205 @@ namespace StreamVideo.Tests.Editor
                 "Once all in-flight watch requests for a cid finish, its _stopWatchingGenerationByCid entry must be pruned.");
         }
 
+        private async Task When_call_end_learned_via_query_or_call_updated_expect_stop_watching_noop_and_not_restored_Async()
+        {
+            using var harness = new LivestreamClientHarness();
+            await harness.ConnectUserAsync("viewer-1", "conn-1");
+
+            // 1. Watched call whose end is learned via QueryCallsAsync while a stale pre-end GetCallAsync is in flight.
+            harness.SetGetCallResponse("livestream", "call-ended-query", backstage: false);
+            var queryCall = await harness.Client.GetCallAsync(StreamCallType.Livestream, "call-ended-query");
+            var queryRecordingCount = 0;
+            queryCall.RecordingReady += _ => queryRecordingCount++;
+
+            var pendingStaleBeforeQuery = new TaskCompletionSource<HttpResponse>();
+            harness.NextGetCallTask = pendingStaleBeforeQuery.Task;
+            var staleGetBeforeQuery = harness.Client.GetCallAsync(StreamCallType.Livestream, "call-ended-query");
+
+            var queryEndedAt = new DateTimeOffset(2026, 12, 29, 14, 0, 0, TimeSpan.Zero);
+            harness.SetQueryCallsResponse(("livestream", "call-ended-query", true, queryEndedAt));
+            await harness.Client.QueryCallsAsync();
+            Assert.That(queryCall.EndedAt, Is.EqualTo(queryEndedAt),
+                "Precondition: QueryCallsAsync must apply EndedAt to the cached call.");
+
+            pendingStaleBeforeQuery.SetResult(
+                harness.CreateGetCallHttpResponse("livestream", "call-ended-query", backstage: false));
+            await staleGetBeforeQuery;
+            Assert.That(queryCall.EndedAt, Is.EqualTo(queryEndedAt),
+                "A stale pre-end GetCallAsync completing after QueryCallsAsync learned EndedAt must not clear EndedAt.");
+
+            queryCall.StopWatching();
+            harness.EnqueueRecordingReadyEvent("livestream", "call-ended-query");
+            harness.Client.Update();
+            Assert.That(queryRecordingCount, Is.EqualTo(1),
+                "StopWatching on a call discovered ended via QueryCallsAsync must be a no-op and not suppress call.recording_ready.");
+
+            // 2. Watched call whose end is learned via call.updated.
+            harness.SetGetCallResponse("livestream", "call-ended-updated", backstage: false);
+            var updatedCall = await harness.Client.GetCallAsync(StreamCallType.Livestream, "call-ended-updated");
+            var updatedRecordingCount = 0;
+            updatedCall.RecordingReady += _ => updatedRecordingCount++;
+
+            var updatedEndedAt = new DateTimeOffset(2026, 12, 29, 14, 1, 0, TimeSpan.Zero);
+            harness.EnqueueCallUpdatedEvent("livestream", "call-ended-updated", backstage: true, endedAt: updatedEndedAt);
+            harness.Client.Update();
+            Assert.That(updatedCall.EndedAt, Is.EqualTo(updatedEndedAt),
+                "Precondition: call.updated must apply EndedAt to the cached call.");
+
+            updatedCall.StopWatching();
+            harness.EnqueueRecordingReadyEvent("livestream", "call-ended-updated");
+            harness.Client.Update();
+            Assert.That(updatedRecordingCount, Is.EqualTo(1),
+                "StopWatching on a call discovered ended via call.updated must be a no-op and not suppress call.recording_ready.");
+
+            // 3. Connection-watched active call whose end is learned via direct cache update (e.g. RefreshActiveCallAsync) before LeaveAsync.
+            var activeCall = harness.CreateCachedCall("livestream", "call-ended-active-cache", backstage: false);
+            harness.RtcSession.ActiveCall = activeCall;
+            harness.RtcSession.CallState = CallingState.Joined;
+            harness.ReconnectCoordinator("conn-2");
+            await Task.Yield();
+
+            var activeRecordingCount = 0;
+            activeCall.RecordingReady += _ => activeRecordingCount++;
+
+            var activeEndedAt = new DateTimeOffset(2026, 12, 29, 14, 2, 0, TimeSpan.Zero);
+            harness.CreateCachedCall("livestream", "call-ended-active-cache", backstage: true, endedAt: activeEndedAt);
+            Assert.That(activeCall.EndedAt, Is.EqualTo(activeEndedAt),
+                "Precondition: direct cache update must set EndedAt on the active call.");
+
+            await activeCall.LeaveAsync();
+            activeCall.StopWatching();
+            harness.EnqueueRecordingReadyEvent("livestream", "call-ended-active-cache");
+            harness.Client.Update();
+            Assert.That(activeRecordingCount, Is.EqualTo(1),
+                "StopWatching after leaving an active call whose EndedAt was learned without call.ended must be a no-op and not suppress call.recording_ready.");
+
+            // 4. Stopped call whose end is observed by QueryCallsAsync must keep suppression active and not supersede an explicit re-fetch.
+            harness.SetGetCallResponse("livestream", "call-stopped-query-end", backstage: false);
+            var stoppedCall = await harness.Client.GetCallAsync(StreamCallType.Livestream, "call-stopped-query-end");
+            var stoppedRecordingCount = 0;
+            stoppedCall.RecordingReady += _ => stoppedRecordingCount++;
+            stoppedCall.StopWatching();
+
+            var stoppedEndedAt = new DateTimeOffset(2026, 12, 29, 14, 3, 0, TimeSpan.Zero);
+            var pendingRefetch = new TaskCompletionSource<HttpResponse>();
+            harness.NextGetCallTask = pendingRefetch.Task;
+            var refetchTask = harness.Client.GetCallAsync(StreamCallType.Livestream, "call-stopped-query-end");
+
+            harness.SetQueryCallsResponse(("livestream", "call-stopped-query-end", true, stoppedEndedAt));
+            await harness.Client.QueryCallsAsync();
+
+            harness.EnqueueRecordingReadyEvent("livestream", "call-stopped-query-end");
+            harness.Client.Update();
+            Assert.That(stoppedRecordingCount, Is.EqualTo(0),
+                "QueryCallsAsync observing an ended call must not clear existing StopWatching suppression.");
+
+            pendingRefetch.SetResult(harness.CreateGetCallHttpResponse(
+                "livestream", "call-stopped-query-end", backstage: true, endedAt: stoppedEndedAt));
+            await refetchTask;
+
+            harness.EnqueueRecordingReadyEvent("livestream", "call-stopped-query-end");
+            harness.Client.Update();
+            Assert.That(stoppedRecordingCount, Is.EqualTo(1),
+                "QueryCallsAsync observing a suppressed ended call must not supersede an explicit in-flight GetCallAsync re-fetch.");
+
+            harness.RequestedGetCallIds.Clear();
+            harness.ReconnectCoordinator("conn-3");
+            await Task.Yield();
+            Assert.That(harness.RequestedGetCallIds, Is.Empty,
+                "Calls discovered ended via QueryCallsAsync, call.updated, or direct cache update must not be restored on reconnect.");
+        }
+
+        private async Task When_stop_watching_races_in_flight_fetch_with_normalized_response_cid_expect_watch_superseded_Async()
+        {
+            using var harness = new LivestreamClientHarness();
+            await harness.ConnectUserAsync("viewer-1", "conn-1");
+
+            var generationMapField = typeof(StreamVideoClient).GetField("_stopWatchingGenerationByCid",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(generationMapField, Is.Not.Null);
+            var generationMap = generationMapField.GetValue(harness.Client) as Dictionary<string, int>;
+            Assert.That(generationMap, Is.Not.Null);
+
+            harness.SetGetCallResponse("livestream", "call-norm", backstage: true);
+            var watched = await harness.Client.GetCallAsync(StreamCallType.Livestream, "call-norm");
+            Assert.That(watched.Cid, Is.EqualTo("livestream:call-norm"));
+
+            var updatedCount = 0;
+            watched.Updated += () => updatedCount++;
+
+            // Start an in-flight fetch whose requestCid differs from the normalized response Call.Cid.
+            var pendingNormalized = new TaskCompletionSource<HttpResponse>();
+            harness.NextGetCallTask = pendingNormalized.Task;
+            var inFlightNormalized = harness.Client.GetCallAsync(StreamCallType.Custom("Livestream"), "call-norm");
+
+            watched.StopWatching();
+
+            pendingNormalized.SetResult(
+                harness.CreateGetCallHttpResponse("livestream", "call-norm", backstage: false));
+            var returnedCall = await inFlightNormalized;
+            Assert.That(returnedCall, Is.SameAs(watched),
+                "Superseded cross-cid fetch must return the cached call handle.");
+            Assert.That(watched.Backstage, Is.True,
+                "StopWatching during an in-flight fetch whose response Cid differs from requestCid must supersede the response.");
+            Assert.That(generationMap.Count, Is.EqualTo(0),
+                "Stop-watching generation map must be pruned once all in-flight watch requests complete.");
+
+            harness.EnqueueCallUpdatedEvent("livestream", "call-norm", backstage: false);
+            harness.Client.Update();
+            Assert.That(watched.Backstage, Is.True,
+                "Superseded cross-cid fetch must not clear coordinator event suppression.");
+            Assert.That(updatedCount, Is.EqualTo(0),
+                "Superseded cross-cid fetch must not resume Updated events.");
+
+            harness.RequestedGetCallIds.Clear();
+            harness.ReconnectCoordinator("conn-2");
+            await Task.Yield();
+            Assert.That(harness.RequestedGetCallIds, Is.Empty,
+                "Superseded cross-cid fetch must not re-add the call to reconnect restore.");
+
+            // An overlapping cross-cid re-fetch started AFTER StopWatching (while an earlier fetch is still in flight
+            // and the generation map still holds the call's bump) must not be falsely superseded, while the earlier
+            // fetch must still be superseded when it completes later.
+            harness.SetGetCallResponse("livestream", "call-other", backstage: true);
+            var otherWatched = await harness.Client.GetCallAsync(StreamCallType.Livestream, "call-other");
+            harness.SetGetCallResponse("livestream", "call-norm", backstage: true);
+            await harness.Client.GetCallAsync(StreamCallType.Livestream, "call-norm");
+            Assert.That(watched.Backstage, Is.True);
+
+            var pendingStaleOverlap = new TaskCompletionSource<HttpResponse>();
+            harness.NextGetCallTask = pendingStaleOverlap.Task;
+            var staleOverlap = harness.Client.GetCallAsync(StreamCallType.Custom("Livestream"), "call-norm");
+
+            watched.StopWatching();
+
+            var pendingFreshOverlap = new TaskCompletionSource<HttpResponse>();
+            harness.NextGetCallTask = pendingFreshOverlap.Task;
+            var freshOverlap = harness.Client.GetCallAsync(StreamCallType.Custom("Livestream"), "call-norm");
+
+            otherWatched.StopWatching();
+
+            pendingFreshOverlap.SetResult(
+                harness.CreateGetCallHttpResponse("livestream", "call-norm", backstage: false));
+            await freshOverlap;
+            Assert.That(watched.Backstage, Is.False,
+                "A fresh cross-cid fetch started after StopWatching must apply its response even while an earlier fetch keeps the call's generation entry alive and an unrelated call stops watching.");
+
+            pendingStaleOverlap.SetResult(
+                harness.CreateGetCallHttpResponse("livestream", "call-norm", backstage: true));
+            await staleOverlap;
+            Assert.That(watched.Backstage, Is.False,
+                "The earlier superseded cross-cid fetch completing after the fresh re-watch must not overwrite the newer state.");
+            Assert.That(generationMap.Count, Is.EqualTo(0),
+                "Stop-watching generation map must be pruned once all overlapping in-flight watch requests complete.");
+
+            harness.RequestedGetCallIds.Clear();
+            harness.ReconnectCoordinator("conn-3");
+            await Task.Yield();
+            Assert.That(harness.RequestedGetCallIds, Is.EqualTo(new[] { "call-norm" }),
+                "A fresh cross-cid fetch started after StopWatching must restore the call on reconnect.");
+        }
+
         private static StreamCall CreateCall()
         {
             var cache = Substitute.For<ICache>();
@@ -2186,6 +2395,16 @@ namespace StreamVideo.Tests.Editor
                 _queryCallsResponse.Clear();
                 foreach (var entry in calls)
                 {
+                    _queryCallsResponse.Add((entry.CallType, entry.CallId, entry.Backstage, null));
+                }
+            }
+
+            public void SetQueryCallsResponse(
+                params (string CallType, string CallId, bool Backstage, DateTimeOffset? EndedAt)[] calls)
+            {
+                _queryCallsResponse.Clear();
+                foreach (var entry in calls)
+                {
                     _queryCallsResponse.Add(entry);
                 }
             }
@@ -2214,20 +2433,21 @@ namespace StreamVideo.Tests.Editor
                 return new HttpResponse(true, 200, _serializer.Serialize(dto));
             }
 
-            public StreamCall CreateCachedCall(string callType, string callId, bool backstage)
+            public StreamCall CreateCachedCall(string callType, string callId, bool backstage,
+                DateTimeOffset? endedAt = null)
             {
-                var dto = CreateCallDto(callType, callId, backstage);
+                var dto = CreateCallDto(callType, callId, backstage, endedAt: endedAt);
                 return _cache.TryCreateOrUpdate(dto);
             }
 
             public void EnqueueCallUpdatedEvent(string callType, string callId, bool backstage,
-                Dictionary<string, object> custom = null)
+                Dictionary<string, object> custom = null, DateTimeOffset? endedAt = null)
             {
                 var dto = new CallUpdatedEventInternalDTO
                 {
                     Type = CoordinatorEventType.CallUpdated,
                     CallCid = $"{callType}:{callId}",
-                    Call = CreateCallDto(callType, callId, backstage, custom: custom),
+                    Call = CreateCallDto(callType, callId, backstage, endedAt: endedAt, custom: custom),
                     CapabilitiesByRole = new Dictionary<string, List<string>>()
                 };
                 _wsMessages.Enqueue(Encoding.UTF8.GetBytes(_serializer.Serialize(dto)));
@@ -2398,7 +2618,7 @@ namespace StreamVideo.Tests.Editor
                         var entry = _queryCallsResponse[i];
                         calls.Add(new CallStateResponseFieldsInternalDTO
                         {
-                            Call = CreateCallDto(entry.CallType, entry.CallId, entry.Backstage),
+                            Call = CreateCallDto(entry.CallType, entry.CallId, entry.Backstage, endedAt: entry.EndedAt),
                             Members = new List<MemberResponseInternalDTO>(),
                             OwnCapabilities = new List<OwnCapabilityInternalEnumDTO>()
                         });
@@ -2491,8 +2711,9 @@ namespace StreamVideo.Tests.Editor
             private readonly ICache _cache;
             private readonly Dictionary<string, (string CallType, bool Backstage)> _getCallBackstageById
                 = new Dictionary<string, (string, bool)>();
-            private readonly List<(string CallType, string CallId, bool Backstage)> _queryCallsResponse
-                = new List<(string, string, bool)>();
+            private readonly List<(string CallType, string CallId, bool Backstage, DateTimeOffset? EndedAt)>
+                _queryCallsResponse
+                    = new List<(string, string, bool, DateTimeOffset?)>();
             private bool _wsConnected;
             private float _currentTime;
             private string _nextUserId = "viewer-1";

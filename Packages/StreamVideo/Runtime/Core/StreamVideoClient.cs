@@ -162,7 +162,7 @@ namespace StreamVideo.Core
             bool watchSuperseded;
             using (var sessionLinkedCts = CreateSessionLinkedTokenSource(cancellationToken, out var sessionGeneration))
             {
-                var stopWatchingGenerationBefore = GetStopWatchingGeneration(requestCid);
+                var stopWatchingGenerationBefore = _stopWatchingGenerationSequence;
                 IncrementInFlightWatchRequest(requestCid);
                 try
                 {
@@ -223,7 +223,7 @@ namespace StreamVideo.Core
             bool watchSuperseded;
             using (var sessionLinkedCts = CreateSessionLinkedTokenSource(cancellationToken, out var sessionGeneration))
             {
-                var stopWatchingGenerationBefore = GetStopWatchingGeneration(requestCid);
+                var stopWatchingGenerationBefore = _stopWatchingGenerationSequence;
                 IncrementInFlightWatchRequest(requestCid);
                 try
                 {
@@ -287,7 +287,7 @@ namespace StreamVideo.Core
             if (activeCall != null && !string.IsNullOrEmpty(activeCall.Cid))
             {
                 _unwatchedCallCids.Remove(activeCall.Cid);
-                if (IsWatchSessionActive())
+                if (IsWatchSessionActive() && !activeCall.EndedAt.HasValue)
                 {
                     _connectionWatchedCallCids.Add(activeCall.Cid);
                 }
@@ -665,9 +665,12 @@ namespace StreamVideo.Core
             var calls = new List<IStreamCall>(response.Calls.Count);
             foreach (var callDto in response.Calls)
             {
+                var cid = callDto?.Call?.Cid;
+                var wasEnded = !string.IsNullOrEmpty(cid) && TryGetCachedCall(cid)?.EndedAt.HasValue == true;
                 var call = _cache.TryCreateOrUpdate(callDto);
                 if (call != null)
                 {
+                    UntrackEndedCallIfNeeded(call, newlyEnded: !wasEnded);
                     calls.Add(call);
                 }
             }
@@ -819,6 +822,18 @@ namespace StreamVideo.Core
             if (ReferenceEquals(ActiveCall, call) || CurrentOrJoiningCallCid == call.Cid)
             {
                 UntrackWatchedCall(call.Cid);
+                if (call.EndedAt.HasValue)
+                {
+                    _connectionWatchedCallCids.Remove(call.Cid);
+                }
+                BumpStopWatchingGeneration(call.Cid);
+                return;
+            }
+
+            if (call.EndedAt.HasValue)
+            {
+                UntrackWatchedCall(call.Cid);
+                _connectionWatchedCallCids.Remove(call.Cid);
                 BumpStopWatchingGeneration(call.Cid);
                 return;
             }
@@ -979,6 +994,7 @@ namespace StreamVideo.Core
         private readonly HashSet<string> _unwatchedCallCids = new HashSet<string>();
         private readonly Dictionary<string, int> _stopWatchingGenerationByCid = new Dictionary<string, int>();
         private readonly Dictionary<string, int> _inFlightWatchRequestsByCid = new Dictionary<string, int>();
+        private int _inFlightWatchRequestCount;
         private int _watchCallGenerationSequence;
         private int _stopWatchingGenerationSequence;
         private readonly object _sessionCancellationLock = new object();
@@ -989,6 +1005,8 @@ namespace StreamVideo.Core
         private int _pendingDisconnectResetToken;
         private IStreamCall _callInCallLeftCallback;
         private IStreamCall _leaveWatchInvalidatedCall;
+        private int _leaveWatchInvalidationSequence;
+        private int _leaveWatchInvalidatedToken;
         private int _watchConnectionGeneration;
         private string _lastConnectedConnectionId;
 
@@ -1089,7 +1107,7 @@ namespace StreamVideo.Core
                     return;
                 }
 
-                InvalidateWatchOnLeave(call);
+                var leaveInvalidationToken = InvalidateWatchOnLeave(call);
 
                 var stopReason = leaveReason == CallLeaveReason.CallEndedByServer
                     ? "Call ended by server"
@@ -1100,9 +1118,10 @@ namespace StreamVideo.Core
                 }
                 finally
                 {
-                    if (ReferenceEquals(_leaveWatchInvalidatedCall, call))
+                    if (leaveInvalidationToken != 0 && _leaveWatchInvalidatedToken == leaveInvalidationToken)
                     {
                         _leaveWatchInvalidatedCall = null;
+                        _leaveWatchInvalidatedToken = 0;
                     }
                 }
             }
@@ -1249,7 +1268,7 @@ namespace StreamVideo.Core
             _connectionWatchedCallCids.Clear();
             var activeOrJoiningCid = CurrentOrJoiningCallCid;
             if (!string.IsNullOrEmpty(activeOrJoiningCid) &&
-                (ActiveCall == null || IsCurrentSessionCall(ActiveCall)))
+                (ActiveCall == null || (IsCurrentSessionCall(ActiveCall) && !ActiveCall.EndedAt.HasValue)))
             {
                 _connectionWatchedCallCids.Add(activeOrJoiningCid);
             }
@@ -1266,7 +1285,7 @@ namespace StreamVideo.Core
             }
 
             // CallCreatedEventInternalDTO desc says we should check the ringing state but this seems obsolete - there's no such property. Also, there is a CallRingEventInternalDTO
-            var call = _cache.TryCreateOrUpdate(eventData.Call);
+            var call = ApplyCallResponse(eventData.Call);
             call.UpdateMembersFromDto(eventData);
         }
 
@@ -1279,7 +1298,12 @@ namespace StreamVideo.Core
 
             var previousCall = TryGetCallForSessionUpdate(eventData?.Call?.Cid);
             var wasBackstage = previousCall != null && previousCall.Backstage;
-            var call = _cache.TryCreateOrUpdate(eventData.Call);
+            var call = ApplyCallResponse(eventData?.Call);
+            if (call == null)
+            {
+                return;
+            }
+
             call.UpdateCallFromDto(eventData);
             if (!wasBackstage && call.Backstage)
             {
@@ -1299,6 +1323,7 @@ namespace StreamVideo.Core
             if (!string.IsNullOrEmpty(cid))
             {
                 _connectionWatchedCallCids.Remove(cid);
+                _unwatchedCallCids.Remove(cid);
             }
             BumpStopWatchingGeneration(cid);
 
@@ -1341,7 +1366,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            var call = _cache.TryCreateOrUpdate(eventData.Call);
+            var call = ApplyCallResponse(eventData.Call);
             //StreamTodo: handle eventData.User - The user who accepted the call
 
             //StreamTodo: handle call accepted - check Android -> it does auto-join + updates ringing state + keeps accepted in state. We also might want to expose an event
@@ -1354,7 +1379,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            var call = _cache.TryCreateOrUpdate(eventData.Call);
+            var call = ApplyCallResponse(eventData.Call);
             //StreamTodo: handle eventData.User - The user who rejected the call
 
             //StreamTodo: handle call rejected - check Android -> it updates ringing state + keeps rejectedBy in state. We also might want to expose an event
@@ -1367,7 +1392,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            var call = _cache.TryCreateOrUpdate(eventData.Call);
+            var call = ApplyCallResponse(eventData.Call);
             call?.NotifyUpdated();
             call?.NotifyLiveStarted();
         }
@@ -1379,7 +1404,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            var call = _cache.TryCreateOrUpdate(eventData.Call);
+            var call = ApplyCallResponse(eventData.Call);
             call.UpdateMembersFromDto(eventData);
         }
 
@@ -1390,7 +1415,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            var call = _cache.TryCreateOrUpdate(eventData.Call);
+            var call = ApplyCallResponse(eventData.Call);
             call.UpdateMembersFromDto(eventData);
         }
 
@@ -1401,7 +1426,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            var call = _cache.TryCreateOrUpdate(eventData.Call);
+            var call = ApplyCallResponse(eventData.Call);
             call.UpdateMembersFromDto(eventData);
         }
 
@@ -1412,7 +1437,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            var call = _cache.TryCreateOrUpdate(eventData.Call);
+            var call = ApplyCallResponse(eventData.Call);
             call.UpdateMembersFromDto(eventData);
             call.UpdateCapabilitiesByRoleFromDto(eventData);
         }
@@ -1424,7 +1449,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            var call = _cache.TryCreateOrUpdate(eventData.Call);
+            var call = ApplyCallResponse(eventData.Call);
             call.UpdateMembersFromDto(eventData);
 
             //StreamTodo: handle eventData.User
@@ -1537,7 +1562,14 @@ namespace StreamVideo.Core
             }
 
             var call = TryGetCachedCall(eventData?.CallCid) ?? ApplyCallResponse(eventData?.Call);
-            call?.ApplyHlsBroadcastingStarted(eventData);
+            if (call == null)
+            {
+                return;
+            }
+
+            var wasEnded = call.EndedAt.HasValue;
+            call.ApplyHlsBroadcastingStarted(eventData);
+            UntrackEndedCallIfNeeded(call, newlyEnded: !wasEnded);
         }
 
         private void OnInternalCallBroadcastingStoppedEvent(CallHLSBroadcastingStoppedEventInternalDTO eventData)
@@ -1567,7 +1599,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            var call = _cache.TryCreateOrUpdate(eventData.Call);
+            var call = ApplyCallResponse(eventData.Call);
             var caller = _cache.TryCreateOrUpdate(eventData.User);
 
             call.UpdateMembersFromDto(eventData);
@@ -1582,7 +1614,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            var call = _cache.TryCreateOrUpdate(eventData.Call);
+            var call = ApplyCallResponse(eventData.Call);
             TryLeaveIfBackstageWithoutPermission(call);
         }
 
@@ -1593,7 +1625,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            var call = _cache.TryCreateOrUpdate(eventData.Call);
+            var call = ApplyCallResponse(eventData.Call);
         }
 
         private void OnInternalCallSessionParticipantJoinedEvent(CallSessionParticipantJoinedEventInternalDTO eventData)
@@ -1662,6 +1694,7 @@ namespace StreamVideo.Core
             if (newState == CallingState.Joining || newState == CallingState.Joined)
             {
                 _leaveWatchInvalidatedCall = null;
+                _leaveWatchInvalidatedToken = 0;
             }
             else if (newState == CallingState.Leaving)
             {
@@ -1689,6 +1722,7 @@ namespace StreamVideo.Core
                 if (alreadyInvalidatedOnLeave)
                 {
                     _leaveWatchInvalidatedCall = null;
+                    _leaveWatchInvalidatedToken = 0;
                 }
 
                 if (!string.IsNullOrEmpty(call.Cid) && IsCurrentSessionCall(call))
@@ -1699,7 +1733,11 @@ namespace StreamVideo.Core
                         BumpStopWatchingGeneration(call.Cid);
                     }
 
-                    if (IsWatchSessionActive() && !call.EndedAt.HasValue)
+                    if (call.EndedAt.HasValue)
+                    {
+                        _connectionWatchedCallCids.Remove(call.Cid);
+                    }
+                    else if (IsWatchSessionActive())
                     {
                         _connectionWatchedCallCids.Add(call.Cid);
                     }
@@ -1771,21 +1809,43 @@ namespace StreamVideo.Core
             _watchedCalls[call.Cid] = ++_watchCallGenerationSequence;
         }
 
-        private void InvalidateWatchOnLeave(IStreamCall call)
+        private void UntrackEndedCallIfNeeded(StreamCall call, bool newlyEnded)
+        {
+            if (call == null || string.IsNullOrEmpty(call.Cid) || !call.EndedAt.HasValue)
+            {
+                return;
+            }
+
+            var wasWatched = _watchedCalls.Remove(call.Cid);
+            var wasConnectionWatched = _connectionWatchedCallCids.Remove(call.Cid);
+            if ((newlyEnded || wasWatched || wasConnectionWatched) && !IsCallEventSuppressed(call.Cid))
+            {
+                BumpStopWatchingGeneration(call.Cid);
+            }
+        }
+
+        private int InvalidateWatchOnLeave(IStreamCall call)
         {
             if (call == null || string.IsNullOrEmpty(call.Cid) || !IsCurrentSessionCall(call))
             {
-                return;
+                return 0;
             }
 
             if (ReferenceEquals(_leaveWatchInvalidatedCall, call))
             {
-                return;
+                return 0;
             }
 
+            var token = ++_leaveWatchInvalidationSequence;
             _leaveWatchInvalidatedCall = call;
+            _leaveWatchInvalidatedToken = token;
             UntrackWatchedCall(call.Cid);
+            if (call.EndedAt.HasValue)
+            {
+                _connectionWatchedCallCids.Remove(call.Cid);
+            }
             BumpStopWatchingGeneration(call.Cid);
+            return token;
         }
 
         private bool IsCurrentSessionCall(IStreamCall call)
@@ -1795,6 +1855,7 @@ namespace StreamVideo.Core
 
         private void IncrementInFlightWatchRequest(string cid)
         {
+            _inFlightWatchRequestCount++;
             if (string.IsNullOrEmpty(cid))
             {
                 return;
@@ -1806,12 +1867,21 @@ namespace StreamVideo.Core
 
         private void DecrementInFlightWatchRequest(string cid, int sessionGeneration)
         {
-            if (string.IsNullOrEmpty(cid) || sessionGeneration != Volatile.Read(ref _watchSessionGeneration))
+            if (sessionGeneration != Volatile.Read(ref _watchSessionGeneration))
             {
                 return;
             }
 
-            if (!_inFlightWatchRequestsByCid.TryGetValue(cid, out var count))
+            if (_inFlightWatchRequestCount > 0)
+            {
+                _inFlightWatchRequestCount--;
+                if (_inFlightWatchRequestCount == 0)
+                {
+                    _stopWatchingGenerationByCid.Clear();
+                }
+            }
+
+            if (string.IsNullOrEmpty(cid) || !_inFlightWatchRequestsByCid.TryGetValue(cid, out var count))
             {
                 return;
             }
@@ -1819,7 +1889,6 @@ namespace StreamVideo.Core
             if (count <= 1)
             {
                 _inFlightWatchRequestsByCid.Remove(cid);
-                _stopWatchingGenerationByCid.Remove(cid);
             }
             else
             {
@@ -1839,7 +1908,7 @@ namespace StreamVideo.Core
 
         private void BumpStopWatchingGeneration(string cid)
         {
-            if (HasInFlightWatchRequest(cid))
+            if (!string.IsNullOrEmpty(cid) && _inFlightWatchRequestCount > 0)
             {
                 _stopWatchingGenerationByCid[cid] = ++_stopWatchingGenerationSequence;
             }
@@ -1848,9 +1917,9 @@ namespace StreamVideo.Core
         private bool IsWatchSuperseded(string responseCid, string requestCid, int stopWatchingGenerationBefore)
         {
             var callCid = !string.IsNullOrEmpty(responseCid) ? responseCid : requestCid;
-            return GetStopWatchingGeneration(callCid) != stopWatchingGenerationBefore ||
+            return GetStopWatchingGeneration(callCid) > stopWatchingGenerationBefore ||
                    (!string.Equals(callCid, requestCid, StringComparison.Ordinal) &&
-                    GetStopWatchingGeneration(requestCid) != stopWatchingGenerationBefore);
+                    GetStopWatchingGeneration(requestCid) > stopWatchingGenerationBefore);
         }
 
         private bool TryGetCachedCallForResponse(string responseCid, string requestCid, out StreamCall cachedCall)
@@ -1952,7 +2021,9 @@ namespace StreamVideo.Core
             _unwatchedCallCids.Clear();
             _stopWatchingGenerationByCid.Clear();
             _inFlightWatchRequestsByCid.Clear();
+            _inFlightWatchRequestCount = 0;
             _leaveWatchInvalidatedCall = null;
+            _leaveWatchInvalidatedToken = 0;
 
             if (previousSessionCts != null)
             {
@@ -2121,7 +2192,18 @@ namespace StreamVideo.Core
         }
 
         private StreamCall ApplyCallResponse(CallResponseInternalDTO callDto)
-            => callDto == null ? null : _cache.TryCreateOrUpdate(callDto);
+        {
+            if (callDto == null)
+            {
+                return null;
+            }
+
+            var wasEnded = !string.IsNullOrEmpty(callDto.Cid) &&
+                           TryGetCachedCall(callDto.Cid)?.EndedAt.HasValue == true;
+            var call = _cache.TryCreateOrUpdate(callDto);
+            UntrackEndedCallIfNeeded(call, newlyEnded: !wasEnded);
+            return call;
+        }
 
         private void TryLeaveIfBackstageWithoutPermission(StreamCall call)
         {

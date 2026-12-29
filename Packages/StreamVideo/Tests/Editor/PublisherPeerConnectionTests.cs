@@ -1,9 +1,20 @@
 #if STREAM_TESTS_ENABLED
 using System.Linq;
+using NSubstitute;
 using NUnit.Framework;
 using StreamVideo.Core;
+using StreamVideo.Core.Configs;
 using StreamVideo.Core.LowLevelClient;
+using StreamVideo.Core.LowLevelClient.WebSockets;
+using StreamVideo.Core.Trace;
+using StreamVideo.Libs.Logs;
+using StreamVideo.Libs.NetworkMonitors;
+using StreamVideo.Libs.Serialization;
+using StreamVideo.Libs.Time;
 using Unity.WebRTC;
+using UnityEngine;
+using UnityEngine.Rendering;
+using Object = UnityEngine.Object;
 using SfuTrackType = StreamVideo.v1.Sfu.Models.TrackType;
 
 namespace StreamVideo.Tests.Editor
@@ -141,6 +152,225 @@ namespace StreamVideo.Tests.Editor
             Assert.That(PublisherPeerConnection.ShouldAnnounceTrackMuted(isTrackLive, isTrackEnabled),
                 Is.EqualTo(expectedMuted),
                 "A live track that was disabled before negotiation must be announced as muted in SetPublisher.");
+        }
+
+        [Test]
+        public void When_preparing_new_track_for_unreadable_camera_after_portrait_expect_previous_rotation_preserved()
+        {
+            var rtcSession = CreateTestRtcSession();
+            var publisher = CreateTestPublisher(rtcSession);
+            var camera = new WebCamTexture("Rear Camera", 1280, 720, 30);
+            try
+            {
+                rtcSession.TrySetPublisherVideoTrackEnabled(true);
+                rtcSession.VideoInput = camera;
+
+                // Simulate prior portrait camera orientation before switching to a freshly started 16x16 camera.
+                publisher.SeedPublishedVideoFrameForTests(null, rotation: 90, verticallyMirrored: true);
+                publisher.PrepareVideoOrientationForNewTrack(camera,
+                    new WebCamFrameSnapshot(true, false, 16, 16, 0, false));
+
+                Assert.That(publisher.AppliedPublisherVideoRotation, Is.EqualTo(90),
+                    "Switching to a newly started 16x16 camera must preserve the previous portrait rotation hint instead of resetting to landscape.");
+                Assert.That(publisher.AppliedPublisherVideoVerticallyMirrored, Is.True,
+                    "Switching to a newly started 16x16 camera must preserve the previous vertical-mirror hint.");
+                AssertResolution(publisher.PublisherTargetResolution, 720, 1280,
+                    "Initial track RT size for an unreadable portrait camera must stay portrait to avoid an extra resize and renegotiation.");
+                Assert.That(publisher.OrientationGate.IsSettled, Is.False,
+                    "Gate must still require the switched camera to settle before blitting.");
+            }
+            finally
+            {
+                publisher.Dispose();
+                rtcSession.Dispose();
+                Object.DestroyImmediate(camera);
+            }
+        }
+
+        [Test]
+        public void When_invalidating_valid_published_video_frame_expect_published_texture_null_and_gate_unsettled()
+        {
+            var rtcSession = CreateTestRtcSession();
+            var publisher = CreateTestPublisher(rtcSession);
+            var rt = new RenderTexture(64, 48, 0, RenderTextureFormat.ARGB32);
+            rt.Create();
+            try
+            {
+                var settled = new WebCamFrameSnapshot(true, true, 1280, 720, 0, false);
+                var cameraKey = new object();
+                publisher.OrientationGate.TryObserve(cameraKey, settled, out _, out _);
+                publisher.OrientationGate.TryObserve(cameraKey, settled, out _, out _);
+                publisher.SeedPublishedVideoFrameForTests(rt);
+
+                Assert.That(publisher.PublishedVideoTexture, Is.SameAs(rt),
+                    "Precondition: valid published texture is exposed.");
+                Assert.That(publisher.OrientationGate.IsSettled, Is.True,
+                    "Precondition: publisher orientation gate is settled.");
+
+                publisher.InvalidateVideoOrientation();
+
+                Assert.That(publisher.PublishedVideoTexture, Is.Null,
+                    "InvalidateVideoOrientation must hide the texture from PublishedVideoTexture.");
+                Assert.That(publisher.HasValidPublishedVideoFrame, Is.False,
+                    "InvalidateVideoOrientation must mark HasValidPublishedVideoFrame false.");
+                Assert.That(publisher.OrientationGate.IsSettled, Is.False,
+                    "InvalidateVideoOrientation must unsettle the orientation gate.");
+            }
+            finally
+            {
+                publisher.Dispose();
+                rtcSession.Dispose();
+                if (rt != null)
+                {
+                    rt.Release();
+                    Object.DestroyImmediate(rt);
+                }
+            }
+        }
+
+        [Test]
+        public void When_invalidating_valid_published_video_frame_with_gpu_expect_texture_cleared_to_black_once()
+        {
+            if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null)
+            {
+                Assert.Ignore("RenderTexture pixel readback requires a GPU; the Editor is running without graphics.");
+            }
+
+            var rtcSession = CreateTestRtcSession();
+            var publisher = CreateTestPublisher(rtcSession);
+            var rt = new RenderTexture(8, 8, 0, RenderTextureFormat.ARGB32);
+            rt.Create();
+            try
+            {
+                ClearRt(rt, Color.red);
+                publisher.SeedPublishedVideoFrameForTests(rt);
+
+                publisher.InvalidateVideoOrientation();
+
+                Assert.That(ReadPixel(rt, 0, 0), Is.EqualTo(Color.black),
+                    "Transitioning from a valid frame to invalid must clear the reused publisher RT to black so stale pre-mute/pre-pause frames are not encoded.");
+
+                // Repeated per-frame invalidation while already invalid must not redundantly clear.
+                ClearRt(rt, Color.green);
+                publisher.InvalidateVideoOrientation();
+                Assert.That(ReadPixel(rt, 0, 0), Is.EqualTo(Color.green),
+                    "Repeated InvalidateVideoOrientation when already invalid must not redundantly re-clear the RT.");
+            }
+            finally
+            {
+                publisher.Dispose();
+                rtcSession.Dispose();
+                if (rt != null)
+                {
+                    rt.Release();
+                    Object.DestroyImmediate(rt);
+                }
+            }
+        }
+
+        [Test]
+        public void When_preparing_new_track_for_already_settled_session_camera_expect_gate_seeded_without_regating()
+        {
+            var rtcSession = CreateTestRtcSession();
+            var publisher = CreateTestPublisher(rtcSession);
+            var camera = new WebCamTexture("Front Camera", 1280, 720, 30);
+            try
+            {
+                rtcSession.TrySetPublisherVideoTrackEnabled(true);
+                rtcSession.VideoInput = camera;
+
+                // Simulate camera already settled in LocalPreview before joining/rejoining/migrating
+                // (assigning VideoInput invalidates LocalPreview with ignoreNextUpdate=true, so 3 observations settle).
+                var settledSnapshot = new WebCamFrameSnapshot(true, true, 1280, 720, 90, true);
+                rtcSession.LocalPreview.OrientationGate.TryObserve(camera, settledSnapshot, out _, out _);
+                rtcSession.LocalPreview.OrientationGate.TryObserve(camera, settledSnapshot, out _, out _);
+                Assert.That(rtcSession.LocalPreview.OrientationGate.TryObserve(camera, settledSnapshot, out _, out _),
+                    Is.True, "Precondition: session LocalPreview orientation gate is settled for the active camera.");
+
+                publisher.PrepareVideoOrientationForNewTrack(camera,
+                    new WebCamFrameSnapshot(true, false, 1280, 720, 90, true));
+
+                Assert.That(publisher.OrientationGate.IsSettled, Is.True,
+                    "A new publisher taking over an already-settled camera must seed its gate immediately so it does not flash black or unfiltered preview.");
+                Assert.That(publisher.OrientationGate.Rotation, Is.EqualTo(90),
+                    "Seeded publisher gate must carry the settled camera rotation.");
+                Assert.That(publisher.OrientationGate.VerticallyMirrored, Is.True,
+                    "Seeded publisher gate must carry the settled camera mirror state.");
+
+                // After invalidation (e.g. camera stop/switch), a new publisher must re-settle rather than seeding.
+                rtcSession.NotifyLocalCameraSourceChanged();
+                var postInvalidationPublisher = CreateTestPublisher(rtcSession);
+                try
+                {
+                    postInvalidationPublisher.PrepareVideoOrientationForNewTrack(camera,
+                        new WebCamFrameSnapshot(true, false, 1280, 720, 90, true));
+
+                    Assert.That(postInvalidationPublisher.OrientationGate.IsSettled, Is.False,
+                        "After camera invalidation, a new publisher must not seed from stale orientation state.");
+                }
+                finally
+                {
+                    postInvalidationPublisher.Dispose();
+                }
+            }
+            finally
+            {
+                publisher.Dispose();
+                rtcSession.Dispose();
+                Object.DestroyImmediate(camera);
+            }
+        }
+
+        private static RtcSession CreateTestRtcSession()
+        {
+            var sfuFactory = Substitute.For<ISfuWebSocketFactory>();
+            sfuFactory.Create().Returns(Substitute.For<ISfuWebSocket>());
+            return new RtcSession(
+                sfuWebSocketFactory: sfuFactory,
+                httpClientFactory: _ => null,
+                logs: Substitute.For<ILogs>(),
+                serializer: Substitute.For<ISerializer>(),
+                timeService: Substitute.For<ITimeService>(),
+                lowLevelClient: null,
+                config: StreamClientConfig.Default,
+                networkMonitor: Substitute.For<INetworkMonitor>());
+        }
+
+        private static FakePublisherPeerConnection CreateTestPublisher(RtcSession rtcSession)
+            => new FakePublisherPeerConnection(
+                logs: Substitute.For<ILogs>(),
+                mediaInputProvider: rtcSession,
+                audioConfig: new StreamAudioConfig(),
+                publisherVideoSettings: new PublisherVideoSettings(),
+                sfuClient: rtcSession,
+                tracer: new Tracer("test-publisher"),
+                serializer: Substitute.For<ISerializer>(),
+                backgroundFilterController: null);
+
+        private static void ClearRt(RenderTexture rt, Color color)
+        {
+            var previous = RenderTexture.active;
+            RenderTexture.active = rt;
+            GL.Clear(false, true, color);
+            RenderTexture.active = previous;
+        }
+
+        private static Color ReadPixel(RenderTexture rt, int x, int y)
+        {
+            var previous = RenderTexture.active;
+            var readback = new Texture2D(rt.width, rt.height, TextureFormat.RGBA32, false);
+            try
+            {
+                RenderTexture.active = rt;
+                readback.ReadPixels(new Rect(0, 0, rt.width, rt.height), 0, 0);
+                readback.Apply();
+                return readback.GetPixel(x, y);
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+                Object.DestroyImmediate(readback);
+            }
         }
 
         private static void AssertResolution(VideoResolution actual, int expectedWidth, int expectedHeight,

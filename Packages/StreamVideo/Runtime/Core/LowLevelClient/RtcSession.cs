@@ -122,7 +122,7 @@ namespace StreamVideo.Core.LowLevelClient
                 _publisherVideoTrackIsEnabled = value;
                 if (!IsPublisherVideoPublished)
                 {
-                    LocalPreview.InvalidateFrame();
+                    InvalidateLocalPreviewFrame();
                 }
 
                 ApplyPublisherVideoOutputState();
@@ -224,7 +224,7 @@ namespace StreamVideo.Core.LowLevelClient
 
             if (!IsPublisherVideoPublished)
             {
-                LocalPreview.InvalidateFrame();
+                InvalidateLocalPreviewFrame();
             }
 
             ApplyPublisherVideoOutputState();
@@ -355,7 +355,7 @@ namespace StreamVideo.Core.LowLevelClient
 
                 if (prev != _videoInput)
                 {
-                    LocalPreview.InvalidateFrame();
+                    InvalidateLocalPreviewFrame();
                     VideoInputChanged?.Invoke(value);
                     LocalPreviewStateChanged?.Invoke();
                 }
@@ -375,6 +375,18 @@ namespace StreamVideo.Core.LowLevelClient
                     VideoSceneInputChanged?.Invoke(value);
                 }
             }
+        }
+
+        bool IMediaInputProvider.TryCopySettledVideoOrientation(WebCamOrientationGate target, WebCamTexture camera)
+        {
+            if (target == null || camera == null || !IsPublisherVideoPublished)
+            {
+                return false;
+            }
+
+            return target.TrySeedFromSettled(_migratingFromPublisher?.OrientationGate, camera)
+                || target.TrySeedFromSettled(LocalPreview.OrientationGate, camera)
+                || target.TrySeedFromSettled(_lastSettledCameraOrientation, camera);
         }
 
         #endregion
@@ -442,6 +454,7 @@ namespace StreamVideo.Core.LowLevelClient
 
             DisposeSubscriber();
             DisposePublisher();
+            _lastSettledCameraOrientation.Clear();
 
             _tracerManager?.Clear();
 
@@ -2537,6 +2550,7 @@ namespace StreamVideo.Core.LowLevelClient
         private PublisherPeerConnection _migratingFromPublisher;
         private SubscriberPeerConnection _migratingFromSubscriber;
         private TaskCompletionSource<bool> _migrationCompleteTcs;
+        private readonly WebCamOrientationGate _lastSettledCameraOrientation = new WebCamOrientationGate();
 
         private Credentials _lastJoinCallCredentials;
         private string _lastJoinedSessionId;
@@ -4003,6 +4017,7 @@ namespace StreamVideo.Core.LowLevelClient
 
             if (_migratingFromPublisher != null)
             {
+                CaptureSettledCameraOrientation(_migratingFromPublisher);
                 _migratingFromPublisher.Dispose();
                 _migratingFromPublisher = null;
             }
@@ -5438,8 +5453,22 @@ namespace StreamVideo.Core.LowLevelClient
 
         internal void NotifyLocalCameraSourceChanged()
         {
-            LocalPreview.InvalidateFrame();
+            InvalidateLocalPreviewFrame();
             LocalPreviewStateChanged?.Invoke();
+        }
+
+        private void InvalidateLocalPreviewFrame()
+        {
+            _lastSettledCameraOrientation.Clear();
+            LocalPreview.InvalidateFrame();
+        }
+
+        private void CaptureSettledCameraOrientation(PublisherPeerConnection publisher)
+        {
+            if (publisher != null && IsPublisherVideoPublished && _videoInput != null && _videoInput.isPlaying)
+            {
+                _lastSettledCameraOrientation.TrySeedFromSettled(publisher.OrientationGate, _videoInput);
+            }
         }
 
         private void OnLocalPreviewFrameStateChanged() => LocalPreviewStateChanged?.Invoke();
@@ -5452,7 +5481,9 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
             var published = Publisher?.PublishedVideoTexture;
-            LocalPreview.Render(VideoInput, published != null && published.IsCreated() ? published : null);
+            var hasPublishedFrame = published != null && published.IsCreated();
+            var allowCameraFallback = Publisher == null || !Publisher.IsAwaitingPublishedVideoFrame;
+            LocalPreview.Render(VideoInput, hasPublishedFrame ? published : null, allowCameraFallback);
         }
 
         private void UpdateBackgroundFilterState()
@@ -5484,7 +5515,17 @@ namespace StreamVideo.Core.LowLevelClient
             // iOS can stay unfocused after resume, so losing focus must not pause the filter.
         }
 
-        private void DisposePublisher() => UnbindPublisher()?.Dispose();
+        private void DisposePublisher()
+        {
+            var publisher = UnbindPublisher();
+            if (publisher == null)
+            {
+                return;
+            }
+
+            CaptureSettledCameraOrientation(publisher);
+            publisher.Dispose();
+        }
 
         private PublisherPeerConnection UnbindPublisher()
         {
@@ -5606,7 +5647,7 @@ namespace StreamVideo.Core.LowLevelClient
             PublisherAudioTrackChanged?.Invoke();
         }
 
-        private void OnPublisherVideoTrackChanged(VideoStreamTrack videoTrack)
+        internal void OnPublisherVideoTrackChanged(VideoStreamTrack videoTrack)
         {
             if (videoTrack != null && _publisherVideoTrackIsEnabled)
             {

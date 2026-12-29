@@ -135,6 +135,86 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_publisher_video_track_changes_during_resume_recovery_expect_camera_not_disabled_and_recovers_on_update()
+        {
+            var errors = new List<VideoDeviceError>();
+            _manager.DeviceError += error => errors.Add(error);
+
+            PublishVideo();
+            var camera = InstallPlayingCamera();
+            Suspend();
+
+            _driver.NextPlaySucceeds = false;
+            Resume();
+
+            Assert.That(_driver.IsPlaying(camera), Is.False,
+                "Precondition: Play inside OnApplicationPause failed while unlock was still in progress.");
+            Assert.That(_manager.IsEnabled, Is.True,
+                "Precondition: deferred resume start must keep IsEnabled true.");
+
+            _rtcSession.OnPublisherVideoTrackChanged(null);
+
+            Assert.That(_manager.IsEnabled, Is.True,
+                "A publisher video track change during resume recovery must not disable the recovering camera.");
+            Assert.That(errors, Is.Empty,
+                "A publisher video track change during resume recovery must not raise a premature DeviceError.");
+
+            _driver.NextPlaySucceeds = true;
+            _driver.SetDidUpdateThisFrame(camera, true);
+            UpdateAt(0.5f);
+            UpdateAt(0.7f);
+
+            Assert.That(_driver.IsPlaying(camera), Is.True,
+                "Resume recovery must retry and start the existing camera on Update.");
+            Assert.That(_manager.IsEnabled, Is.True,
+                "Camera must stay enabled after resume recovery succeeds.");
+            Assert.That(_manager.IsWaitingForCameraStart, Is.False,
+                "Pending start must not remain active after resume recovery finishes.");
+            Assert.That(_manager.IsCaptureActive, Is.True,
+                "Capture must be active once resume recovery observes a frame.");
+            Assert.That(errors, Is.Empty,
+                "No DeviceError should be raised when resume recovery succeeds.");
+        }
+
+        [Test]
+        public void When_publisher_video_track_changes_and_starts_camera_during_resume_recovery_expect_no_stale_pending_start()
+        {
+            var errors = new List<VideoDeviceError>();
+            _manager.DeviceError += error => errors.Add(error);
+
+            PublishVideo();
+            var camera = InstallPlayingCamera();
+            Suspend();
+
+            _driver.NextPlaySucceeds = false;
+            Resume();
+
+            _driver.NextPlaySucceeds = true;
+            _rtcSession.OnPublisherVideoTrackChanged(null);
+
+            Assert.That(_driver.IsPlaying(camera), Is.True,
+                "Track change during resume recovery should start the camera when Play succeeds.");
+            Assert.That(_manager.IsWaitingForCameraStart, Is.False,
+                "Track change during resume recovery must not arm a separate pending-start timer.");
+
+            UpdateAt(0f);
+            _driver.SetDidUpdateThisFrame(camera, true);
+            UpdateAt(0.2f);
+
+            _driver.SetDidUpdateThisFrame(camera, false);
+            UpdateAt(StreamVideoDeviceManager.CameraStartTimeoutSeconds + 2f);
+
+            Assert.That(_manager.IsEnabled, Is.True,
+                "Camera must stay enabled after resume recovery completes without timing out later.");
+            Assert.That(_manager.IsWaitingForCameraStart, Is.False,
+                "Pending start must stay false after resume recovery completes.");
+            Assert.That(_manager.IsCaptureActive, Is.True,
+                "Capture must stay active after resume recovery completes.");
+            Assert.That(errors, Is.Empty,
+                "No DeviceError should fire after resume recovery succeeds.");
+        }
+
+        [Test]
         public void When_frame_flag_is_stale_through_resume_and_first_update_expect_same_texture_restarted()
         {
             PublishVideo();
@@ -282,6 +362,9 @@ namespace StreamVideo.Tests.Editor
         [Test]
         public void When_fallback_replacement_camera_fails_to_start_expect_previous_texture_kept_and_played()
         {
+            var errors = new List<VideoDeviceError>();
+            _manager.DeviceError += error => errors.Add(error);
+
             PublishVideo();
             var previous = InstallPlayingCamera();
             Suspend();
@@ -291,7 +374,7 @@ namespace StreamVideo.Tests.Editor
             UpdateAt(Window);
             _client.ClearReceivedCalls();
 
-            _driver.NextPlaySucceeds = false;
+            _driver.FailNextPlayCount = 1;
             UpdateAt(2 * Window);
 
             Assert.That(_driver.Created, Has.Count.EqualTo(1),
@@ -303,14 +386,48 @@ namespace StreamVideo.Tests.Editor
                 "The previous camera is kept as fallback when the replacement fails to start.");
             Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.SameAs(previous),
                 "The previous camera remains the selected texture when replacement fails.");
+            Assert.That(_driver.IsPlaying(previous), Is.True,
+                "The previous camera must be played as fallback when the replacement fails to start.");
+            Assert.That(_manager.IsEnabled, Is.True,
+                "IsEnabled must stay true while the fallback previous camera is still playing.");
+            Assert.That(_manager.IsWaitingForCameraStart, Is.True,
+                "Fallback to the previous camera must monitor for a first frame instead of staying stuck silently.");
+            Assert.That(errors, Is.Empty,
+                "No DeviceError should be raised while the fallback previous camera is still within its start window.");
             _client.DidNotReceive().SetCameraInputSource(Arg.Any<WebCamTexture>());
 
-            _driver.NextPlaySucceeds = true;
             UpdateAt(3 * Window);
             UpdateAt(4 * Window);
 
             Assert.That(_driver.Created, Has.Count.EqualTo(1),
                 "Fallback replacement is attempted at most once per resume.");
+        }
+
+        [Test]
+        public void When_fallback_replacement_and_previous_camera_fail_to_start_expect_disabled_and_device_error_raised()
+        {
+            var errors = new List<VideoDeviceError>();
+            _manager.DeviceError += error => errors.Add(error);
+
+            PublishVideo();
+            var previous = InstallPlayingCamera();
+            Suspend();
+            _driver.SetDidUpdateThisFrame(previous, false);
+            Resume();
+            UpdateAt(0f);
+            UpdateAt(Window);
+
+            _driver.NextPlaySucceeds = false;
+            UpdateAt(2 * Window);
+
+            Assert.That(_manager.IsEnabled, Is.False,
+                "IsEnabled must revert to false when both replacement and fallback camera fail to play on resume.");
+            Assert.That(errors.Count, Is.EqualTo(1),
+                "Exactly one DeviceError must be raised when resume recovery fails completely.");
+            Assert.That(errors[0].Kind, Is.EqualTo(VideoDeviceErrorKind.StartFailed),
+                "Complete resume failure must report VideoDeviceErrorKind.StartFailed.");
+            Assert.That(errors[0].Device.Name, Is.EqualTo(previous.deviceName),
+                "VideoDeviceError must identify the camera that failed to resume.");
         }
 
         [Test]
@@ -421,6 +538,44 @@ namespace StreamVideo.Tests.Editor
                 "A later Update must not overwrite the camera the user selected.");
         }
 
+        [Test]
+        public void When_same_playing_device_reselected_before_window_expires_expect_resume_recovery_remains_armed()
+        {
+            var front = new CameraDeviceInfo("Front Camera", true, _manager);
+            _manager.SelectDevice(front, VideoResolution.Res_720p, enable: true, requestedFPS: 30);
+            var camera = _manager.GetSelectedDeviceWebCamTexture();
+
+            Suspend();
+            _driver.SetDidUpdateThisFrame(camera, false);
+            Resume();
+            var playCountAfterResume = _driver.GetPlayCount(camera);
+            var createdCountAfterResume = _driver.Created.Count;
+
+            UpdateAt(0f);
+
+            // Re-selecting the same already-playing device must neither restart capture immediately
+            // nor cancel the pending resume recovery for a stalled camera.
+            _driver.UnscaledTime = 1f;
+            _manager.SelectDevice(front, VideoResolution.Res_720p, enable: true, requestedFPS: 30);
+
+            Assert.That(_driver.GetPlayCount(camera), Is.EqualTo(playCountAfterResume),
+                "Re-selecting the same playing device must not immediately restart capture.");
+            Assert.That(_driver.Created.Count, Is.EqualTo(createdCountAfterResume),
+                "Re-selecting the same playing device must not allocate a replacement camera.");
+
+            // Because the resumed camera is still delivering no frames, recovery must still restart it at Window.
+            UpdateAt(Window);
+            Assert.That(_driver.GetPlayCount(camera), Is.EqualTo(playCountAfterResume + 1),
+                "Pending resume recovery must remain armed after a no-op re-selection and restart the stalled camera.");
+
+            // And replace it after the second window if it still produces no frames.
+            UpdateAt(2 * Window);
+            Assert.That(_driver.Created.Count, Is.EqualTo(createdCountAfterResume + 1),
+                "Pending resume recovery must still replace a camera that remains stalled after restart.");
+            Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.Not.SameAs(camera),
+                "Replacement camera must take over after the stalled camera fails to recover.");
+        }
+
         private void PublishVideo() => _rtcSession.TrySetPublisherVideoTrackEnabled(true);
 
         private void Suspend() => _rtcSession.SetPublisherVideoSuspended(true);
@@ -450,6 +605,7 @@ namespace StreamVideo.Tests.Editor
 
             public float UnscaledTime { get; set; }
             public bool NextPlaySucceeds { get; set; } = true;
+            public int FailNextPlayCount { get; set; }
             public List<CreatedCamera> Created { get; } = new List<CreatedCamera>();
             public List<WebCamTexture> Destroyed { get; } = new List<WebCamTexture>();
 
@@ -477,6 +633,12 @@ namespace StreamVideo.Tests.Editor
             public void Play(WebCamTexture camera)
             {
                 _playCounts[camera] = GetPlayCount(camera) + 1;
+                if (FailNextPlayCount > 0)
+                {
+                    FailNextPlayCount--;
+                    return;
+                }
+
                 if (NextPlaySucceeds)
                 {
                     _playing.Add(camera);

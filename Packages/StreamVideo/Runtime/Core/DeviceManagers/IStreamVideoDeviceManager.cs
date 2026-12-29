@@ -5,6 +5,77 @@ using UnityEngine;
 
 namespace StreamVideo.Core.DeviceManagers
 {
+    /// <summary>
+    /// Reason why starting a camera device failed.
+    /// </summary>
+    public enum VideoDeviceErrorKind
+    {
+        /// <summary>
+        /// Unity failed to start capturing from the camera (creating the capture session or starting playback failed
+        /// or threw, or the camera stopped before delivering a frame).
+        /// </summary>
+        StartFailed = 0,
+
+        /// <summary>
+        /// The camera did not deliver any video frames within the start timeout.
+        /// </summary>
+        StartTimedOut = 1
+    }
+
+    /// <summary>
+    /// Typed error raised when a video input device fails to start capturing.
+    /// </summary>
+    public readonly struct VideoDeviceError : IEquatable<VideoDeviceError>
+    {
+        public VideoDeviceError(CameraDeviceInfo device, VideoDeviceErrorKind kind, string message)
+        {
+            Device = device;
+            Kind = kind;
+            Message = message ?? string.Empty;
+        }
+
+        /// <summary>
+        /// The camera device that failed.
+        /// </summary>
+        public CameraDeviceInfo Device { get; }
+
+        /// <summary>
+        /// The category of failure.
+        /// </summary>
+        public VideoDeviceErrorKind Kind { get; }
+
+        /// <summary>
+        /// Human-readable description of the failure.
+        /// </summary>
+        public string Message { get; }
+
+        public bool Equals(VideoDeviceError other)
+            => Device.Equals(other.Device)
+               && Kind == other.Kind
+               && string.Equals(Message, other.Message, StringComparison.Ordinal);
+
+        public override bool Equals(object obj) => obj is VideoDeviceError other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                var hashCode = Device.GetHashCode();
+                hashCode = (hashCode * 397) ^ (int)Kind;
+                hashCode = (hashCode * 397) ^ (Message?.GetHashCode() ?? 0);
+                return hashCode;
+            }
+        }
+
+        public static bool operator ==(VideoDeviceError left, VideoDeviceError right) => left.Equals(right);
+
+        public static bool operator !=(VideoDeviceError left, VideoDeviceError right) => !left.Equals(right);
+
+        public override string ToString() => $"{Kind} ({Device}): {Message}";
+    }
+
+    public delegate void VideoDeviceErrorHandler(VideoDeviceError error);
+
     //StreamTodo: revise setting 3D Scene Camera as a video source
     /// <summary>
     /// Manages interactions with video recording devices - Cameras.
@@ -13,22 +84,34 @@ namespace StreamVideo.Core.DeviceManagers
     public interface IStreamVideoDeviceManager : IDeviceManager<CameraDeviceInfo>
     {
         //StreamTodo: probably move all members from IDeviceManager here so we can have all comments specifically about video or audio
+
+        /// <summary>
+        /// Raised on the main thread when the selected camera fails to start or times out waiting for its first video
+        /// frame. When this occurs, capture is stopped and <see cref="IDeviceManager{TDeviceInfo}.IsEnabled"/> is
+        /// reverted to <c>false</c> (raising <see cref="IDeviceManager{TDeviceInfo}.IsEnabledChanged"/> with
+        /// <c>false</c>) before this event fires.
+        /// </summary>
+        event VideoDeviceErrorHandler DeviceError;
         
         /// <summary>
-        /// Select a camera device for video capturing.
+        /// Selects a camera device for video capturing and sets the requested <see cref="IDeviceManager{TDeviceInfo}.IsEnabled"/> state.
+        /// Camera capture startup and call publishing proceed asynchronously; if startup fails or times out,
+        /// <see cref="IDeviceManager{TDeviceInfo}.IsEnabled"/> reverts to <c>false</c> and <see cref="DeviceError"/> is raised.
         /// </summary>
         /// <param name="device">Camera device</param>
-        /// <param name="enable">Enable this device (Start Capturing Video)</param>
-        /// <param name="requestedFPS">Requested frame rate for the captured video. If the requested FPS is not supported by the camera, the closets available value will be selected</param>
+        /// <param name="enable">Requested enabled state. Passing <c>true</c> while <see cref="HasCapturePermission"/> is <c>false</c> does not enable capture and clears <see cref="IDeviceManager{TDeviceInfo}.IsEnabled"/> to <c>false</c> if it was already <c>true</c>.</param>
+        /// <param name="requestedFPS">Requested frame rate for the captured video. If the requested FPS is not supported by the camera, the closest available value will be selected.</param>
         void SelectDevice(CameraDeviceInfo device, bool enable, int requestedFPS = 30);
 
         /// <summary>
-        /// Select a camera device for video capturing.
+        /// Selects a camera device for video capturing and sets the requested <see cref="IDeviceManager{TDeviceInfo}.IsEnabled"/> state.
+        /// Camera capture startup and call publishing proceed asynchronously; if startup fails or times out,
+        /// <see cref="IDeviceManager{TDeviceInfo}.IsEnabled"/> reverts to <c>false</c> and <see cref="DeviceError"/> is raised.
         /// </summary>
         /// <param name="device">Camera device</param>
         /// <param name="requestedResolution">Requested video resolution for the captured video. If the requested resolution is not supported by the camera, the closest available one will be selected.</param>
-        /// <param name="enable">Enable this device (Start Capturing Video)</param>
-        /// <param name="requestedFPS">Requested frame rate for the captured video. If the requested FPS is not supported by the camera, the closets available value will be selected</param>
+        /// <param name="enable">Requested enabled state. Passing <c>true</c> while <see cref="HasCapturePermission"/> is <c>false</c> does not enable capture and clears <see cref="IDeviceManager{TDeviceInfo}.IsEnabled"/> to <c>false</c> if it was already <c>true</c>.</param>
+        /// <param name="requestedFPS">Requested frame rate for the captured video. If the requested FPS is not supported by the camera, the closest available value will be selected.</param>
         void SelectDevice(CameraDeviceInfo device, VideoResolution requestedResolution, bool enable, int requestedFPS = 30);
 
         /// <summary>

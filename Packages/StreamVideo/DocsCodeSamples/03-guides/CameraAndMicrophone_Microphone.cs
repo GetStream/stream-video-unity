@@ -53,21 +53,29 @@ namespace StreamVideoDocsCodeSamples._03_guides
 
         public void CheckMicrophoneStatus()
         {
-            // Check if currently selected device is enabled
+            // Requested enabled state (does not guarantee OS capture or SFU publish has completed)
             var isDeviceEnabled = _client.AudioDeviceManager.IsEnabled;
         }
 
         public void AudioDeviceManagerEvents()
         {
-            // Triggered when the selected devices changes
+            // Triggered when the selected device changes
             _client.AudioDeviceManager.SelectedDeviceChanged += OnSelectedDeviceChanged;
 
-            // Triggered when the IsEnabled property changes
+            // Triggered when the requested IsEnabled state changes (reverts to false if capture fails)
             _client.AudioDeviceManager.IsEnabledChanged += OnIsEnabledChanged;
+
+            // Triggered when starting the microphone fails or times out waiting for audio samples
+            _client.AudioDeviceManager.DeviceError += OnDeviceError;
         }
 
         private void OnIsEnabledChanged(bool isEnabled)
         {
+        }
+
+        private void OnDeviceError(AudioDeviceError error)
+        {
+            Debug.LogWarning($"Microphone error ({error.Kind}) on {error.Device}: {error.Message}");
         }
 
         private void OnSelectedDeviceChanged(MicrophoneDeviceInfo previousDevice, MicrophoneDeviceInfo currentDevice)

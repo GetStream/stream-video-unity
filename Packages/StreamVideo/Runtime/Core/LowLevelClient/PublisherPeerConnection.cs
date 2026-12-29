@@ -113,10 +113,50 @@ namespace StreamVideo.Core.LowLevelClient
         public static VideoResolution MinimumSafeTargetResolution => new VideoResolution(704, 576);
 
         /// <summary>
-        /// Upright frame read by the encoder, or null before the first video track is created.
-        /// Replaced when its size changes, so read it again every frame.
+        /// Upright frame read by the encoder, or null before a fresh, orientation-settled frame
+        /// has been blitted for the active camera. Replaced when its size changes, so read it again every frame.
         /// </summary>
-        public RenderTexture PublishedVideoTexture => _publisherVideoTrackTexture;
+        public RenderTexture PublishedVideoTexture => _hasValidPublishedVideoFrame ? _publisherVideoTrackTexture : null;
+
+        internal WebCamOrientationGate OrientationGate => _orientationGate;
+
+        internal bool HasValidPublishedVideoFrame => _hasValidPublishedVideoFrame;
+
+        internal int AppliedPublisherVideoRotation => _publisherVideoRotation;
+
+        internal bool AppliedPublisherVideoVerticallyMirrored => _publisherVideoVerticallyMirrored;
+
+        internal bool IsAwaitingPublishedVideoFrame
+            => !_hasValidPublishedVideoFrame
+               && !_orientationGate.IsSettled
+               && _publisherVideoTrackTexture != null
+               && _publisherVideoTrack != null
+               && _publisherVideoTrack.Enabled;
+
+        /// <summary>
+        /// Marks the published video texture as awaiting a fresh, orientation-settled camera frame.
+        /// Keeps the track alive while clearing any previously published pixels so neither the encoder
+        /// nor <see cref="PublishedVideoTexture"/> exposes stale or transitional-orientation frames.
+        /// </summary>
+        internal void InvalidateVideoOrientation()
+        {
+            var hadValidFrame = _hasValidPublishedVideoFrame;
+            _hasValidPublishedVideoFrame = false;
+            _orientationGate.Reset(ignoreNextUpdate: true);
+            if (hadValidFrame)
+            {
+                ClearRenderTextureToBlack(_publisherVideoTrackTexture);
+            }
+        }
+
+        internal void SeedPublishedVideoFrameForTests(RenderTexture texture, int rotation = 0,
+            bool verticallyMirrored = false)
+        {
+            _publisherVideoTrackTexture = texture;
+            _hasValidPublishedVideoFrame = texture != null;
+            _publisherVideoRotation = rotation;
+            _publisherVideoVerticallyMirrored = verticallyMirrored;
+        }
 
         public PublisherPeerConnection(ILogs logs, IEnumerable<ICEServer> iceServers,
             IMediaInputProvider mediaInputProvider, StreamAudioConfig audioConfig,
@@ -299,15 +339,28 @@ namespace StreamVideo.Core.LowLevelClient
 
         private void BlitPublisherVideoFrame()
         {
-            // The track is usually created before the camera delivers its first frame, so its size is only a guess
-            if (UpdatePublisherVideoOrientation())
+            var videoInput = _mediaInputProvider.VideoInput;
+            if (!_mediaInputProvider.PublisherVideoTrackIsEnabled
+                || (_publisherVideoTrack != null && !_publisherVideoTrack.Enabled)
+                || videoInput == null
+                || !videoInput.isPlaying)
             {
-                var target = PublisherTargetResolution;
-                if (_publisherVideoTrackTexture.width != (int)target.Width
-                    || _publisherVideoTrackTexture.height != (int)target.Height)
-                {
-                    ResizePublisherVideoTrackTexture();
-                }
+                InvalidateVideoOrientation();
+                return;
+            }
+
+            // Wait until the camera delivers fresh, orientation-settled frames before resizing or blitting,
+            // so neither remote receivers nor local preview see a transient mirrored or wrong-orientation frame.
+            if (!UpdatePublisherVideoOrientation())
+            {
+                return;
+            }
+
+            var target = PublisherTargetResolution;
+            if (_publisherVideoTrackTexture.width != (int)target.Width
+                || _publisherVideoTrackTexture.height != (int)target.Height)
+            {
+                ResizePublisherVideoTrackTexture();
             }
 
             var isUprightPassActive = IsPublisherVideoUprightPassActive;
@@ -319,7 +372,6 @@ namespace StreamVideo.Core.LowLevelClient
                 return;
             }
 
-            var videoInput = _mediaInputProvider.VideoInput;
             if (_backgroundFilterController != null && _backgroundFilterController.ActiveFilter != null)
             {
                 _backgroundFilterController.Composite(videoInput, cameraSpaceTarget);
@@ -331,23 +383,40 @@ namespace StreamVideo.Core.LowLevelClient
 
             if (isUprightPassActive)
             {
-                _videoRotator.TryRotate(cameraSpaceTarget, _publisherVideoTrackTexture, _publisherVideoRotation,
-                    _publisherVideoVerticallyMirrored);
+                if (!_videoRotator.TryRotate(cameraSpaceTarget, _publisherVideoTrackTexture, _publisherVideoRotation,
+                        _publisherVideoVerticallyMirrored))
+                {
+                    return;
+                }
             }
+
+            _hasValidPublishedVideoFrame = true;
         }
 
         /// <summary>
-        /// Keeps the last known orientation while the camera is stopped or starting, so pause/resume does not resize.
-        /// Returns false while the camera orientation and size cannot be read.
+        /// Advances the camera orientation gate and applies the settled rotation and mirror state.
+        /// Returns false while the camera is stopped, warming up, or its orientation has not yet settled.
         /// </summary>
         private bool UpdatePublisherVideoOrientation()
         {
-            if (!PublisherVideoRotator.TryGetUprightOrientation(_mediaInputProvider.VideoInput, out var rotation,
-                    out var verticallyMirrored))
+            var videoInput = _mediaInputProvider.VideoInput;
+            if (videoInput == null)
             {
                 return false;
             }
 
+            var snapshot = PublisherVideoRotator.CaptureSnapshot(videoInput);
+            if (!_orientationGate.TryObserve(videoInput, snapshot, out var rotation, out var verticallyMirrored))
+            {
+                return false;
+            }
+
+            ApplyPublisherVideoOrientation(rotation, verticallyMirrored);
+            return true;
+        }
+
+        private void ApplyPublisherVideoOrientation(int rotation, bool verticallyMirrored)
+        {
             if ((rotation != 0 || verticallyMirrored) && !_videoRotator.IsSupported)
             {
                 if (!_videoRotationUnsupportedLogged)
@@ -363,7 +432,6 @@ namespace StreamVideo.Core.LowLevelClient
 
             _publisherVideoRotation = rotation;
             _publisherVideoVerticallyMirrored = verticallyMirrored;
-            return true;
         }
 
         /// <summary>
@@ -372,6 +440,7 @@ namespace StreamVideo.Core.LowLevelClient
         /// </summary>
         private void ResizePublisherVideoTrackTexture()
         {
+            _hasValidPublishedVideoFrame = false;
             var previousTexture = _publisherVideoTrackTexture;
             _publisherVideoTrackTexture = CreatePublisherVideoTrackTexture();
             PublisherVideoTrack?.ReplaceSourceTexture(_publisherVideoTrackTexture);
@@ -978,7 +1047,7 @@ namespace StreamVideo.Core.LowLevelClient
         private bool IsPublisherVideoUprightPassActive
             => _publisherVideoRotation != 0 || _publisherVideoVerticallyMirrored;
 
-        private VideoResolution PublisherTargetResolution
+        internal VideoResolution PublisherTargetResolution
             => PublisherVideoRotator.Rotate(CameraSpaceTargetResolution, _publisherVideoRotation);
 
         private VideoResolution CameraSpaceTargetResolution
@@ -1063,6 +1132,7 @@ namespace StreamVideo.Core.LowLevelClient
         private readonly StreamAudioConfig _audioConfig;
         private readonly BackgroundFilterController _backgroundFilterController;
         private readonly PublisherVideoRotator _videoRotator = new PublisherVideoRotator();
+        private readonly WebCamOrientationGate _orientationGate = new WebCamOrientationGate();
 
         private readonly List<TrackType> _publishedTrackOrder = new List<TrackType>();
         
@@ -1071,6 +1141,7 @@ namespace StreamVideo.Core.LowLevelClient
         private bool _negotiateRequestedWithIceRestart;
 
         private RenderTexture _publisherVideoTrackTexture;
+        private bool _hasValidPublishedVideoFrame;
         // Clockwise rotation baked into _publisherVideoTrackTexture; its size is swapped when sideways
         private int _publisherVideoRotation;
         private bool _publisherVideoVerticallyMirrored;
@@ -1333,7 +1404,7 @@ namespace StreamVideo.Core.LowLevelClient
                     $"Can't create publisher video track because `{nameof(_mediaInputProvider.VideoInput)}` is null");
             }
 
-            UpdatePublisherVideoOrientation();
+            PrepareVideoOrientationForNewTrack(_mediaInputProvider.VideoInput);
             _publisherVideoTrackTexture = CreatePublisherVideoTrackTexture();
 
 #if STREAM_DEBUG_ENABLED
@@ -1351,6 +1422,47 @@ namespace StreamVideo.Core.LowLevelClient
                 + " | encodeCopy=VerticalFlipCopy after this RT");
 #endif
             return track;
+        }
+
+        internal void PrepareVideoOrientationForNewTrack(WebCamTexture videoInput,
+            WebCamFrameSnapshot? snapshotOverride = null)
+        {
+            _hasValidPublishedVideoFrame = false;
+
+            var canReadOrientation = false;
+            var rotation = 0;
+            var verticallyMirrored = false;
+
+            if (snapshotOverride.HasValue)
+            {
+                var snapshot = snapshotOverride.Value;
+                if (snapshot.IsPlaying && snapshot.HasValidDimensions)
+                {
+                    canReadOrientation = true;
+                    rotation = snapshot.Rotation;
+                    verticallyMirrored = snapshot.VerticallyMirrored;
+                }
+            }
+            else if (PublisherVideoRotator.TryGetUprightOrientation(videoInput, out rotation, out verticallyMirrored))
+            {
+                canReadOrientation = true;
+            }
+
+            if (canReadOrientation && _mediaInputProvider.TryCopySettledVideoOrientation(_orientationGate, videoInput))
+            {
+                ApplyPublisherVideoOrientation(rotation, verticallyMirrored);
+                return;
+            }
+
+            _orientationGate.Clear(ignoreNextUpdate: true);
+
+            // Preserve the last known orientation as the initial RT size hint when a newly started or
+            // switched camera still reports 16x16, avoiding a landscape RT resize and extra renegotiation
+            // on portrait camera switches. ApplyPublisherVideoOrientation overwrites it once settled.
+            if (canReadOrientation)
+            {
+                ApplyPublisherVideoOrientation(rotation, verticallyMirrored);
+            }
         }
 
 
@@ -1391,11 +1503,32 @@ namespace StreamVideo.Core.LowLevelClient
         {
             var format = WebRTC.GetSupportedRenderTextureFormat(SystemInfo.graphicsDeviceType);
             var res = PublisherTargetResolution;
-            return new RenderTexture((int)res.Width, (int)res.Height, 0, format);
+            var texture = new RenderTexture((int)res.Width, (int)res.Height, 0, format);
+            if (texture.Create())
+            {
+                ClearRenderTextureToBlack(texture);
+            }
+
+            return texture;
+        }
+
+        private static void ClearRenderTextureToBlack(RenderTexture texture)
+        {
+            if (texture == null || !texture.IsCreated())
+            {
+                return;
+            }
+
+            var previous = RenderTexture.active;
+            RenderTexture.active = texture;
+            GL.Clear(false, true, Color.black);
+            RenderTexture.active = previous;
         }
 
         private void ReleasePublisherVideoTrackTexture()
         {
+            _hasValidPublishedVideoFrame = false;
+            _orientationGate.Clear();
             DestroyRenderTexture(_publisherVideoTrackTexture);
             _publisherVideoTrackTexture = null;
         }
@@ -1490,7 +1623,11 @@ namespace StreamVideo.Core.LowLevelClient
             SetPublisherActiveAudioTrack(newAudioTrack);
         }
 
-        private void OnVideoInputChanged(WebCamTexture webCamTexture) => ReplacePublisherVideoTrack();
+        private void OnVideoInputChanged(WebCamTexture webCamTexture)
+        {
+            InvalidateVideoOrientation();
+            ReplacePublisherVideoTrack();
+        }
 
 #if STREAM_DEBUG_ENABLED && STREAM_LOG_BG_FILTER
         private void LogPublisherOrientation()
@@ -1510,6 +1647,7 @@ namespace StreamVideo.Core.LowLevelClient
 
         private void OnPublisherVideoTrackIsEnabledChanged(bool isEnabled)
         {
+            InvalidateVideoOrientation();
             if (isEnabled && _publisherVideoTrack == null)
             {
                 ReplacePublisherVideoTrack();

@@ -59,15 +59,15 @@ namespace StreamVideo.Core.StatefulModels
 
         public event CallReactionAddedHandler ReactionAdded;
 
-        public event Action RecordingStarted;
-        public event Action RecordingStopped;
+        public event Action<CallRecordingEvent> RecordingStarted;
+        public event Action<CallRecordingEvent> RecordingStopped;
 
         public event Action LiveStarted;
         public event Action HLSBroadcastingStarted;
         public event Action HLSBroadcastingStopped;
         public event Action HLSBroadcastingFailed;
         public event Action<CallRecording> RecordingReady;
-        public event Action RecordingFailed;
+        public event Action<CallRecordingEvent> RecordingFailed;
 
         public event Action<CustomCallEvent> CustomEventReceived;
 
@@ -264,14 +264,14 @@ namespace StreamVideo.Core.StatefulModels
         {
             ThrowIfHandleInvalid();
             await Client.StartRecordingAsync(this);
-            ApplyRecordingState(true);
+            ApplyRecordingStarted(RecordingType.Composite);
         }
 
         public async Task StopRecordingAsync()
         {
             ThrowIfHandleInvalid();
             await Client.StopRecordingAsync(this);
-            ApplyRecordingState(false);
+            ApplyRecordingStopped(RecordingType.Composite);
         }
 
         public async Task<IReadOnlyList<CallRecording>> ListRecordingsAsync()
@@ -762,7 +762,7 @@ namespace StreamVideo.Core.StatefulModels
             }
             Id = dto.Id;
             Ingress = cache.TryUpdateOrCreateFromDto(Ingress, dto.Ingress, () => new CallIngress());
-            Recording = dto.Recording;
+            HydrateRecordingStateFromDto(dto, isNewCallInstance);
             if (dto.Session != null)
             {
                 Session = cache.TryUpdateOrCreateFromDto(Session, dto.Session, () => new CallSession());
@@ -1258,15 +1258,27 @@ namespace StreamVideo.Core.StatefulModels
         internal void InternalHandleCallRecordingStartedEvent(
             CallRecordingStartedEventInternalDTO callRecordingStartedEvent)
         {
-            ApplyRecordingState(true);
-            RecordingStarted.SafeInvoke(Logs);
+            var recordingType = RecordingType.FromDtoOrDefault(callRecordingStartedEvent?.RecordingType);
+            var evt = new CallRecordingEvent(
+                recordingType,
+                callRecordingStartedEvent?.EgressId,
+                callRecordingStartedEvent?.CreatedAt ?? default);
+
+            ApplyRecordingStarted(recordingType);
+            RecordingStarted.SafeInvoke(evt, Logs);
         }
 
         internal void InternalHandleCallRecordingStoppedEvent(
             CallRecordingStoppedEventInternalDTO callRecordingStoppedEvent)
         {
-            ApplyRecordingState(false);
-            RecordingStopped.SafeInvoke(Logs);
+            var recordingType = RecordingType.FromDtoOrDefault(callRecordingStoppedEvent?.RecordingType);
+            var evt = new CallRecordingEvent(
+                recordingType,
+                callRecordingStoppedEvent?.EgressId,
+                callRecordingStoppedEvent?.CreatedAt ?? default);
+
+            ApplyRecordingStopped(recordingType);
+            RecordingStopped.SafeInvoke(evt, Logs);
         }
 
         internal void NotifyLiveStarted()
@@ -1309,14 +1321,18 @@ namespace StreamVideo.Core.StatefulModels
         internal void NotifyRecordingReady(CallRecording recording)
             => RecordingReady.SafeInvoke(recording, Logs);
 
-        internal void ApplyRecordingFailed()
+        internal void InternalHandleCallRecordingFailedEvent(
+            CallRecordingFailedEventInternalDTO callRecordingFailedEvent)
         {
-            ApplyRecordingState(false);
-            RecordingFailed.SafeInvoke(Logs);
-        }
+            var recordingType = RecordingType.FromDtoOrDefault(callRecordingFailedEvent?.RecordingType);
+            var evt = new CallRecordingEvent(
+                recordingType,
+                callRecordingFailedEvent?.EgressId,
+                callRecordingFailedEvent?.CreatedAt ?? default);
 
-        internal void NotifyRecordingFailed()
-            => ApplyRecordingFailed();
+            ApplyRecordingStopped(recordingType);
+            RecordingFailed.SafeInvoke(evt, Logs);
+        }
 
         internal void NotifyUpdated()
             => Updated.SafeInvoke(Logs);
@@ -1324,8 +1340,70 @@ namespace StreamVideo.Core.StatefulModels
         internal void NotifyEnded()
             => Ended.SafeInvoke(Logs);
 
-        private void ApplyRecordingState(bool recording)
+        private void HydrateRecordingStateFromDto(CallResponseInternalDTO dto, bool isNewCallInstance)
         {
+            if (isNewCallInstance)
+            {
+                _activeRecordingTypes.Clear();
+            }
+
+            var egress = dto.Egress;
+            var hasEgressRecordingInfo = egress != null &&
+                (egress.CompositeRecording != null ||
+                 egress.IndividualRecording != null ||
+                 egress.RawRecording != null);
+
+            if (hasEgressRecordingInfo)
+            {
+                _activeRecordingTypes.Clear();
+                if (IsRecordingStatusRunning(egress.CompositeRecording))
+                {
+                    _activeRecordingTypes.Add(RecordingType.Composite);
+                }
+
+                if (IsRecordingStatusRunning(egress.IndividualRecording))
+                {
+                    _activeRecordingTypes.Add(RecordingType.Individual);
+                }
+
+                if (IsRecordingStatusRunning(egress.RawRecording))
+                {
+                    _activeRecordingTypes.Add(RecordingType.Raw);
+                }
+            }
+            else if (dto.Recording)
+            {
+                if (_activeRecordingTypes.Count == 0)
+                {
+                    _activeRecordingTypes.Add(RecordingType.Composite);
+                }
+            }
+            else
+            {
+                _activeRecordingTypes.Clear();
+            }
+
+            Recording = _activeRecordingTypes.Count > 0;
+        }
+
+        private static bool IsRecordingStatusRunning(EgressRecordingResponseInternalDTO recording)
+            => recording != null && string.Equals(recording.Status, "running", StringComparison.OrdinalIgnoreCase);
+
+        private void ApplyRecordingStarted(RecordingType recordingType)
+        {
+            _activeRecordingTypes.Add(recordingType);
+            UpdateRecordingFlag();
+        }
+
+        private void ApplyRecordingStopped(RecordingType recordingType)
+        {
+            _activeRecordingTypes.Remove(recordingType);
+            UpdateRecordingFlag();
+        }
+
+        private void UpdateRecordingFlag()
+        {
+            var recording = _activeRecordingTypes.Count > 0;
             if (Recording == recording)
             {
                 return;
@@ -1381,6 +1459,7 @@ namespace StreamVideo.Core.StatefulModels
 
         //StreamTodo: is this always in sync with _blockedUsers? 
         private readonly List<string> _blockedUserIds = new List<string>();
+        private readonly HashSet<RecordingType> _activeRecordingTypes = new HashSet<RecordingType>();
 
         // Below is not part of call response
 

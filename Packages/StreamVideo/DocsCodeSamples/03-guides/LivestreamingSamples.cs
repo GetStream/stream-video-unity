@@ -71,10 +71,11 @@ namespace StreamVideoDocsCodeSamples._03_guides
         public async void Recording()
         {
             var call = _client.ActiveCall;
-            call.RecordingStarted += () => Debug.Log("Recording started");
-            call.RecordingStopped += () => Debug.Log("Recording stopped");
-            call.RecordingReady += recording => Debug.Log($"Recording ready: {recording.Filename}");
-            call.RecordingFailed += () => Debug.Log("Recording failed");
+            call.RecordingStarted += evt => Debug.Log($"Recording started: {evt.RecordingType}");
+            call.RecordingStopped += evt => Debug.Log($"Recording stopped: {evt.RecordingType}");
+            call.RecordingReady += recording =>
+                Debug.Log($"Recording ready ({recording.RecordingType}): {recording.Filename}");
+            call.RecordingFailed += evt => Debug.Log($"Recording failed: {evt.RecordingType}");
 
             await call.StartRecordingAsync();
 
@@ -85,7 +86,7 @@ namespace StreamVideoDocsCodeSamples._03_guides
             var recordings = await call.ListRecordingsAsync();
             foreach (var recording in recordings)
             {
-                Debug.Log($"Recording file: {recording.Filename}");
+                Debug.Log($"Recording file ({recording.RecordingType}, session {recording.SessionId}): {recording.Filename}");
             }
         }
 

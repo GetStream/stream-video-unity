@@ -1593,13 +1593,13 @@ namespace StreamVideo.Core
                 return;
             }
 
-            var call = TryGetCachedCall(eventData?.CallCid);
-            if (call == null)
+            var call = TryGetCallForSessionUpdate(eventData?.CallCid);
+            if (call == null || eventData?.CallRecording == null)
             {
                 return;
             }
 
-            call.NotifyRecordingReady(CallRecording.FromDto(eventData.CallRecording));
+            call.NotifyRecordingReady(CallRecording.FromDto(eventData.CallRecording, eventData.RecordingType));
         }
 
         private void OnInternalCallRecordingFailedEvent(CallRecordingFailedEventInternalDTO eventData)
@@ -1609,8 +1609,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            var call = TryGetCachedCall(eventData?.CallCid);
-            call?.ApplyRecordingFailed();
+            TryGetCallForSessionUpdate(eventData?.CallCid)?.InternalHandleCallRecordingFailedEvent(eventData);
         }
 
         private void OnInternalBlockedUserEvent(BlockedUserEventInternalDTO eventData)

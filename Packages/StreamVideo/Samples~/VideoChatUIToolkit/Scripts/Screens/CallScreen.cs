@@ -1279,15 +1279,15 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             UpdateLivestreamUi();
         }
 
-        private void OnRecordingStarted()
+        private void OnRecordingStarted(CallRecordingEvent recordingEvent)
         {
-            SetDrawerFeedback("Recording started.");
+            SetDrawerFeedback(FormatRecordingFeedback("Recording started", recordingEvent));
             UpdateLivestreamUi();
         }
 
-        private void OnRecordingStopped()
+        private void OnRecordingStopped(CallRecordingEvent recordingEvent)
         {
-            SetDrawerFeedback("Recording stopped.");
+            SetDrawerFeedback(FormatRecordingFeedback("Recording stopped", recordingEvent));
             UpdateLivestreamUi();
         }
 
@@ -1300,10 +1300,16 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             UpdateLivestreamUi();
         }
 
-        private void OnRecordingFailed()
+        private void OnRecordingFailed(CallRecordingEvent recordingEvent)
         {
-            SetDrawerFeedback("Recording failed.");
+            SetDrawerFeedback(FormatRecordingFeedback("Recording failed", recordingEvent));
             UpdateLivestreamUi();
+        }
+
+        private static string FormatRecordingFeedback(string prefix, CallRecordingEvent recordingEvent)
+        {
+            var type = recordingEvent?.RecordingType.Value;
+            return string.IsNullOrEmpty(type) ? prefix + "." : $"{prefix} ({type}).";
         }
 
         private void OnWaitingJoinClicked()

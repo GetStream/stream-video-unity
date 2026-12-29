@@ -50,14 +50,14 @@ namespace StreamVideo.Core.StatefulModels
         event Action PinnedParticipantsUpdated;
         
         /// <summary>
-        /// Recording of this call started
+        /// A recording of this call started. Raised after <see cref="Recording"/> is updated.
         /// </summary>
-        event Action RecordingStarted;
+        event Action<CallRecordingEvent> RecordingStarted;
         
         /// <summary>
-        /// Recording of this call stopped
+        /// A recording of this call stopped. Raised after <see cref="Recording"/> is updated.
         /// </summary>
-        event Action RecordingStopped;
+        event Action<CallRecordingEvent> RecordingStopped;
 
         /// <summary>
         /// The call went live. Raised after <see cref="Backstage"/> is updated.
@@ -85,9 +85,9 @@ namespace StreamVideo.Core.StatefulModels
         event Action<CallRecording> RecordingReady;
 
         /// <summary>
-        /// Recording failed. Raised after <see cref="Recording"/> is set to <c>false</c>.
+        /// A recording of this call failed. Raised after <see cref="Recording"/> is updated.
         /// </summary>
-        event Action RecordingFailed;
+        event Action<CallRecordingEvent> RecordingFailed;
         
         /// <summary>
         /// Notifies that the <see cref="SortedParticipants"/> collection was updated
@@ -178,7 +178,7 @@ namespace StreamVideo.Core.StatefulModels
         IEnumerable<CallMember> Members { get; }
         
         /// <summary>
-        /// Is the call being currently recorded
+        /// True while at least one recording of any type is currently active on this call.
         /// </summary>
         bool Recording { get; }
         

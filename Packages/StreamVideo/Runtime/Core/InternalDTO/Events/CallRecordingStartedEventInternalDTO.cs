@@ -30,6 +30,9 @@ namespace StreamVideo.Core.InternalDTO.Events
         [Newtonsoft.Json.JsonProperty("egress_id", Required = Newtonsoft.Json.Required.Default)]
         public string EgressId { get; set; } = default!;
 
+        [Newtonsoft.Json.JsonProperty("recording_type", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public string RecordingType { get; set; } = default!;
+
         /// <summary>
         /// The type of event: "call.recording_started" in this case
         /// </summary>

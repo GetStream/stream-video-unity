@@ -21,12 +21,27 @@ namespace StreamVideo.Core.InternalDTO.Responses
         [Newtonsoft.Json.JsonProperty("broadcasting", Required = Newtonsoft.Json.Required.Default)]
         public bool Broadcasting { get; set; } = default!;
 
+        [Newtonsoft.Json.JsonProperty("composite_recording", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public EgressRecordingResponseInternalDTO CompositeRecording { get; set; } = default!;
+
         [Newtonsoft.Json.JsonProperty("hls", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
         public EgressHLSResponseInternalDTO Hls { get; set; } = default!;
+
+        [Newtonsoft.Json.JsonProperty("individual_recording", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public EgressRecordingResponseInternalDTO IndividualRecording { get; set; } = default!;
+
+        [Newtonsoft.Json.JsonProperty("raw_recording", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public EgressRecordingResponseInternalDTO RawRecording { get; set; } = default!;
 
         [Newtonsoft.Json.JsonProperty("rtmps", Required = Newtonsoft.Json.Required.Default)]
         public System.Collections.Generic.List<EgressRTMPResponseInternalDTO> Rtmps { get; set; } = new System.Collections.Generic.List<EgressRTMPResponseInternalDTO>();
 
+    }
+
+    internal partial class EgressRecordingResponseInternalDTO
+    {
+        [Newtonsoft.Json.JsonProperty("status", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public string Status { get; set; } = default!;
     }
 
 }

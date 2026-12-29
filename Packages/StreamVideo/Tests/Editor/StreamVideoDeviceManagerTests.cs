@@ -590,6 +590,51 @@ namespace StreamVideo.Tests.Editor
                 "ToString must include error kind, device, and message.");
         }
 
+        [Test]
+        public void When_reselecting_same_playing_device_resolution_and_fps_expect_camera_not_restarted()
+        {
+            var front = new CameraDeviceInfo("Front Camera", true, _manager);
+            _manager.SelectDevice(front, VideoResolution.Res_720p, enable: true, requestedFPS: 30);
+            var camera = _manager.GetSelectedDeviceWebCamTexture();
+            var playCountAfterFirstSelect = _driver.PlayCount;
+            var stopCountAfterFirstSelect = _driver.StopCount;
+
+            _manager.SelectDevice(front, VideoResolution.Res_720p, enable: true, requestedFPS: 30);
+
+            Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.SameAs(camera),
+                "Reselecting the already-playing camera must keep the same WebCamTexture instance.");
+            Assert.That(_driver.StopCount, Is.EqualTo(stopCountAfterFirstSelect),
+                "Reselecting the same playing camera must not stop capture.");
+            Assert.That(_driver.PlayCount, Is.EqualTo(playCountAfterFirstSelect),
+                "Reselecting the same playing camera must not restart capture.");
+        }
+
+        [Test]
+        public void When_switching_camera_while_preview_has_valid_frame_expect_preview_invalidated()
+        {
+            var front = new CameraDeviceInfo("Front Camera", true, _manager);
+            var rear = new CameraDeviceInfo("Rear Camera", false, _manager);
+            _manager.SelectDevice(front, VideoResolution.Res_720p, enable: true, requestedFPS: 30);
+
+            var frame = new Texture2D(64, 48);
+            try
+            {
+                _rtcSession.LocalPreview.GetOrCreate();
+                _rtcSession.LocalPreview.Render(frame, null);
+                Assert.That(_rtcSession.LocalPreview.HasValidFrame, Is.True,
+                    "Precondition: local preview has a valid frame before camera switch.");
+
+                _manager.SelectDevice(rear, VideoResolution.Res_720p, enable: true, requestedFPS: 30);
+
+                Assert.That(_rtcSession.LocalPreview.HasValidFrame, Is.False,
+                    "Switching cameras must invalidate the local preview until the new camera settles.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(frame);
+            }
+        }
+
         private void AdvanceTo(float targetTime)
         {
             _driver.UnscaledTime = targetTime;
@@ -604,6 +649,8 @@ namespace StreamVideo.Tests.Editor
             public Exception PlayException { get; set; }
             public Exception CreateException { get; set; }
             public int CreatedCount => _ownedTextures.Count;
+            public int PlayCount { get; private set; }
+            public int StopCount { get; private set; }
 
             public bool IsPlaying(WebCamTexture camera) => camera != null && _playing.Contains(camera);
 
@@ -623,6 +670,7 @@ namespace StreamVideo.Tests.Editor
 
             public void Play(WebCamTexture camera)
             {
+                PlayCount++;
                 if (PlayException != null)
                 {
                     throw PlayException;
@@ -634,7 +682,11 @@ namespace StreamVideo.Tests.Editor
                 }
             }
 
-            public void Stop(WebCamTexture camera) => _playing.Remove(camera);
+            public void Stop(WebCamTexture camera)
+            {
+                StopCount++;
+                _playing.Remove(camera);
+            }
 
             public WebCamTexture Create(string deviceName, int width, int height, int fps)
             {

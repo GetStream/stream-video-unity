@@ -25,5 +25,11 @@ namespace StreamVideo.Core.LowLevelClient
         /// Is Publisher video track enabled. If the call is not active yet, the value is cached and will be applied when the call starts.
         /// </summary>
         bool PublisherVideoTrackIsEnabled { get; }
+
+        /// <summary>
+        /// Copies already-settled orientation metadata for <paramref name="camera"/> into
+        /// <paramref name="target"/> when the camera has been running continuously without interruption.
+        /// </summary>
+        bool TryCopySettledVideoOrientation(WebCamOrientationGate target, WebCamTexture camera);
     }
 }

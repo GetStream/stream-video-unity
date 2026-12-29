@@ -71,18 +71,32 @@ namespace StreamVideo.Core.DeviceManagers
                 throw new ArgumentException($"{nameof(device)} argument is not valid. The device name is empty.");
             }
 
-            // A new selection owns the camera. Pending start or resume recovery must not overwrite it.
-            _resumeCameraRecoveryPending = false;
-            CancelPendingCameraStart();
+            var deviceChanged = SelectedDevice != device;
+            var newInstanceNeeded = IsNewInstanceNeeded(device, requestedResolution, requestedFPS);
+            var effectiveEnable = enable && HasCapturePermission;
+            var keepPlayingSameCamera = !newInstanceNeeded
+                && !deviceChanged
+                && _activeCamera != null
+                && effectiveEnable
+                && RtcSession.IsPublisherVideoPublished
+                && _driver.IsPlaying(_activeCamera);
+
+            // A new selection owns the camera. Keep pending resume recovery armed when re-selecting the
+            // same already-playing camera without restarting it so a stalled post-resume camera still recovers.
+            if (!keepPlayingSameCamera)
+            {
+                _resumeCameraRecoveryPending = false;
+                CancelPendingCameraStart();
+            }
+
             _selectedResolution = requestedResolution;
             _selectedFps = requestedFPS;
 
-            var deviceChanged = SelectedDevice != device;
-            var newInstanceNeeded = IsNewInstanceNeeded(device, requestedResolution, requestedFPS);
-
-            if (_activeCamera != null && _driver.IsPlaying(_activeCamera))
+            var invalidated = false;
+            if (!keepPlayingSameCamera && _activeCamera != null && _driver.IsPlaying(_activeCamera))
             {
                 StopActiveCamera();
+                invalidated = true;
             }
 
             if (newInstanceNeeded)
@@ -90,7 +104,7 @@ namespace StreamVideo.Core.DeviceManagers
                 if (!TryCreateActiveCamera(device, requestedResolution, requestedFPS, out var createFailure))
                 {
                     SelectedDevice = device;
-                    RtcSession.NotifyLocalCameraSourceChanged();
+                    InvalidateLocalCameraCapture();
                     if (enable && HasCapturePermission)
                     {
                         FailCameraStart(device, VideoDeviceErrorKind.StartFailed, createFailure);
@@ -103,13 +117,18 @@ namespace StreamVideo.Core.DeviceManagers
                 }
 
                 SelectedDevice = device;
-                RtcSession.NotifyLocalCameraSourceChanged();
+                invalidated = true;
             }
             else if (deviceChanged)
             {
                 _activeCamera.deviceName = device.Name;
                 SelectedDevice = device;
-                RtcSession.NotifyLocalCameraSourceChanged();
+                invalidated = true;
+            }
+
+            if (invalidated)
+            {
+                InvalidateLocalCameraCapture();
             }
 
 #if STREAM_DEBUG_ENABLED && STREAM_LOG_BG_FILTER
@@ -359,6 +378,12 @@ namespace StreamVideo.Core.DeviceManagers
         }
 #endif
 
+        private void InvalidateLocalCameraCapture()
+        {
+            RtcSession.Publisher?.InvalidateVideoOrientation();
+            RtcSession.NotifyLocalCameraSourceChanged();
+        }
+
         private void UpdateVideoHandling(bool allowDeferredStart = false)
         {
 #if STREAM_IOS_CAMERA_PAUSE_DEFERRAL
@@ -378,7 +403,7 @@ namespace StreamVideo.Core.DeviceManagers
                     return;
                 }
 
-                RtcSession.NotifyLocalCameraSourceChanged();
+                InvalidateLocalCameraCapture();
 #if STREAM_IOS_CAMERA_PAUSE_DEFERRAL
                 UpdateCameraPublishing();
 #endif
@@ -386,6 +411,7 @@ namespace StreamVideo.Core.DeviceManagers
 
             if (capture && !_driver.IsPlaying(_activeCamera))
             {
+                InvalidateLocalCameraCapture();
                 StartCameraCapture(allowDeferredStart);
                 return;
             }
@@ -586,6 +612,7 @@ namespace StreamVideo.Core.DeviceManagers
 
             try
             {
+                RtcSession.Publisher?.InvalidateVideoOrientation();
                 _driver.Stop(_activeCamera);
             }
             catch (Exception e)
@@ -702,6 +729,7 @@ namespace StreamVideo.Core.DeviceManagers
             {
                 try
                 {
+                    InvalidateLocalCameraCapture();
                     _driver.Play(_activeCamera);
                 }
                 catch (Exception e)
@@ -746,6 +774,7 @@ namespace StreamVideo.Core.DeviceManagers
                 try
                 {
                     _driver.Stop(_activeCamera);
+                    InvalidateLocalCameraCapture();
                     _driver.Play(_activeCamera);
                 }
                 catch (Exception e)
@@ -830,6 +859,7 @@ namespace StreamVideo.Core.DeviceManagers
                 var previousStarted = false;
                 try
                 {
+                    InvalidateLocalCameraCapture();
                     _driver.Play(previous);
                     previousStarted = _driver.IsPlaying(previous);
                 }

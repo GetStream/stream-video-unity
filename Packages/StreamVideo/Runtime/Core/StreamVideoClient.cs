@@ -156,17 +156,19 @@ namespace StreamVideo.Core
             cancellationToken.ThrowIfCancellationRequested();
 
             var requestCid = $"{callType}:{callId}";
-            var stopWatchingGenerationBefore = GetStopWatchingGeneration(requestCid);
 
             //StreamTodo: validate input
             GetCallResponseInternalDTO callData;
+            bool watchSuperseded;
             using (var sessionLinkedCts = CreateSessionLinkedTokenSource(cancellationToken, out var sessionGeneration))
             {
+                var stopWatchingGenerationBefore = GetStopWatchingGeneration(requestCid);
                 IncrementInFlightWatchRequest(requestCid);
                 try
                 {
                     callData = await InternalLowLevelClient.InternalVideoClientApi.GetCallAsync(callType, callId,
                         new GetOrCreateCallRequestInternalDTO(), sessionLinkedCts.Token);
+                    watchSuperseded = IsWatchSuperseded(callData?.Call?.Cid, requestCid, stopWatchingGenerationBefore);
                 }
                 catch (StreamApiException e) when (IsNotFoundError(e))
                 {
@@ -189,16 +191,15 @@ namespace StreamVideo.Core
                 ThrowIfSessionSuperseded(sessionGeneration);
             }
 
-            if (callData?.Call != null &&
-                TryGetCachedCallIfWatchSuperseded(callData.Call.Cid, requestCid, stopWatchingGenerationBefore,
-                    out var existingCall))
+            if (watchSuperseded &&
+                callData?.Call != null &&
+                TryGetCachedCallForResponse(callData.Call.Cid, requestCid, out var existingCall))
             {
                 return existingCall;
             }
 
             var call = _cache.TryCreateOrUpdate(callData);
-            if (IsWatchSessionActive() &&
-                GetStopWatchingGeneration(call?.Cid ?? requestCid) == stopWatchingGenerationBefore)
+            if (!watchSuperseded && IsWatchSessionActive())
             {
                 TrackWatchedCall(call);
             }
@@ -216,17 +217,19 @@ namespace StreamVideo.Core
             cancellationToken.ThrowIfCancellationRequested();
 
             var requestCid = $"{callType}:{callId}";
-            var stopWatchingGenerationBefore = GetStopWatchingGeneration(requestCid);
 
             //StreamTodo: validate input
             GetOrCreateCallResponseInternalDTO callData;
+            bool watchSuperseded;
             using (var sessionLinkedCts = CreateSessionLinkedTokenSource(cancellationToken, out var sessionGeneration))
             {
+                var stopWatchingGenerationBefore = GetStopWatchingGeneration(requestCid);
                 IncrementInFlightWatchRequest(requestCid);
                 try
                 {
                     callData = await InternalLowLevelClient.InternalVideoClientApi.GetOrCreateCallAsync(callType,
                         callId, new GetOrCreateCallRequestInternalDTO(), sessionLinkedCts.Token);
+                    watchSuperseded = IsWatchSuperseded(callData?.Call?.Cid, requestCid, stopWatchingGenerationBefore);
                 }
                 catch (OperationCanceledException)
                 {
@@ -244,16 +247,15 @@ namespace StreamVideo.Core
             }
 
             //StreamTodo: what if null?
-            if (callData?.Call != null &&
-                TryGetCachedCallIfWatchSuperseded(callData.Call.Cid, requestCid, stopWatchingGenerationBefore,
-                    out var existingCall))
+            if (watchSuperseded &&
+                callData?.Call != null &&
+                TryGetCachedCallForResponse(callData.Call.Cid, requestCid, out var existingCall))
             {
                 return existingCall;
             }
 
             var call = _cache.TryCreateOrUpdate(callData);
-            if (IsWatchSessionActive() &&
-                GetStopWatchingGeneration(call?.Cid ?? requestCid) == stopWatchingGenerationBefore)
+            if (!watchSuperseded && IsWatchSessionActive())
             {
                 TrackWatchedCall(call);
             }
@@ -840,6 +842,10 @@ namespace StreamVideo.Core
             if (IsCurrentSessionCall(call))
             {
                 UntrackWatchedCall(call.Cid);
+                if (!string.IsNullOrEmpty(call.Cid))
+                {
+                    _connectionWatchedCallCids.Remove(call.Cid);
+                }
                 BumpStopWatchingGeneration(call.Cid);
             }
         }
@@ -982,6 +988,7 @@ namespace StreamVideo.Core
         private int _disconnectResetTokenSequence;
         private int _pendingDisconnectResetToken;
         private IStreamCall _callInCallLeftCallback;
+        private IStreamCall _leaveWatchInvalidatedCall;
         private int _watchConnectionGeneration;
         private string _lastConnectedConnectionId;
 
@@ -1073,12 +1080,6 @@ namespace StreamVideo.Core
                     return;
                 }
 
-                if (IsCurrentSessionCall(call))
-                {
-                    UntrackWatchedCall(call.Cid);
-                    BumpStopWatchingGeneration(call.Cid);
-                }
-
                 var callState = InternalLowLevelClient.RtcSession.CallState;
                 if (callState == CallingState.Leaving || callState == CallingState.Left)
                 {
@@ -1088,10 +1089,22 @@ namespace StreamVideo.Core
                     return;
                 }
 
+                InvalidateWatchOnLeave(call);
+
                 var stopReason = leaveReason == CallLeaveReason.CallEndedByServer
                     ? "Call ended by server"
                     : "User is leaving the call";
-                await InternalLowLevelClient.RtcSession.StopAsync(stopReason, leaveReason);
+                try
+                {
+                    await InternalLowLevelClient.RtcSession.StopAsync(stopReason, leaveReason);
+                }
+                finally
+                {
+                    if (ReferenceEquals(_leaveWatchInvalidatedCall, call))
+                    {
+                        _leaveWatchInvalidatedCall = null;
+                    }
+                }
             }
             catch (Exception e)
             {
@@ -1277,12 +1290,17 @@ namespace StreamVideo.Core
         private void OnInternalCallEndedEvent(CallEndedEventInternalDTO eventData)
         {
             var cid = eventData?.Call?.Cid;
-            UntrackWatchedCall(cid);
-            BumpStopWatchingGeneration(cid);
             if (IsCallEventSuppressed(cid))
             {
                 return;
             }
+
+            UntrackWatchedCall(cid);
+            if (!string.IsNullOrEmpty(cid))
+            {
+                _connectionWatchedCallCids.Remove(cid);
+            }
+            BumpStopWatchingGeneration(cid);
 
             var call = _cache.TryCreateOrUpdate(eventData?.Call);
             if (call == null)
@@ -1641,14 +1659,14 @@ namespace StreamVideo.Core
         {
             _backgroundAudio.OnCallingStateChanged(newState, Time.unscaledTime);
 
-            if (newState == CallingState.Leaving)
+            if (newState == CallingState.Joining || newState == CallingState.Joined)
+            {
+                _leaveWatchInvalidatedCall = null;
+            }
+            else if (newState == CallingState.Leaving)
             {
                 var leavingCall = ActiveCall;
-                if (IsCurrentSessionCall(leavingCall))
-                {
-                    UntrackWatchedCall(leavingCall.Cid);
-                    BumpStopWatchingGeneration(leavingCall.Cid);
-                }
+                InvalidateWatchOnLeave(leavingCall);
 
                 _iosFramesAtPause = null;
                 CancelAudioDeviceCheck();
@@ -1667,11 +1685,21 @@ namespace StreamVideo.Core
             TryConsumePendingDisconnectReset();
             if (call != null)
             {
+                var alreadyInvalidatedOnLeave = ReferenceEquals(_leaveWatchInvalidatedCall, call);
+                if (alreadyInvalidatedOnLeave)
+                {
+                    _leaveWatchInvalidatedCall = null;
+                }
+
                 if (!string.IsNullOrEmpty(call.Cid) && IsCurrentSessionCall(call))
                 {
-                    UntrackWatchedCall(call.Cid);
-                    BumpStopWatchingGeneration(call.Cid);
-                    if (IsWatchSessionActive())
+                    if (!alreadyInvalidatedOnLeave)
+                    {
+                        UntrackWatchedCall(call.Cid);
+                        BumpStopWatchingGeneration(call.Cid);
+                    }
+
+                    if (IsWatchSessionActive() && !call.EndedAt.HasValue)
                     {
                         _connectionWatchedCallCids.Add(call.Cid);
                     }
@@ -1733,6 +1761,7 @@ namespace StreamVideo.Core
             {
                 _unwatchedCallCids.Remove(call.Cid);
                 _watchedCalls.Remove(call.Cid);
+                _connectionWatchedCallCids.Remove(call.Cid);
                 BumpStopWatchingGeneration(call.Cid);
                 return;
             }
@@ -1740,6 +1769,23 @@ namespace StreamVideo.Core
             _unwatchedCallCids.Remove(call.Cid);
             _connectionWatchedCallCids.Add(call.Cid);
             _watchedCalls[call.Cid] = ++_watchCallGenerationSequence;
+        }
+
+        private void InvalidateWatchOnLeave(IStreamCall call)
+        {
+            if (call == null || string.IsNullOrEmpty(call.Cid) || !IsCurrentSessionCall(call))
+            {
+                return;
+            }
+
+            if (ReferenceEquals(_leaveWatchInvalidatedCall, call))
+            {
+                return;
+            }
+
+            _leaveWatchInvalidatedCall = call;
+            UntrackWatchedCall(call.Cid);
+            BumpStopWatchingGeneration(call.Cid);
         }
 
         private bool IsCurrentSessionCall(IStreamCall call)
@@ -1773,6 +1819,7 @@ namespace StreamVideo.Core
             if (count <= 1)
             {
                 _inFlightWatchRequestsByCid.Remove(cid);
+                _stopWatchingGenerationByCid.Remove(cid);
             }
             else
             {
@@ -1792,27 +1839,25 @@ namespace StreamVideo.Core
 
         private void BumpStopWatchingGeneration(string cid)
         {
-            if (!string.IsNullOrEmpty(cid))
+            if (HasInFlightWatchRequest(cid))
             {
                 _stopWatchingGenerationByCid[cid] = ++_stopWatchingGenerationSequence;
             }
         }
 
-        private bool TryGetCachedCallIfWatchSuperseded(string responseCid, string requestCid,
-            int stopWatchingGenerationBefore, out StreamCall cachedCall)
+        private bool IsWatchSuperseded(string responseCid, string requestCid, int stopWatchingGenerationBefore)
         {
             var callCid = !string.IsNullOrEmpty(responseCid) ? responseCid : requestCid;
-            if (GetStopWatchingGeneration(callCid) != stopWatchingGenerationBefore)
-            {
-                cachedCall = TryGetCachedCall(callCid);
-                if (cachedCall != null)
-                {
-                    return true;
-                }
-            }
+            return GetStopWatchingGeneration(callCid) != stopWatchingGenerationBefore ||
+                   (!string.Equals(callCid, requestCid, StringComparison.Ordinal) &&
+                    GetStopWatchingGeneration(requestCid) != stopWatchingGenerationBefore);
+        }
 
-            cachedCall = null;
-            return false;
+        private bool TryGetCachedCallForResponse(string responseCid, string requestCid, out StreamCall cachedCall)
+        {
+            var callCid = !string.IsNullOrEmpty(responseCid) ? responseCid : requestCid;
+            cachedCall = TryGetCachedCall(callCid);
+            return cachedCall != null;
         }
 
         private void UntrackWatchedCall(string cid)
@@ -1907,6 +1952,7 @@ namespace StreamVideo.Core
             _unwatchedCallCids.Clear();
             _stopWatchingGenerationByCid.Clear();
             _inFlightWatchRequestsByCid.Clear();
+            _leaveWatchInvalidatedCall = null;
 
             if (previousSessionCts != null)
             {
@@ -2009,6 +2055,7 @@ namespace StreamVideo.Core
             if (call.EndedAt.HasValue)
             {
                 UntrackWatchedCall(cid);
+                _connectionWatchedCallCids.Remove(cid);
                 BumpStopWatchingGeneration(cid);
             }
             else

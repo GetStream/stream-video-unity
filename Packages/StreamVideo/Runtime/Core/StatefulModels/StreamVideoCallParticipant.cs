@@ -299,10 +299,13 @@ namespace StreamVideo.Core.StatefulModels
 
             Role = dto.Role;
 
-            var user = cache?.TryCreateOrUpdate(dto.User);
-            if (user != null)
+            if (dto.User != null && !string.IsNullOrEmpty(dto.User.Id))
             {
-                User = user;
+                var user = cache?.TryCreateOrUpdate(dto.User);
+                if (user != null)
+                {
+                    User = user;
+                }
             }
 
             if (!string.IsNullOrEmpty(dto.UserSessionId))

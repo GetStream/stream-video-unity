@@ -215,9 +215,12 @@ namespace StreamVideo.Core.Models
 
             StreamVideoCallParticipant participant;
             var publishedMediaChanged = false;
+            var joinedAtChanged = false;
             if (!string.IsNullOrEmpty(dto.SessionId) && cache.CallParticipants.TryGet(dto.SessionId, out participant))
             {
+                var previousJoinedAt = participant.JoinedAt;
                 publishedMediaChanged = participant.UpdateFromSfu(dto);
+                joinedAtChanged = participant.JoinedAt != previousJoinedAt;
             }
             else
             {
@@ -231,7 +234,7 @@ namespace StreamVideo.Core.Models
                 return false;
             }
 
-            return publishedMediaChanged;
+            return publishedMediaChanged || joinedAtChanged;
         }
 
         /// <summary>
@@ -287,10 +290,19 @@ namespace StreamVideo.Core.Models
                 participantCountsUpdated.ParticipantsCountByRole, callingState);
         }
 
-        internal void UpdateFromCoordinator(
+        internal bool UpdateFromCoordinator(
             InternalDTO.Events.CallSessionParticipantJoinedEventInternalDTO participantJoined, ICache cache,
             LowLevelClient.CallingState callingState)
         {
+            var sessionId = participantJoined.Participant?.UserSessionId;
+            DateTimeOffset? previousJoinedAt = null;
+            var hadExistingParticipant = !string.IsNullOrEmpty(sessionId)
+                && cache.CallParticipants.TryGet(sessionId, out var existingParticipant);
+            if (hadExistingParticipant)
+            {
+                previousJoinedAt = existingParticipant.JoinedAt;
+            }
+
             var participant = cache.TryCreateOrUpdate(participantJoined.Participant);
 
             var isNew = !_participants.Contains(participant);
@@ -315,7 +327,10 @@ namespace StreamVideo.Core.Models
             if (isNew)
             {
                 ParticipantAdded?.Invoke(participant);
+                return false;
             }
+
+            return hadExistingParticipant && participant.JoinedAt != previousJoinedAt;
         }
 
         //StreamTODO: double-check this logic

@@ -1115,7 +1115,10 @@ namespace StreamVideo.Core.StatefulModels
         internal void UpdateFromCoordinator(CallSessionParticipantJoinedEventInternalDTO eventData, ICache cache)
         {
             // ParticipantJoined event is fired by CallSession via ParticipantAdded
-            Session?.UpdateFromCoordinator(eventData, cache, GetCoordinatorCallingState());
+            if (Session != null && Session.UpdateFromCoordinator(eventData, cache, GetCoordinatorCallingState()))
+            {
+                UpdateSortedParticipants();
+            }
         }
 
         internal void UpdateFromCoordinator(CallSessionParticipantLeftEventInternalDTO eventData, ICache cache)

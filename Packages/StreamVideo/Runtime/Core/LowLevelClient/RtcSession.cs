@@ -4787,18 +4787,25 @@ namespace StreamVideo.Core.LowLevelClient
             var dto = participantUpdated.Participant;
             StreamVideoCallParticipant participant;
             var publishedMediaChanged = false;
+            var joinedAtChanged = false;
             if (_cache.CallParticipants.TryGet(dto.SessionId, out participant))
             {
+                var previousJoinedAt = participant.JoinedAt;
                 publishedMediaChanged = participant.UpdateIdentityFromSfu(dto);
+                joinedAtChanged = participant.JoinedAt != previousJoinedAt;
             }
             else
             {
                 participant = _cache.TryCreateOrUpdate(dto);
             }
 
-            if (publishedMediaChanged)
+            if (publishedMediaChanged || joinedAtChanged)
             {
                 ActiveCall?.RefreshSortedParticipants();
+            }
+
+            if (publishedMediaChanged)
+            {
                 ReconcileRemoteVideoSubscriptions();
                 TryReattachDetachedVideoTracks();
                 QueueTracksSubscriptionRequest();

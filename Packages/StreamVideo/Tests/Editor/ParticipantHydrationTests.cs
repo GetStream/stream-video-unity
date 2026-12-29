@@ -8,6 +8,7 @@ using NSubstitute;
 using NUnit.Framework;
 using StreamVideo.Core;
 using StreamVideo.Core.Configs;
+using StreamVideo.Core.InternalDTO.Events;
 using StreamVideo.Core.InternalDTO.Responses;
 using StreamVideo.Core.LowLevelClient;
 using StreamVideo.Core.LowLevelClient.WebSockets;
@@ -18,7 +19,10 @@ using StreamVideo.Libs.Logs;
 using StreamVideo.Libs.NetworkMonitors;
 using StreamVideo.Libs.Serialization;
 using StreamVideo.Libs.Time;
+using StreamVideo.v1.Sfu.Events;
+using SfuCallState = StreamVideo.v1.Sfu.Models.CallState;
 using SfuParticipant = StreamVideo.v1.Sfu.Models.Participant;
+using SfuParticipantCount = StreamVideo.v1.Sfu.Models.ParticipantCount;
 using SfuTrackType = StreamVideo.v1.Sfu.Models.TrackType;
 
 namespace StreamVideo.Tests.Editor
@@ -49,7 +53,8 @@ namespace StreamVideo.Tests.Editor
             _cache = Substitute.For<ICache>();
             _context = Substitute.For<IStatefulModelContext>();
             _context.Cache.Returns(_cache);
-            _context.Client.Returns(CreateLowLevelClientShim(_session));
+            var client = CreateLowLevelClientShim(_session);
+            _context.Client.Returns(client);
             _context.Logs.Returns(Substitute.For<ILogs>());
             _context.Serializer.Returns(Substitute.For<ISerializer>());
 
@@ -69,6 +74,11 @@ namespace StreamVideo.Tests.Editor
 
             _cache.Users.Returns(_usersRepository);
             _cache.CallParticipants.Returns(_participantsRepository);
+
+            var sessionCacheField = typeof(RtcSession).GetField("_cache",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(sessionCacheField, Is.Not.Null, "Expected RtcSession._cache field.");
+            sessionCacheField.SetValue(_session, _cache);
         }
 
         [TearDown]
@@ -528,6 +538,238 @@ namespace StreamVideo.Tests.Editor
                     previousTimestamp = current;
                 }
             }
+        }
+
+        [Test]
+        public void When_coordinator_payload_omits_user_or_has_empty_user_id_expect_no_exception_and_existing_user_preserved()
+        {
+            var omittedUserJoinedAt = new DateTimeOffset(2026, 12, 29, 16, 0, 0, TimeSpan.Zero);
+
+            // Default-initialized UserResponseInternalDTO has Id == null (mirrors JSON omitting "user").
+            StreamVideoCallParticipant freshParticipant = null;
+            Assert.DoesNotThrow(() =>
+            {
+                freshParticipant = _cache.TryCreateOrUpdate(new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "session-omitted-user",
+                    JoinedAt = omittedUserJoinedAt,
+                    Role = "user",
+                });
+            }, "Coordinator payload with default-initialized User (null Id) must not throw.");
+
+            Assert.That(freshParticipant, Is.Not.Null, "Participant should still be created when User.Id is missing.");
+            Assert.That(freshParticipant.User, Is.Null, "User must remain null when coordinator payload omits User.Id.");
+            Assert.That(freshParticipant.JoinedAt, Is.EqualTo(omittedUserJoinedAt),
+                "JoinedAt must still be applied when User.Id is missing.");
+
+            // Hydrate a participant with a valid user, then apply a partial coordinator payload with empty User.Id.
+            var hydrated = _cache.TryCreateOrUpdate(new CallParticipantResponseInternalDTO
+            {
+                UserSessionId = "session-preserve-user",
+                Role = "user",
+                User = new UserResponseInternalDTO
+                {
+                    Id = "user-preserve",
+                    Name = "Ivan",
+                    Image = "https://example.com/ivan.png",
+                },
+            });
+            var originalUser = hydrated.User;
+            Assert.That(originalUser, Is.Not.Null, "Precondition: participant must have a hydrated User.");
+
+            var laterJoinedAt = new DateTimeOffset(2026, 12, 29, 16, 5, 0, TimeSpan.Zero);
+            Assert.DoesNotThrow(() =>
+            {
+                _cache.TryCreateOrUpdate(new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "session-preserve-user",
+                    JoinedAt = laterJoinedAt,
+                    Role = "host",
+                    User = new UserResponseInternalDTO { Id = string.Empty },
+                });
+            }, "Coordinator payload with empty User.Id must not throw.");
+
+            Assert.That(hydrated.User, Is.SameAs(originalUser),
+                "Partial coordinator payload with empty User.Id must preserve existing User.");
+            Assert.That(hydrated.UserId, Is.EqualTo("user-preserve"),
+                "Partial coordinator payload with empty User.Id must preserve UserId.");
+            Assert.That(hydrated.Name, Is.EqualTo("Ivan"),
+                "Partial coordinator payload with empty User.Id must preserve Name.");
+            Assert.That(hydrated.Image, Is.EqualTo("https://example.com/ivan.png"),
+                "Partial coordinator payload with empty User.Id must preserve Image.");
+            Assert.That(hydrated.JoinedAt, Is.EqualTo(laterJoinedAt),
+                "Partial coordinator payload with empty User.Id must still apply non-default JoinedAt.");
+        }
+
+        [Test]
+        public void When_sfu_participant_updated_populates_joined_at_expect_sorted_participants_refreshed()
+        {
+            var earlier = new DateTimeOffset(2026, 12, 29, 17, 0, 0, TimeSpan.Zero);
+            var later = earlier.AddMinutes(1);
+
+            var call = CreateJoinedCall(
+                new SfuParticipant { SessionId = "s-null-first", UserId = "u-1", Name = "First", JoinedAt = null },
+                new SfuParticipant
+                {
+                    SessionId = "s-known-later",
+                    UserId = "u-2",
+                    Name = "Second",
+                    JoinedAt = Timestamp.FromDateTimeOffset(later),
+                });
+
+            Assert.That(call.SortedParticipants[0].SessionId, Is.EqualTo("s-known-later"),
+                "Precondition: non-null JoinedAt sorts ahead of null JoinedAt.");
+            Assert.That(call.SortedParticipants[1].SessionId, Is.EqualTo("s-null-first"),
+                "Precondition: null JoinedAt sorts after non-null JoinedAt.");
+
+            var sortedUpdatedCount = 0;
+            call.SortedParticipantsUpdated += () => sortedUpdatedCount++;
+
+            InvokeSfuParticipantUpdated(new ParticipantUpdated
+            {
+                Participant = new SfuParticipant
+                {
+                    SessionId = "s-null-first",
+                    UserId = "u-1",
+                    Name = "First",
+                    JoinedAt = Timestamp.FromDateTimeOffset(earlier),
+                },
+            });
+
+            Assert.That(sortedUpdatedCount, Is.EqualTo(1),
+                "SFU ParticipantUpdated that populates JoinedAt must refresh SortedParticipants.");
+            Assert.That(call.SortedParticipants[0].SessionId, Is.EqualTo("s-null-first"),
+                "Participant whose JoinedAt arrived later with an earlier timestamp must move ahead.");
+            Assert.That(call.SortedParticipants[1].SessionId, Is.EqualTo("s-known-later"),
+                "Later-joining participant must move after the earlier-joining participant.");
+        }
+
+        [Test]
+        public void When_coordinator_participant_joined_populates_joined_at_on_existing_participant_expect_sorted_participants_refreshed()
+        {
+            var earlier = new DateTimeOffset(2026, 12, 29, 18, 0, 0, TimeSpan.Zero);
+            var later = earlier.AddMinutes(1);
+
+            var call = CreateJoinedCall(
+                new SfuParticipant { SessionId = "s-coord-null", UserId = "u-c1", Name = "First", JoinedAt = null },
+                new SfuParticipant
+                {
+                    SessionId = "s-coord-later",
+                    UserId = "u-c2",
+                    Name = "Second",
+                    JoinedAt = Timestamp.FromDateTimeOffset(later),
+                });
+
+            Assert.That(call.SortedParticipants[0].SessionId, Is.EqualTo("s-coord-later"),
+                "Precondition: non-null JoinedAt sorts ahead of null JoinedAt.");
+
+            var joinedCount = 0;
+            var sortedUpdatedCount = 0;
+            call.ParticipantJoined += _ => joinedCount++;
+            call.SortedParticipantsUpdated += () => sortedUpdatedCount++;
+
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-coord-null",
+                    JoinedAt = earlier,
+                    Role = "user",
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "u-c1",
+                        Name = "First",
+                    },
+                },
+            }, _cache);
+
+            Assert.That(joinedCount, Is.EqualTo(0),
+                "Updating an existing participant via Coordinator must not re-fire ParticipantJoined.");
+            Assert.That(sortedUpdatedCount, Is.EqualTo(1),
+                "Coordinator update populating JoinedAt on an existing participant must refresh SortedParticipants.");
+            Assert.That(call.SortedParticipants[0].SessionId, Is.EqualTo("s-coord-null"),
+                "Participant hydrated with an earlier JoinedAt via Coordinator must move ahead.");
+            Assert.That(call.SortedParticipants[1].SessionId, Is.EqualTo("s-coord-later"),
+                "Later-joining participant must move after the earlier-joining participant.");
+        }
+
+        [Test]
+        public void When_sfu_participant_joined_populates_joined_at_on_existing_participant_expect_sorted_participants_refreshed()
+        {
+            var earlier = new DateTimeOffset(2026, 12, 29, 19, 0, 0, TimeSpan.Zero);
+            var later = earlier.AddMinutes(1);
+
+            var call = CreateJoinedCall(
+                new SfuParticipant { SessionId = "s-sfu-null", UserId = "u-s1", Name = "First", JoinedAt = null },
+                new SfuParticipant
+                {
+                    SessionId = "s-sfu-later",
+                    UserId = "u-s2",
+                    Name = "Second",
+                    JoinedAt = Timestamp.FromDateTimeOffset(later),
+                });
+
+            Assert.That(call.SortedParticipants[0].SessionId, Is.EqualTo("s-sfu-later"),
+                "Precondition: non-null JoinedAt sorts ahead of null JoinedAt.");
+
+            var joinedCount = 0;
+            var sortedUpdatedCount = 0;
+            call.ParticipantJoined += _ => joinedCount++;
+            call.SortedParticipantsUpdated += () => sortedUpdatedCount++;
+
+            call.UpdateFromSfu(new ParticipantJoined
+            {
+                CallCid = call.Cid,
+                Participant = new SfuParticipant
+                {
+                    SessionId = "s-sfu-null",
+                    UserId = "u-s1",
+                    Name = "First",
+                    JoinedAt = Timestamp.FromDateTimeOffset(earlier),
+                },
+            }, _cache);
+
+            Assert.That(joinedCount, Is.EqualTo(0),
+                "Updating an existing participant via SFU ParticipantJoined must not re-fire ParticipantJoined.");
+            Assert.That(sortedUpdatedCount, Is.EqualTo(1),
+                "SFU ParticipantJoined populating JoinedAt on an existing participant must refresh SortedParticipants.");
+            Assert.That(call.SortedParticipants[0].SessionId, Is.EqualTo("s-sfu-null"),
+                "Participant hydrated with an earlier JoinedAt via SFU ParticipantJoined must move ahead.");
+            Assert.That(call.SortedParticipants[1].SessionId, Is.EqualTo("s-sfu-later"),
+                "Later-joining participant must move after the earlier-joining participant.");
+        }
+
+        private StreamCall CreateJoinedCall(params SfuParticipant[] snapshots)
+        {
+            var call = new StreamCall("default:hydration-test",
+                Substitute.For<ICacheRepository<StreamCall>>(),
+                _context);
+            _session.ActiveCall = call;
+
+            var callState = new SfuCallState
+            {
+                ParticipantCount = new SfuParticipantCount(),
+            };
+            for (var i = 0; i < snapshots.Length; i++)
+            {
+                callState.Participants.Add(snapshots[i]);
+            }
+
+            call.UpdateFromSfu(new JoinResponse
+            {
+                CallState = callState,
+            });
+
+            return call;
+        }
+
+        private void InvokeSfuParticipantUpdated(ParticipantUpdated participantUpdated)
+        {
+            var method = typeof(RtcSession).GetMethod("OnSfuWebSocketOnParticipantUpdated",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(method, Is.Not.Null, "Expected RtcSession.OnSfuWebSocketOnParticipantUpdated.");
+            method.Invoke(_session, new object[] { participantUpdated });
         }
 
         private StreamVideoCallParticipant CreateSfuParticipant(

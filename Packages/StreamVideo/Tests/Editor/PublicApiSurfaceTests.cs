@@ -148,6 +148,34 @@ namespace StreamVideo.Tests.Editor
                 "IStreamVideoDeviceManager.GetLocalPreviewTexture must return Texture.");
         }
 
+        [Test]
+        public void When_inspecting_video_device_manager_expect_typed_device_error_event_mirroring_audio()
+        {
+            var videoErrorEvent = typeof(IStreamVideoDeviceManager).GetEvent(
+                nameof(IStreamVideoDeviceManager.DeviceError),
+                BindingFlags.Instance | BindingFlags.Public);
+            Assert.That(videoErrorEvent, Is.Not.Null,
+                "IStreamVideoDeviceManager must expose a public DeviceError event.");
+            Assert.That(videoErrorEvent.EventHandlerType, Is.EqualTo(typeof(VideoDeviceErrorHandler)),
+                "IStreamVideoDeviceManager.DeviceError must use VideoDeviceErrorHandler.");
+
+            var audioErrorEvent = typeof(IStreamAudioDeviceManager).GetEvent(
+                nameof(IStreamAudioDeviceManager.DeviceError),
+                BindingFlags.Instance | BindingFlags.Public);
+            Assert.That(audioErrorEvent, Is.Not.Null,
+                "IStreamAudioDeviceManager must keep its public DeviceError event.");
+            Assert.That(audioErrorEvent.EventHandlerType, Is.EqualTo(typeof(AudioDeviceErrorHandler)),
+                "IStreamAudioDeviceManager.DeviceError must use AudioDeviceErrorHandler.");
+
+            Assert.That(typeof(VideoDeviceError).IsValueType, Is.True,
+                "VideoDeviceError must be a value type mirroring AudioDeviceError.");
+            Assert.That(typeof(IEquatable<VideoDeviceError>).IsAssignableFrom(typeof(VideoDeviceError)), Is.True,
+                "VideoDeviceError must implement IEquatable<VideoDeviceError>.");
+            Assert.That(Enum.GetNames(typeof(VideoDeviceErrorKind)),
+                Is.EqualTo(new[] { nameof(VideoDeviceErrorKind.StartFailed), nameof(VideoDeviceErrorKind.StartTimedOut) }),
+                "VideoDeviceErrorKind must define StartFailed and StartTimedOut matching AudioDeviceErrorKind.");
+        }
+
         private static readonly string[] ForbiddenNamespacePrefixes =
         {
             "Unity.WebRTC",

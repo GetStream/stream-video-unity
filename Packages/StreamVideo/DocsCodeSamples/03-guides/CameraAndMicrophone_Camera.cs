@@ -81,21 +81,29 @@ GetComponent<RawImage>().texture = previewTexture;
 
         public void CheckCameraStatus()
         {
-            // Check if currently selected device is enabled
+            // Requested enabled state (does not guarantee OS capture or SFU publish has completed)
             var isDeviceEnabled = _client.VideoDeviceManager.IsEnabled;
         }
 
         public void VideoDeviceManagerEvents()
         {
-            // Triggered when the selected devices changes
+            // Triggered when the selected device changes
             _client.VideoDeviceManager.SelectedDeviceChanged += OnSelectedDeviceChanged;
 
-            // Triggered when the IsEnabled property changes
+            // Triggered when the requested IsEnabled state changes (reverts to false if capture fails)
             _client.VideoDeviceManager.IsEnabledChanged += OnIsEnabledChanged;
+
+            // Triggered when starting the camera fails or times out waiting for the first frame
+            _client.VideoDeviceManager.DeviceError += OnDeviceError;
         }
 
         private void OnIsEnabledChanged(bool isEnabled)
         {
+        }
+
+        private void OnDeviceError(VideoDeviceError error)
+        {
+            Debug.LogWarning($"Camera error ({error.Kind}) on {error.Device}: {error.Message}");
         }
 
         private void OnSelectedDeviceChanged(CameraDeviceInfo previousDevice, CameraDeviceInfo currentDevice)

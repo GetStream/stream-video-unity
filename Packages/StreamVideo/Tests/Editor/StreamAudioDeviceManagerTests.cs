@@ -309,7 +309,9 @@ namespace StreamVideo.Tests.Editor
             var device = new MicrophoneDeviceInfo("Denied Microphone");
             _microphone.Position = 0;
 
+            var trailingSubscriberErrors = new List<AudioDeviceError>();
             _manager.DeviceError += _ => throw new InvalidOperationException("Subscriber failure");
+            _manager.DeviceError += error => trailingSubscriberErrors.Add(error);
 
             _manager.SelectDevice(device, enable: true);
 
@@ -317,7 +319,50 @@ namespace StreamVideo.Tests.Editor
                 "A throwing DeviceError subscriber must not break the device manager update loop.");
             Assert.That(_manager.IsEnabled, Is.False,
                 "The track must still be muted when a subscriber throws.");
+            Assert.That(trailingSubscriberErrors.Count, Is.EqualTo(1),
+                "A throwing DeviceError subscriber must not prevent subsequent subscribers from running.");
             _logs.Received(1).Exception(Arg.Any<InvalidOperationException>());
+        }
+
+        [Test]
+        public void When_microphone_start_fails_synchronously_expect_requested_state_reverted_before_device_error()
+        {
+            var device = new MicrophoneDeviceInfo("Missing Microphone");
+            _microphone.ClipToReturn = null;
+
+            var timeline = new List<string>();
+            _manager.IsEnabledChanged += enabled => timeline.Add($"enabled:{enabled}");
+            _manager.DeviceError += error => timeline.Add($"error:{error.Kind}");
+
+            _manager.SelectDevice(device, enable: true);
+
+            Assert.That(_manager.IsEnabled, Is.False,
+                "IsEnabled must be reverted to false after synchronous microphone start failure.");
+            Assert.That(timeline, Is.EqualTo(new[] { "enabled:True", "enabled:False", "error:StartFailed" }),
+                "IsEnabledChanged must emit requested true, revert to false, and then raise DeviceError.");
+        }
+
+        [Test]
+        public void When_microphone_start_times_out_expect_requested_state_reverted_before_device_error()
+        {
+            var device = new MicrophoneDeviceInfo("Stuck Microphone");
+            _microphone.Position = 0;
+
+            var timeline = new List<string>();
+            _manager.IsEnabledChanged += enabled => timeline.Add($"enabled:{enabled}");
+            _manager.DeviceError += error => timeline.Add($"error:{error.Kind}");
+
+            _manager.SelectDevice(device, enable: true);
+
+            Assert.That(timeline, Is.EqualTo(new[] { "enabled:True" }),
+                "IsEnabledChanged(true) must fire immediately for the requested state while capture startup is pending.");
+
+            AdvanceTo(StreamAudioDeviceManager.MicrophoneStartTimeoutSeconds);
+
+            Assert.That(_manager.IsEnabled, Is.False,
+                "IsEnabled must revert to false when microphone start times out.");
+            Assert.That(timeline, Is.EqualTo(new[] { "enabled:True", "enabled:False", "error:StartTimedOut" }),
+                "Timeout must emit IsEnabledChanged(false) before raising DeviceError(StartTimedOut).");
         }
 
         [Test]

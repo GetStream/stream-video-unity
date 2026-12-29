@@ -133,17 +133,25 @@ namespace StreamVideo.Core.DeviceManagers
         void SelectOutputRoute(AudioOutputRoute route);
 
         /// <summary>
-        /// Raised when the selected microphone fails to start or times out waiting for audio samples.
-        /// When this occurs, recording is stopped and <see cref="IDeviceManager{TDeviceInfo}.IsEnabled"/> is set to <c>false</c>.
+        /// Raised on the main thread when the selected microphone fails to start or times out waiting for audio samples.
+        /// When this occurs, recording is stopped and <see cref="IDeviceManager{TDeviceInfo}.IsEnabled"/> is reverted
+        /// to <c>false</c> (raising <see cref="IDeviceManager{TDeviceInfo}.IsEnabledChanged"/> with <c>false</c>) before
+        /// this event fires.
+        /// Applies to Unity microphone capture (Editor and desktop players); mobile native audio bindings do not
+        /// currently raise this event.
         /// </summary>
         event AudioDeviceErrorHandler DeviceError;
 
         /// <summary>
-        /// Select a microphone device for audio capturing.
+        /// Selects a microphone device for audio capturing and sets the requested
+        /// <see cref="IDeviceManager{TDeviceInfo}.IsEnabled"/> state.
+        /// Microphone capture startup proceeds asynchronously once a call's publisher audio track is active; if startup
+        /// fails or times out, <see cref="IDeviceManager{TDeviceInfo}.IsEnabled"/> reverts to <c>false</c> and
+        /// <see cref="DeviceError"/> is raised.
         /// This does not select speaker, earpiece, or headset output. Use <see cref="SelectOutputRoute"/> for playback routing.
         /// </summary>
         /// <param name="device">Device to select</param>
-        /// <param name="enable">Enable this device (Start Capturing Audio)</param>
+        /// <param name="enable">Requested enabled state. Passing <c>true</c> while <see cref="HasCapturePermission"/> is <c>false</c> does not enable capture and clears <see cref="IDeviceManager{TDeviceInfo}.IsEnabled"/> to <c>false</c> if it was already <c>true</c>.</param>
         void SelectDevice(MicrophoneDeviceInfo device, bool enable);
 
         /// <summary>

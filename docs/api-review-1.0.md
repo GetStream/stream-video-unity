@@ -55,7 +55,8 @@ The CI API baseline ([UNI-258](https://linear.app/stream/issue/UNI-258)) should 
 - Call every SDK API from Unity's main thread. The SDK is not thread-safe.
 - `Update()` must run once per frame on the main thread. The SDK's runner does this in Play Mode. WebSocket messages are received on a background thread, queued, and handled during `Update()`, so SDK events are raised on the main thread.
 - `async` SDK methods resume on Unity's main-thread `SynchronizationContext`. `Core` code does not use `ConfigureAwait(false)`, so a task awaited on the main thread completes there. Awaiting an SDK task from a background thread is not supported.
-- Event handlers run synchronously on the main thread. An exception thrown by a handler is caught and logged and does not break SDK state. Most events also keep calling the remaining handlers; `IStreamAudioDeviceManager.DeviceError` stops at the first handler that throws.
+- Event handlers run synchronously on the main thread. An exception thrown by a handler is caught and logged and does not break SDK state, and remaining handlers still run.
+- `IDeviceManager<T>.IsEnabled` and `IsEnabledChanged` represent the **requested** device state set by `Enable()`, `Disable()`, `SetEnabled()`, and `SelectDevice()`, distinct from asynchronous OS capture startup and call publishing. If camera or microphone capture fails to start or times out, the SDK stops capture, reverts `IsEnabled` to `false` (raising `IsEnabledChanged(false)`), and raises `IStreamVideoDeviceManager.DeviceError` or `IStreamAudioDeviceManager.DeviceError`.
 - `IStreamVideoClient.Dispose()` must be called on the main thread. After it returns, SDK-owned objects (calls, participants, tracks, device managers) must not be used.
 - Not verified on device: the threads used by the custom WebRTC fork for its own callbacks. The SDK relies on the fork dispatching them through Unity's `SynchronizationContext`, as upstream `com.unity.webrtc` does.
 

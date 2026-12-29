@@ -428,6 +428,16 @@ namespace StreamVideo.Tests.Editor
             => When_stop_watching_called_while_get_or_create_call_in_flight_expect_call_stays_stopped_Async()
                 .RunAsIEnumerator();
 
+        [UnityTest]
+        public IEnumerator When_stop_watching_called_on_active_call_while_get_call_in_flight_expect_leave_and_reconnect_not_restored()
+            => When_stop_watching_called_on_active_call_while_get_call_in_flight_expect_leave_and_reconnect_not_restored_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_stop_watching_called_on_unwatched_call_while_get_call_in_flight_expect_call_stays_stopped()
+            => When_stop_watching_called_on_unwatched_call_while_get_call_in_flight_expect_call_stays_stopped_Async()
+                .RunAsIEnumerator();
+
         [Test]
         public void When_join_ahead_viewer_receives_backstage_call_updated_expect_viewer_stays_joined()
         {
@@ -1145,6 +1155,124 @@ namespace StreamVideo.Tests.Editor
             await Task.Yield();
             Assert.That(harness.RequestedGetCallIds, Is.Empty,
                 "An in-flight GetOrCreateCallAsync completing after StopWatching must not re-add the call to reconnect restore.");
+        }
+
+        private async Task When_stop_watching_called_on_active_call_while_get_call_in_flight_expect_leave_and_reconnect_not_restored_Async()
+        {
+            using var harness = new LivestreamClientHarness();
+            await harness.ConnectUserAsync("host-1", "conn-1");
+
+            harness.SetGetCallResponse("livestream", "call-active-inflight", backstage: true);
+            var call = (StreamCall)await harness.Client.GetCallAsync(StreamCallType.Livestream, "call-active-inflight");
+            harness.RtcSession.ActiveCall = call;
+            harness.RtcSession.CallState = CallingState.Joined;
+
+            var pendingGet = new TaskCompletionSource<HttpResponse>();
+            harness.NextGetCallTask = pendingGet.Task;
+            var inFlightGetTask = harness.Client.GetCallAsync(StreamCallType.Livestream, "call-active-inflight");
+
+            var updatedCount = 0;
+            call.Updated += () => updatedCount++;
+
+            call.StopWatching();
+
+            harness.EnqueueCallUpdatedEvent("livestream", "call-active-inflight", backstage: false);
+            harness.Client.Update();
+            Assert.That(call.Backstage, Is.False,
+                "StopWatching on the active call must still leave active-call coordinator events unsuppressed.");
+            Assert.That(updatedCount, Is.EqualTo(1),
+                "Active call must still raise Updated after StopWatching.");
+
+            await call.LeaveAsync();
+
+            pendingGet.SetResult(
+                harness.CreateGetCallHttpResponse("livestream", "call-active-inflight", backstage: false));
+            var returnedCall = await inFlightGetTask;
+            Assert.That(returnedCall, Is.SameAs(call),
+                "In-flight GetCallAsync must still return the call handle cleanly.");
+
+            harness.RequestedGetCallIds.Clear();
+            harness.ReconnectCoordinator("conn-2");
+            await Task.Yield();
+            Assert.That(harness.RequestedGetCallIds, Is.Empty,
+                "An in-flight GetCallAsync started while active must not re-add the call to reconnect restore after StopWatching and LeaveAsync.");
+
+            // Verify the same for GetOrCreateCallAsync while active.
+            harness.RtcSession.ActiveCall = call;
+            harness.RtcSession.CallState = CallingState.Joined;
+            var pendingGetOrCreate = new TaskCompletionSource<HttpResponse>();
+            harness.NextGetCallTask = pendingGetOrCreate.Task;
+            var inFlightCreateTask = harness.Client.GetOrCreateCallAsync(
+                StreamCallType.Livestream, "call-active-inflight");
+
+            call.StopWatching();
+            await call.LeaveAsync();
+
+            pendingGetOrCreate.SetResult(
+                harness.CreateGetOrCreateCallHttpResponse("livestream", "call-active-inflight", backstage: false));
+            await inFlightCreateTask;
+
+            harness.RequestedGetCallIds.Clear();
+            harness.ReconnectCoordinator("conn-3");
+            await Task.Yield();
+            Assert.That(harness.RequestedGetCallIds, Is.Empty,
+                "An in-flight GetOrCreateCallAsync started while active must not re-add the call to reconnect restore after StopWatching and LeaveAsync.");
+
+            // A new GetCallAsync started afterward must still watch and restore normally.
+            harness.SetGetCallResponse("livestream", "call-active-inflight", backstage: false);
+            await harness.Client.GetCallAsync(StreamCallType.Livestream, "call-active-inflight");
+
+            harness.RequestedGetCallIds.Clear();
+            harness.ReconnectCoordinator("conn-4");
+            await Task.Yield();
+            Assert.That(harness.RequestedGetCallIds, Is.EqualTo(new[] { "call-active-inflight" }),
+                "A fresh GetCallAsync started after StopWatching and LeaveAsync must re-register the call for reconnect restore.");
+        }
+
+        private async Task When_stop_watching_called_on_unwatched_call_while_get_call_in_flight_expect_call_stays_stopped_Async()
+        {
+            using var harness = new LivestreamClientHarness();
+            await harness.ConnectUserAsync("viewer-1", "conn-1");
+
+            harness.SetQueryCallsResponse(("livestream", "call-queried-inflight", true));
+            var result = await harness.Client.QueryCallsAsync();
+            var queriedCall = result.Calls[0];
+
+            var pendingGet = new TaskCompletionSource<HttpResponse>();
+            harness.NextGetCallTask = pendingGet.Task;
+            var inFlightGetTask = harness.Client.GetCallAsync(StreamCallType.Livestream, "call-queried-inflight");
+
+            queriedCall.StopWatching();
+
+            pendingGet.SetResult(
+                harness.CreateGetCallHttpResponse("livestream", "call-queried-inflight", backstage: true));
+            var returnedCall = await inFlightGetTask;
+            Assert.That(returnedCall, Is.SameAs(queriedCall),
+                "In-flight GetCallAsync on a queried call must still return the cached handle cleanly after StopWatching.");
+
+            var updatedCount = 0;
+            queriedCall.Updated += () => updatedCount++;
+
+            harness.EnqueueCallUpdatedEvent("livestream", "call-queried-inflight", backstage: false);
+            harness.Client.Update();
+            Assert.That(queriedCall.Backstage, Is.True,
+                "StopWatching during an in-flight GetCallAsync on an unwatched call must suppress coordinator updates on the current connection.");
+            Assert.That(updatedCount, Is.EqualTo(0),
+                "StopWatching during an in-flight GetCallAsync on an unwatched call must suppress Updated events.");
+
+            harness.RequestedGetCallIds.Clear();
+            harness.ReconnectCoordinator("conn-2");
+            await Task.Yield();
+            Assert.That(harness.RequestedGetCallIds, Is.Empty,
+                "An in-flight GetCallAsync on an unwatched call must not register it for reconnect restore after StopWatching.");
+
+            harness.SetGetCallResponse("livestream", "call-queried-inflight", backstage: true);
+            await harness.Client.GetCallAsync(StreamCallType.Livestream, "call-queried-inflight");
+            harness.RequestedGetCallIds.Clear();
+            harness.ReconnectCoordinator("conn-3");
+            await Task.Yield();
+            Assert.That(harness.RequestedGetCallIds, Is.EqualTo(new[] { "call-queried-inflight" }),
+                "A new GetCallAsync started after StopWatching must re-watch the call.");
         }
 
         private static StreamCall CreateCall()

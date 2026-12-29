@@ -162,6 +162,7 @@ namespace StreamVideo.Core
             GetCallResponseInternalDTO callData;
             using (var sessionLinkedCts = CreateSessionLinkedTokenSource(cancellationToken, out var sessionGeneration))
             {
+                IncrementInFlightWatchRequest(requestCid);
                 try
                 {
                     callData = await InternalLowLevelClient.InternalVideoClientApi.GetCallAsync(callType, callId,
@@ -178,6 +179,10 @@ namespace StreamVideo.Core
                     cancellationToken.ThrowIfCancellationRequested();
                     ThrowIfSessionSuperseded(sessionGeneration);
                     throw;
+                }
+                finally
+                {
+                    DecrementInFlightWatchRequest(requestCid, sessionGeneration);
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
@@ -210,6 +215,7 @@ namespace StreamVideo.Core
             GetOrCreateCallResponseInternalDTO callData;
             using (var sessionLinkedCts = CreateSessionLinkedTokenSource(cancellationToken, out var sessionGeneration))
             {
+                IncrementInFlightWatchRequest(requestCid);
                 try
                 {
                     callData = await InternalLowLevelClient.InternalVideoClientApi.GetOrCreateCallAsync(callType,
@@ -220,6 +226,10 @@ namespace StreamVideo.Core
                     cancellationToken.ThrowIfCancellationRequested();
                     ThrowIfSessionSuperseded(sessionGeneration);
                     throw;
+                }
+                finally
+                {
+                    DecrementInFlightWatchRequest(requestCid, sessionGeneration);
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
@@ -793,12 +803,14 @@ namespace StreamVideo.Core
             if (ReferenceEquals(ActiveCall, call) || CurrentOrJoiningCallCid == call.Cid)
             {
                 UntrackWatchedCall(call.Cid);
+                _stopWatchingGenerationByCid[call.Cid] = ++_stopWatchingGenerationSequence;
                 return;
             }
 
             var wasWatched = _watchedCalls.Remove(call.Cid);
             var wasConnectionWatched = _connectionWatchedCallCids.Remove(call.Cid);
-            if (!wasWatched && !wasConnectionWatched)
+            var hasInFlightWatchRequest = HasInFlightWatchRequest(call.Cid);
+            if (!wasWatched && !wasConnectionWatched && !hasInFlightWatchRequest)
             {
                 return;
             }
@@ -811,7 +823,10 @@ namespace StreamVideo.Core
         async Task IInternalStreamVideoClient.EndCallAsync(IStreamCall call)
         {
             await InternalLowLevelClient.InternalVideoClientApi.EndCallAsync(call.Type, call.Id);
-            UntrackWatchedCall(call?.Cid);
+            if (IsCurrentSessionCall(call))
+            {
+                UntrackWatchedCall(call.Cid);
+            }
         }
 
         Task IInternalStreamVideoClient.StartHLSAsync(IStreamCall call)
@@ -942,6 +957,7 @@ namespace StreamVideo.Core
         private readonly HashSet<string> _connectionWatchedCallCids = new HashSet<string>();
         private readonly HashSet<string> _unwatchedCallCids = new HashSet<string>();
         private readonly Dictionary<string, int> _stopWatchingGenerationByCid = new Dictionary<string, int>();
+        private readonly Dictionary<string, int> _inFlightWatchRequestsByCid = new Dictionary<string, int>();
         private int _watchCallGenerationSequence;
         private int _stopWatchingGenerationSequence;
         private readonly object _sessionCancellationLock = new object();
@@ -1042,7 +1058,10 @@ namespace StreamVideo.Core
                     return;
                 }
 
-                UntrackWatchedCall(call.Cid);
+                if (IsCurrentSessionCall(call))
+                {
+                    UntrackWatchedCall(call.Cid);
+                }
 
                 var callState = InternalLowLevelClient.RtcSession.CallState;
                 if (callState == CallingState.Leaving || callState == CallingState.Left)
@@ -1200,7 +1219,8 @@ namespace StreamVideo.Core
             _unwatchedCallCids.Clear();
             _connectionWatchedCallCids.Clear();
             var activeOrJoiningCid = CurrentOrJoiningCallCid;
-            if (!string.IsNullOrEmpty(activeOrJoiningCid))
+            if (!string.IsNullOrEmpty(activeOrJoiningCid) &&
+                (ActiveCall == null || IsCurrentSessionCall(ActiveCall)))
             {
                 _connectionWatchedCallCids.Add(activeOrJoiningCid);
             }
@@ -1607,7 +1627,11 @@ namespace StreamVideo.Core
             if (newState == CallingState.Leaving)
             {
                 var leavingCall = ActiveCall;
-                UntrackWatchedCall(leavingCall?.Cid);
+                if (IsCurrentSessionCall(leavingCall))
+                {
+                    UntrackWatchedCall(leavingCall.Cid);
+                }
+
                 _iosFramesAtPause = null;
                 CancelAudioDeviceCheck();
                 if (leavingCall != null)
@@ -1619,19 +1643,19 @@ namespace StreamVideo.Core
 
         private void OnRtcCallLeft(IStreamCall call, CallLeaveReason reason)
         {
-            UntrackWatchedCall(call?.Cid);
             // Fallback for DisconnectAsync when the coordinator WebSocket was already disconnected
             // (so OnLowLevelClientDisconnected did not run): reset before CallLeft handlers run so
             // re-entrant JoinCallAsync/ConnectUserAsync work started in CallLeft is preserved.
             TryConsumePendingDisconnectReset();
             if (call != null)
             {
-                if (!string.IsNullOrEmpty(call.Cid) &&
-                    IsWatchSessionActive() &&
-                    !(call is StreamCall streamCall &&
-                      streamCall.SessionGeneration != Volatile.Read(ref _handleSessionGeneration)))
+                if (!string.IsNullOrEmpty(call.Cid) && IsCurrentSessionCall(call))
                 {
-                    _connectionWatchedCallCids.Add(call.Cid);
+                    UntrackWatchedCall(call.Cid);
+                    if (IsWatchSessionActive())
+                    {
+                        _connectionWatchedCallCids.Add(call.Cid);
+                    }
                 }
 
                 var previousCallInCallLeft = _callInCallLeftCallback;
@@ -1696,6 +1720,49 @@ namespace StreamVideo.Core
             _connectionWatchedCallCids.Add(call.Cid);
             _watchedCalls[call.Cid] = ++_watchCallGenerationSequence;
         }
+
+        private bool IsCurrentSessionCall(IStreamCall call)
+            => call != null &&
+               !(call is StreamCall streamCall &&
+                 streamCall.SessionGeneration != Volatile.Read(ref _handleSessionGeneration));
+
+        private void IncrementInFlightWatchRequest(string cid)
+        {
+            if (string.IsNullOrEmpty(cid))
+            {
+                return;
+            }
+
+            _inFlightWatchRequestsByCid.TryGetValue(cid, out var count);
+            _inFlightWatchRequestsByCid[cid] = count + 1;
+        }
+
+        private void DecrementInFlightWatchRequest(string cid, int sessionGeneration)
+        {
+            if (string.IsNullOrEmpty(cid) || sessionGeneration != Volatile.Read(ref _watchSessionGeneration))
+            {
+                return;
+            }
+
+            if (!_inFlightWatchRequestsByCid.TryGetValue(cid, out var count))
+            {
+                return;
+            }
+
+            if (count <= 1)
+            {
+                _inFlightWatchRequestsByCid.Remove(cid);
+            }
+            else
+            {
+                _inFlightWatchRequestsByCid[cid] = count - 1;
+            }
+        }
+
+        private bool HasInFlightWatchRequest(string cid)
+            => !string.IsNullOrEmpty(cid) &&
+               _inFlightWatchRequestsByCid.TryGetValue(cid, out var count) &&
+               count > 0;
 
         private int GetStopWatchingGeneration(string cid)
             => !string.IsNullOrEmpty(cid) && _stopWatchingGenerationByCid.TryGetValue(cid, out var generation)
@@ -1793,6 +1860,7 @@ namespace StreamVideo.Core
             _connectionWatchedCallCids.Clear();
             _unwatchedCallCids.Clear();
             _stopWatchingGenerationByCid.Clear();
+            _inFlightWatchRequestsByCid.Clear();
 
             if (previousSessionCts != null)
             {

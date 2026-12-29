@@ -1329,6 +1329,90 @@ namespace StreamVideo.Tests.Editor
                 "Calling StopWatching after LeaveAsync on a previously joined call must suppress subsequent coordinator events on the current connection.");
         }
 
+        [UnityTest]
+        public IEnumerator When_disconnected_handler_reconnects_and_rewatches_same_call_expect_stale_call_left_preserves_watch()
+            => When_disconnected_handler_reconnects_and_rewatches_same_call_expect_stale_call_left_preserves_watch_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_disconnected_handler_reconnects_and_rewatches_same_call_expect_stale_call_left_preserves_watch_Async()
+        {
+            using var harness = new RtcSessionRecoveryHarness();
+            var firstCall = await harness.ConnectAndJoinAsync("call-dc-rewatch");
+
+            var credentials = new AuthCredentials(
+                "test-api-key",
+                "user-1",
+                StreamVideoClient.CreateDeveloperAuthToken("user-1"));
+
+            Task<IStreamVideoUser> reconnectTask = null;
+            Task<IStreamCall> rewatchedCallTask = null;
+            var rewatchedBeforeCallLeaving = false;
+            var staleCallLeftFired = false;
+
+            harness.Client.Disconnected += _ =>
+            {
+                if (reconnectTask == null)
+                {
+                    reconnectTask = harness.Client.ConnectUserAsync(credentials);
+                    harness.Tick();
+                    rewatchedCallTask = harness.Client.GetCallAsync(StreamCallType.Default, "call-dc-rewatch");
+                }
+            };
+            harness.Client.CallLeaving += leavingCall =>
+            {
+                if (ReferenceEquals(leavingCall, firstCall))
+                {
+                    rewatchedBeforeCallLeaving = rewatchedCallTask != null && rewatchedCallTask.IsCompleted;
+                }
+            };
+            harness.Client.CallLeft += (call, reason) =>
+            {
+                if (ReferenceEquals(call, firstCall) && reason == CallLeaveReason.ClientDisconnected)
+                {
+                    staleCallLeftFired = true;
+                }
+            };
+
+            await harness.Client.DisconnectAsync();
+
+            Assert.That(reconnectTask, Is.Not.Null, "Precondition: Disconnected handler must start reconnect.");
+            await reconnectTask;
+            Assert.That(rewatchedCallTask, Is.Not.Null, "Precondition: Disconnected handler must re-watch the same call.");
+            var rewatchedCall = await rewatchedCallTask;
+
+            Assert.That(rewatchedBeforeCallLeaving, Is.True,
+                "Precondition: re-watch in the new session must register before stale CallLeaving/CallLeft fire.");
+            Assert.That(staleCallLeftFired, Is.True,
+                "Precondition: stale CallLeft for the previous session must have run after the re-watch.");
+            Assert.That(rewatchedCall, Is.Not.Null);
+            Assert.That(rewatchedCall, Is.Not.SameAs(firstCall),
+                "New session must produce a fresh handle for the re-watched call.");
+            Assert.That(harness.Client.ActiveCall, Is.Null,
+                "ActiveCall must be null so only watched-call restore can fetch the call on reconnect.");
+
+            var getCallCountBeforeReconnect = harness.Coordinator.GetCallRequestCount;
+            harness.Coordinator.SimulateUnexpectedDrop();
+            harness.Tick();
+            await harness.AdvanceSecondsAsync(1.5);
+
+            Assert.That(harness.LowLevelClient.ConnectionState, Is.EqualTo(ConnectionState.Connected),
+                "Coordinator must reconnect automatically on the new session.");
+            Assert.That(harness.Coordinator.GetCallRequestCount, Is.EqualTo(getCallCountBeforeReconnect + 1),
+                "Stale CallLeaving/CallLeft from DisconnectAsync must not untrack a call re-watched by the new session.");
+
+            Assert.Throws<InvalidOperationException>(() => firstCall.StopWatching(),
+                "Stale call handle from the previous session must remain invalidated.");
+
+            rewatchedCall.StopWatching();
+            var getCallCountAfterStop = harness.Coordinator.GetCallRequestCount;
+            harness.Coordinator.SimulateUnexpectedDrop();
+            harness.Tick();
+            await harness.AdvanceSecondsAsync(1.5);
+
+            Assert.That(harness.Coordinator.GetCallRequestCount, Is.EqualTo(getCallCountAfterStop),
+                "StopWatching on the new session's handle must prevent subsequent reconnect restores.");
+        }
+
         #endregion
 
         #region T08 — Custom Events, Reactions, Empty OwnCapabilities

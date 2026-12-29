@@ -3,6 +3,7 @@
 #endif
 using System;
 using System.Collections.Generic;
+using StreamVideo.Core;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.ExampleProject.UI.Devices;
 using TMPro;
@@ -88,6 +89,8 @@ namespace StreamVideo.ExampleProject.UI.Screens
             _leaveBtn.onClick.AddListener(VideoManager.LeaveActiveCall);
             _endBtn.onClick.AddListener(VideoManager.EndActiveCall);
 
+            VideoManager.ClientChanged += OnClientChanged;
+
             _cameraPanel.Init(VideoManager.Client, UIManager);
             _microphonePanel.Init(VideoManager.Client, UIManager);
             
@@ -101,10 +104,37 @@ namespace StreamVideo.ExampleProject.UI.Screens
             _gainToggleBtn.onClick.AddListener(OnGainToggleClicked);
             _noiseLvlBtn.onClick.AddListener(OnNoiseLvlClicked);
 
-            _audioProcessingConfig = new AudioProcessingConfig(VideoManager.Client);
-            _audioProcessingConfig.Updated += AudioProcessingConfigUpdated;
+            BindAudioProcessingConfig(VideoManager.Client);
+#endif
+        }
 
-            _audioProcessingConfig.LoadCurrentConfig();
+        protected void OnDestroy()
+        {
+            if (VideoManager != null)
+            {
+                VideoManager.ClientChanged -= OnClientChanged;
+            }
+
+#if AUDIO_PROCESSING_ENABLED
+            if (_audioProcessingConfig != null)
+            {
+                _audioProcessingConfig.Updated -= AudioProcessingConfigUpdated;
+                _audioProcessingConfig = null;
+            }
+#endif
+        }
+
+        private void OnClientChanged(IStreamVideoClient previousClient, IStreamVideoClient currentClient)
+        {
+            if (currentClient == null)
+            {
+                return;
+            }
+
+            _cameraPanel.SetClient(currentClient);
+            _microphonePanel.SetClient(currentClient);
+#if AUDIO_PROCESSING_ENABLED
+            BindAudioProcessingConfig(currentClient);
 #endif
         }
 
@@ -264,6 +294,18 @@ namespace StreamVideo.ExampleProject.UI.Screens
         }
         
 #if AUDIO_PROCESSING_ENABLED
+        private void BindAudioProcessingConfig(IStreamVideoClient client)
+        {
+            if (_audioProcessingConfig != null)
+            {
+                _audioProcessingConfig.Updated -= AudioProcessingConfigUpdated;
+            }
+
+            _audioProcessingConfig = new AudioProcessingConfig(client);
+            _audioProcessingConfig.Updated += AudioProcessingConfigUpdated;
+            _audioProcessingConfig.LoadCurrentConfig();
+        }
+
         private void OnNoiseLvlClicked()
         {
             _audioProcessingConfig.NoiseLvl++;

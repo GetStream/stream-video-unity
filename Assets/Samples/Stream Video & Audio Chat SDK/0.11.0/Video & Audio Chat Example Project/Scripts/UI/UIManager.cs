@@ -18,13 +18,14 @@ namespace StreamVideo.ExampleProject.UI
         {
             _permissionsManager = new PermissionsManager(this);
 
+            _videoManager.SetSenderVideoSettings(SenderVideoResolution, SenderVideoFps);
             _videoManager.Init();
 
             _videoManager.CallStarted += OnCallStarted;
             _videoManager.CallEnded += OnCallEnded;
+            _videoManager.ClientChanged += OnClientChanged;
 
-            _videoManager.Client.VideoDeviceManager.SelectedDeviceChanged += OnCameraDeviceChanged;
-            _videoManager.Client.AudioDeviceManager.SelectedDeviceChanged += OnMicrophoneDeviceChanged;
+            BindClient(_videoManager.Client);
 
             GetCurrentScreenSet().Init(_videoManager, uiManager: this);
 
@@ -57,14 +58,14 @@ namespace StreamVideo.ExampleProject.UI
 
         protected void OnDestroy()
         {
-            _videoManager.CallStarted -= OnCallStarted;
-            _videoManager.CallEnded -= OnCallEnded;
-
-            if (_videoManager.Client != null)
+            if (_videoManager != null)
             {
-                _videoManager.Client.VideoDeviceManager.SelectedDeviceChanged -= OnCameraDeviceChanged;
-                _videoManager.Client.AudioDeviceManager.SelectedDeviceChanged -= OnMicrophoneDeviceChanged;
+                _videoManager.CallStarted -= OnCallStarted;
+                _videoManager.CallEnded -= OnCallEnded;
+                _videoManager.ClientChanged -= OnClientChanged;
             }
+
+            BindClient(null);
         }
 
         [SerializeField]
@@ -89,6 +90,32 @@ namespace StreamVideo.ExampleProject.UI
         private bool _forceTestPortraitMode;
 
         private PermissionsManager _permissionsManager;
+        private IStreamVideoClient _subscribedClient;
+
+        private void OnClientChanged(IStreamVideoClient previousClient, IStreamVideoClient currentClient)
+            => BindClient(currentClient);
+
+        private void BindClient(IStreamVideoClient client)
+        {
+            if (ReferenceEquals(_subscribedClient, client))
+            {
+                return;
+            }
+
+            if (_subscribedClient != null)
+            {
+                _subscribedClient.VideoDeviceManager.SelectedDeviceChanged -= OnCameraDeviceChanged;
+                _subscribedClient.AudioDeviceManager.SelectedDeviceChanged -= OnMicrophoneDeviceChanged;
+            }
+
+            _subscribedClient = client;
+
+            if (_subscribedClient != null)
+            {
+                _subscribedClient.VideoDeviceManager.SelectedDeviceChanged += OnCameraDeviceChanged;
+                _subscribedClient.AudioDeviceManager.SelectedDeviceChanged += OnMicrophoneDeviceChanged;
+            }
+        }
 
         private void OnCallStarted(IStreamCall call) => ShowCallScreen(call);
 
@@ -110,6 +137,11 @@ namespace StreamVideo.ExampleProject.UI
 
         private async Task SelectFirstWorkingCameraOrDefaultAsync()
         {
+            if (_videoManager == null || _videoManager.Client == null)
+            {
+                return;
+            }
+
             if (!_videoManager.Client.VideoDeviceManager.EnumerateDevices().Any())
             {
                 Debug.LogError(
@@ -126,6 +158,11 @@ namespace StreamVideo.ExampleProject.UI
                 }
 
                 var isWorking = await _videoManager.Client.VideoDeviceManager.TestDeviceAsync(device);
+                if (_videoManager == null || _videoManager.Client == null)
+                {
+                    return;
+                }
+
                 if (isWorking)
                 {
                     _videoManager.Client.VideoDeviceManager.SelectDevice(device, SenderVideoResolution, enable: false, _senderVideoFps);
@@ -135,6 +172,11 @@ namespace StreamVideo.ExampleProject.UI
 #endif
 
             var workingDevice = await _videoManager.Client.VideoDeviceManager.TryFindFirstWorkingDeviceAsync();
+            if (_videoManager == null || _videoManager.Client == null)
+            {
+                return;
+            }
+
             if (workingDevice.HasValue)
             {
                 _videoManager.Client.VideoDeviceManager.SelectDevice(workingDevice.Value, SenderVideoResolution, enable: false, _senderVideoFps);
@@ -156,6 +198,11 @@ namespace StreamVideo.ExampleProject.UI
 
         private void SelectFirstMicrophone()
         {
+            if (_videoManager == null || _videoManager.Client == null)
+            {
+                return;
+            }
+
             // Select first microphone by default
             var microphoneDevice = _videoManager.Client.AudioDeviceManager.EnumerateDevices().FirstOrDefault();
             if (microphoneDevice == default)

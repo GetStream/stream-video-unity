@@ -1,4 +1,5 @@
 ﻿using System.Collections.Generic;
+using StreamVideo.Core;
 using StreamVideo.Core.DeviceManagers;
 
 namespace StreamVideo.ExampleProject.UI.Devices
@@ -21,12 +22,16 @@ namespace StreamVideo.ExampleProject.UI.Devices
         
         protected override void ChangeDevice(MicrophoneDeviceInfo device) => Client.AudioDeviceManager.SelectDevice(device, IsDeviceEnabled);
         
-        protected override void OnInit()
+        protected override void SubscribeToClient(IStreamVideoClient client)
         {
-            base.OnInit();
-            
-            Client.AudioDeviceManager.SelectedDeviceChanged += OnSelectedDeviceChanged;
-            Client.AudioDeviceManager.IsEnabledChanged += OnIsEnabledChanged;
+            client.AudioDeviceManager.SelectedDeviceChanged += OnSelectedDeviceChanged;
+            client.AudioDeviceManager.IsEnabledChanged += OnIsEnabledChanged;
+        }
+
+        protected override void UnsubscribeFromClient(IStreamVideoClient client)
+        {
+            client.AudioDeviceManager.SelectedDeviceChanged -= OnSelectedDeviceChanged;
+            client.AudioDeviceManager.IsEnabledChanged -= OnIsEnabledChanged;
         }
 
         protected override void OnParentShow()
@@ -42,14 +47,6 @@ namespace StreamVideo.ExampleProject.UI.Devices
         protected override void OnParentHide()
         {
             base.OnParentHide();
-        }
-
-        protected override void OnDestroying()
-        {
-            Client.AudioDeviceManager.SelectedDeviceChanged -= OnSelectedDeviceChanged;
-            Client.AudioDeviceManager.IsEnabledChanged -= OnIsEnabledChanged;
-            
-            base.OnDestroying();
         }
 
         private void OnSelectedDeviceChanged(MicrophoneDeviceInfo previousDevice, MicrophoneDeviceInfo currentDevice) 

@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using StreamVideo.Core;
 using StreamVideo.Core.Configs;
+using StreamVideo.Core.DeviceManagers;
 using StreamVideo.Core.Exceptions;
 using StreamVideo.Core.Models;
 using StreamVideo.Core.StatefulModels;
@@ -15,33 +17,64 @@ using UnityEngine;
 using System.Linq;
 #endif
 
+[assembly: InternalsVisibleTo("StreamVideo.Tests.Editor")]
+
 namespace StreamVideo.ExampleProject
 {
     public class StreamVideoManager : MonoBehaviour
     {
         public event Action<IStreamCall> CallStarted;
         public event Action CallEnded;
+        public event Action<IStreamVideoClient, IStreamVideoClient> ClientChanged;
 
         public IStreamVideoClient Client { get; private set; }
         public IStreamCall ActiveCall => _activeCall;
 
         public void Init()
         {
-            _clientConfig = new StreamClientConfig
+            if (Client != null)
             {
-                LogLevel = StreamLogLevel.Debug,
-            };
+                return;
+            }
 
-            Client = StreamVideoClient.CreateDefaultClient(_clientConfig);
-            Client.CallJoined += OnCallStarted;
-            Client.CallLeft += OnCallLeft;
+            Client = CreateConfiguredClient();
         }
+
+        internal void SetSenderVideoSettings(VideoResolution resolution, int fps)
+        {
+            _senderVideoResolution = resolution;
+            _senderVideoFps = fps;
+            _hasSenderVideoSettings = true;
+        }
+
+        internal Func<StreamClientConfig, IStreamVideoClient> ClientFactory { get; set; }
+        internal Func<Task<AuthCredentials>> CredentialsResolver { get; set; }
 
         /// <summary>
         /// Check if we can use this call ID to create a new call or is it already taken
         /// </summary>
         public async Task<bool> IsCallIdAvailableToTake(string callId)
         {
+            if (Client == null)
+            {
+                throw new InvalidOperationException($"{nameof(StreamVideoManager)} has not been initialized.");
+            }
+
+            if (_initialConnectTask != null)
+            {
+                await _initialConnectTask;
+            }
+
+            if (_isDestroyed || Client == null)
+            {
+                throw new OperationCanceledException($"{nameof(StreamVideoManager)} was destroyed.");
+            }
+
+            if (_needsReconnect && !Client.IsConnected)
+            {
+                await ConnectClientAsync(Client);
+            }
+
             try
             {
                 var call = await Client.GetCallAsync(CallType, callId);
@@ -65,6 +98,13 @@ namespace StreamVideo.ExampleProject
             {
                 throw new Exception($"Call ID is required");
             }
+
+            if (Client == null)
+            {
+                throw new InvalidOperationException($"{nameof(StreamVideoManager)} has not been initialized.");
+            }
+
+            await EnsureClientReadyForJoinAsync();
 
             Debug.Log($"Join call, create: {create}, callId: {callId}");
             await Client.JoinCallAsync(CallType, callId, new JoinCallOptions { Create = create });
@@ -132,15 +172,15 @@ namespace StreamVideo.ExampleProject
         }
 
         /// <summary>
-        /// Read <see cref="StreamAudioConfig.EnableDtx"/>
+        /// Read <see cref="StreamAudioConfig.EnableDtx"/>. Applied when the client is created or recreated before joining a call.
         /// </summary>
         /// <param name="value"></param>
-        public void SetAudioDtx(bool value) => _clientConfig.Audio.EnableDtx = value;
+        public void SetAudioDtx(bool value) => _enableAudioDtx = value;
 
         /// <summary>
-        /// Read <see cref="StreamAudioConfig.EnableRed"/>
+        /// Read <see cref="StreamAudioConfig.EnableRed"/>. Applied when the client is created or recreated before joining a call.
         /// </summary>
-        public void SetAudioREDundancyEncoding(bool value) => _clientConfig.Audio.EnableRed = value;
+        public void SetAudioREDundancyEncoding(bool value) => _enableAudioRed = value;
 
         public void MuteLocally(IStreamVideoCallParticipant participant)
         {
@@ -172,38 +212,34 @@ namespace StreamVideo.ExampleProject
 
         protected async void Start()
         {
-            var credentials = new AuthCredentials(_apiKey, _userId, _userToken);
-
-            try
-            {
-                await ConnectToStreamAsync(credentials);
-            }
-            catch (Exception e)
-            {
-                Debug.LogException(e);
-            }
+            _initialConnectTask = ConnectInitialClientAsync();
+            await _initialConnectTask;
         }
 
         protected async void OnDestroy()
         {
-            if (Client == null)
+            _isDestroyed = true;
+
+            var client = Client;
+            if (client == null)
             {
                 return;
             }
 
+            Client = null;
+            client.CallJoined -= OnCallStarted;
+            client.CallLeft -= OnCallLeft;
+
             try
             {
-                await Client.DisconnectAsync();
+                await client.DisconnectAsync();
             }
             catch (Exception e)
             {
                 Debug.LogException(e);
             }
 
-            Client.CallJoined -= OnCallStarted;
-            Client.CallLeft -= OnCallLeft;
-            Client.Dispose();
-            Client = null;
+            client.Dispose();
         }
 
 #pragma warning disable CS0414 //Disable warning that _info is unused. It's purpose is to display info box in the Unity Inspector only
@@ -246,8 +282,23 @@ namespace StreamVideo.ExampleProject
         [SerializeField]
         private bool _autoEnableBackgroundFilter = true;
 
-        private StreamClientConfig _clientConfig;
         private IStreamCall _activeCall;
+        private bool _enableAudioRed;
+        private bool _enableAudioDtx;
+        private bool _appliedEnableAudioRed;
+        private bool _appliedEnableAudioDtx;
+        private bool _hasSenderVideoSettings;
+        private VideoResolution _senderVideoResolution;
+        private int _senderVideoFps = 30;
+        private AuthCredentials _resolvedCredentials;
+        private bool _hasResolvedCredentials;
+        private bool _needsReconnect;
+        private bool _isRecreatingClient;
+        private bool _isDestroyed;
+        private Task _initialConnectTask;
+
+        private bool NeedsClientRecreationForAudioConfig
+            => _appliedEnableAudioRed != _enableAudioRed || _appliedEnableAudioDtx != _enableAudioDtx;
 
         private StreamCallType CallType => _environment == StreamEnvironment.Pronto
             ? StreamCallType.Custom("default-no-recording")
@@ -256,24 +307,279 @@ namespace StreamVideo.ExampleProject
         // We mute by user ID because Session ID will change every time the user reconnects
         private readonly Dictionary<string, bool> _isUserMutedLocally = new Dictionary<string, bool>();
 
-        private async Task ConnectToStreamAsync(AuthCredentials credentials)
+        private IStreamVideoClient CreateConfiguredClient()
         {
-            var credentialsEmpty = string.IsNullOrEmpty(credentials.ApiKey) &&
-                                   string.IsNullOrEmpty(credentials.UserId) &&
-                                   string.IsNullOrEmpty(credentials.UserToken);
+            var config = BuildClientConfig();
+            var factory = ClientFactory ?? StreamVideoClient.CreateDefaultClient;
+            var client = factory(config);
+            _appliedEnableAudioRed = config.Audio.EnableRed;
+            _appliedEnableAudioDtx = config.Audio.EnableDtx;
+            client.CallJoined += OnCallStarted;
+            client.CallLeft += OnCallLeft;
+            return client;
+        }
 
-            if (credentialsEmpty)
+        private StreamClientConfig BuildClientConfig()
+        {
+            var config = new StreamClientConfig
             {
-                var userId = GetOrCreateDemoUserId();
-                Debug.Log("Authorization credentials were not provided. Using Stream's Demo Credentials for " +
-                          userId + ".");
+                LogLevel = StreamLogLevel.Debug,
+            };
+            config.Audio.EnableRed = _enableAudioRed;
+            config.Audio.EnableDtx = _enableAudioDtx;
+            return config;
+        }
 
-                var factory = new StreamDependenciesFactory();
-                var provider = factory.CreateDemoCredentialsProvider();
-                credentials = await provider.GetDemoCredentialsAsync(userId, _environment);
+        private async Task ConnectInitialClientAsync()
+        {
+            if (_isDestroyed || Client == null)
+            {
+                return;
             }
 
-            await Client.ConnectUserAsync(credentials);
+            try
+            {
+                await ConnectClientAsync(Client);
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+            }
+        }
+
+        private async Task EnsureClientReadyForJoinAsync()
+        {
+            if (_initialConnectTask != null)
+            {
+                await _initialConnectTask;
+            }
+
+            if (_isDestroyed || Client == null)
+            {
+                throw new OperationCanceledException($"{nameof(StreamVideoManager)} was destroyed.");
+            }
+
+            if (NeedsClientRecreationForAudioConfig)
+            {
+                var hasActiveCall = _activeCall != null || Client.ActiveCall != null;
+                if (hasActiveCall)
+                {
+                    Debug.LogWarning("Cannot recreate client for updated audio config while a call is active.");
+                }
+                else
+                {
+                    await RecreateClientAsync();
+                    return;
+                }
+            }
+
+            if (_needsReconnect && !Client.IsConnected)
+            {
+                await ConnectClientAsync(Client);
+            }
+        }
+
+        private async Task RecreateClientAsync()
+        {
+            if (_isRecreatingClient)
+            {
+                throw new InvalidOperationException("Client recreation is already in progress.");
+            }
+
+            _isRecreatingClient = true;
+            try
+            {
+                var previousClient = Client;
+                var wasConnected = previousClient.IsConnected;
+
+                var selectedCamera = previousClient.VideoDeviceManager.SelectedDevice;
+                var isCameraEnabled = previousClient.VideoDeviceManager.IsEnabled;
+                var selectedMicrophone = previousClient.AudioDeviceManager.SelectedDevice;
+                var isMicrophoneEnabled = previousClient.AudioDeviceManager.IsEnabled;
+                var selectedOutputRoute = previousClient.AudioDeviceManager.SelectedOutputRoute;
+
+                previousClient.CallJoined -= OnCallStarted;
+                previousClient.CallLeft -= OnCallLeft;
+
+                try
+                {
+                    if (wasConnected)
+                    {
+                        await previousClient.DisconnectAsync();
+                    }
+                }
+                catch (Exception e)
+                {
+                    Debug.LogException(e);
+                }
+
+                previousClient.Dispose();
+
+                if (_isDestroyed)
+                {
+                    Client = null;
+                    throw new OperationCanceledException($"{nameof(StreamVideoManager)} was destroyed.");
+                }
+
+                var newClient = CreateConfiguredClient();
+                RestoreDeviceState(
+                    newClient,
+                    selectedCamera,
+                    isCameraEnabled,
+                    selectedMicrophone,
+                    isMicrophoneEnabled,
+                    selectedOutputRoute);
+
+                Client = newClient;
+                var shouldReconnect = wasConnected || _hasResolvedCredentials || _needsReconnect;
+                _needsReconnect = shouldReconnect;
+
+                ClientChanged?.Invoke(previousClient, newClient);
+
+                if (shouldReconnect)
+                {
+                    await ConnectClientAsync(newClient);
+                }
+
+                if (_isDestroyed || !ReferenceEquals(Client, newClient))
+                {
+                    throw new OperationCanceledException($"{nameof(StreamVideoManager)} was destroyed.");
+                }
+            }
+            finally
+            {
+                _isRecreatingClient = false;
+            }
+        }
+
+        private void RestoreDeviceState(
+            IStreamVideoClient newClient,
+            CameraDeviceInfo selectedCamera,
+            bool isCameraEnabled,
+            MicrophoneDeviceInfo selectedMicrophone,
+            bool isMicrophoneEnabled,
+            AudioOutputRoute selectedOutputRoute)
+        {
+            if (!selectedCamera.Equals(default))
+            {
+                var camera = ResolveDeviceForClient(newClient.VideoDeviceManager.EnumerateDevices(), selectedCamera);
+                if (_hasSenderVideoSettings)
+                {
+                    newClient.VideoDeviceManager.SelectDevice(
+                        camera,
+                        _senderVideoResolution,
+                        enable: isCameraEnabled,
+                        requestedFPS: _senderVideoFps);
+                }
+                else
+                {
+                    newClient.VideoDeviceManager.SelectDevice(camera, enable: isCameraEnabled);
+                }
+            }
+            else if (isCameraEnabled)
+            {
+                newClient.VideoDeviceManager.SetEnabled(true);
+            }
+
+            if (!selectedMicrophone.Equals(default))
+            {
+                var microphone = ResolveDeviceForClient(newClient.AudioDeviceManager.EnumerateDevices(), selectedMicrophone);
+                newClient.AudioDeviceManager.SelectDevice(microphone, enable: isMicrophoneEnabled);
+            }
+            else if (isMicrophoneEnabled)
+            {
+                newClient.AudioDeviceManager.SetEnabled(true);
+            }
+
+            if (selectedOutputRoute != AudioOutputRoute.Speaker)
+            {
+                try
+                {
+                    newClient.AudioDeviceManager.SelectOutputRoute(selectedOutputRoute);
+                }
+                catch (Exception e)
+                {
+                    Debug.LogWarning($"Failed to restore audio output route {selectedOutputRoute}: {e.Message}");
+                }
+            }
+        }
+
+        private static TDevice ResolveDeviceForClient<TDevice>(IEnumerable<TDevice> availableDevices, TDevice previousDevice)
+            where TDevice : struct
+        {
+            if (availableDevices != null)
+            {
+                foreach (var candidate in availableDevices)
+                {
+                    if (EqualityComparer<TDevice>.Default.Equals(candidate, previousDevice))
+                    {
+                        return candidate;
+                    }
+                }
+            }
+
+            return previousDevice;
+        }
+
+        private async Task ConnectClientAsync(IStreamVideoClient client)
+        {
+            if (client == null)
+            {
+                throw new InvalidOperationException($"{nameof(StreamVideoManager)} has not been initialized.");
+            }
+
+            try
+            {
+                var credentials = await ResolveCredentialsAsync();
+                if (_isDestroyed || !ReferenceEquals(Client, client))
+                {
+                    return;
+                }
+
+                await client.ConnectUserAsync(credentials);
+                _needsReconnect = false;
+            }
+            catch
+            {
+                _needsReconnect = true;
+                throw;
+            }
+        }
+
+        private async Task<AuthCredentials> ResolveCredentialsAsync()
+        {
+            if (_hasResolvedCredentials)
+            {
+                return _resolvedCredentials;
+            }
+
+            AuthCredentials credentials;
+            if (CredentialsResolver != null)
+            {
+                credentials = await CredentialsResolver();
+            }
+            else
+            {
+                credentials = new AuthCredentials(_apiKey, _userId, _userToken);
+                var credentialsEmpty = string.IsNullOrEmpty(credentials.ApiKey) &&
+                                       string.IsNullOrEmpty(credentials.UserId) &&
+                                       string.IsNullOrEmpty(credentials.UserToken);
+
+                if (credentialsEmpty)
+                {
+                    var userId = GetOrCreateDemoUserId();
+                    Debug.Log("Authorization credentials were not provided. Using Stream's Demo Credentials for " +
+                              userId + ".");
+
+                    var factory = new StreamDependenciesFactory();
+                    var provider = factory.CreateDemoCredentialsProvider();
+                    credentials = await provider.GetDemoCredentialsAsync(userId, _environment);
+                }
+            }
+
+            _resolvedCredentials = credentials;
+            _hasResolvedCredentials = true;
+            return credentials;
         }
 
         private void OnCallStarted(IStreamCall call)

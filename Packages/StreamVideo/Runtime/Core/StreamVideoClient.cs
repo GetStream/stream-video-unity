@@ -803,7 +803,7 @@ namespace StreamVideo.Core
             if (ReferenceEquals(ActiveCall, call) || CurrentOrJoiningCallCid == call.Cid)
             {
                 UntrackWatchedCall(call.Cid);
-                _stopWatchingGenerationByCid[call.Cid] = ++_stopWatchingGenerationSequence;
+                BumpStopWatchingGeneration(call.Cid);
                 return;
             }
 
@@ -815,7 +815,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            _stopWatchingGenerationByCid[call.Cid] = ++_stopWatchingGenerationSequence;
+            BumpStopWatchingGeneration(call.Cid);
             _unwatchedCallCids.Add(call.Cid);
         }
 
@@ -826,6 +826,7 @@ namespace StreamVideo.Core
             if (IsCurrentSessionCall(call))
             {
                 UntrackWatchedCall(call.Cid);
+                BumpStopWatchingGeneration(call.Cid);
             }
         }
 
@@ -1061,6 +1062,7 @@ namespace StreamVideo.Core
                 if (IsCurrentSessionCall(call))
                 {
                     UntrackWatchedCall(call.Cid);
+                    BumpStopWatchingGeneration(call.Cid);
                 }
 
                 var callState = InternalLowLevelClient.RtcSession.CallState;
@@ -1262,6 +1264,7 @@ namespace StreamVideo.Core
         {
             var cid = eventData?.Call?.Cid;
             UntrackWatchedCall(cid);
+            BumpStopWatchingGeneration(cid);
             if (IsCallEventSuppressed(cid))
             {
                 return;
@@ -1630,6 +1633,7 @@ namespace StreamVideo.Core
                 if (IsCurrentSessionCall(leavingCall))
                 {
                     UntrackWatchedCall(leavingCall.Cid);
+                    BumpStopWatchingGeneration(leavingCall.Cid);
                 }
 
                 _iosFramesAtPause = null;
@@ -1652,6 +1656,7 @@ namespace StreamVideo.Core
                 if (!string.IsNullOrEmpty(call.Cid) && IsCurrentSessionCall(call))
                 {
                     UntrackWatchedCall(call.Cid);
+                    BumpStopWatchingGeneration(call.Cid);
                     if (IsWatchSessionActive())
                     {
                         _connectionWatchedCallCids.Add(call.Cid);
@@ -1768,6 +1773,14 @@ namespace StreamVideo.Core
             => !string.IsNullOrEmpty(cid) && _stopWatchingGenerationByCid.TryGetValue(cid, out var generation)
                 ? generation
                 : 0;
+
+        private void BumpStopWatchingGeneration(string cid)
+        {
+            if (!string.IsNullOrEmpty(cid))
+            {
+                _stopWatchingGenerationByCid[cid] = ++_stopWatchingGenerationSequence;
+            }
+        }
 
         private void UntrackWatchedCall(string cid)
         {

@@ -236,11 +236,12 @@ namespace StreamVideo.Tests.Editor
 
             var participantTypes = typeof(IStreamVideoClient).Assembly
                 .GetTypes()
-                .Where(t => typeof(IStreamVideoCallParticipant).IsAssignableFrom(t))
+                .Where(t => t != typeof(IStreamVideoCallParticipant) &&
+                            typeof(IStreamVideoCallParticipant).IsAssignableFrom(t))
                 .ToList();
 
-            Assert.That(participantTypes, Is.Not.Empty,
-                "Expected participant types implementing IStreamVideoCallParticipant.");
+            Assert.That(participantTypes.Where(t => !t.IsInterface && !t.IsAbstract), Is.Not.Empty,
+                "Expected concrete participant types implementing IStreamVideoCallParticipant.");
 
             var violations = participantTypes
                 .Where(t => typeof(IHasCustomData).IsAssignableFrom(t))
@@ -293,10 +294,7 @@ namespace StreamVideo.Tests.Editor
                 .Where(t => t.IsVisible);
 
         private static bool IsForbidden(Type type)
-        {
-            var ns = type.Namespace ?? string.Empty;
-            return ForbiddenNamespacePrefixes.Any(p => ns == p || ns.StartsWith(p + "."));
-        }
+            => ForbiddenNamespacePrefixes.Any(p => IsInNamespace(type, p));
 
         private static IEnumerable<(string member, Type referenced)> VisibleSignatureTypes(Type type)
         {

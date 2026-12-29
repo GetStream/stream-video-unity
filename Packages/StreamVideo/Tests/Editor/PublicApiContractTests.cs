@@ -46,7 +46,6 @@ using StreamVideo.v1.Sfu.Models;
 using Unity.WebRTC;
 using UnityEngine;
 using UnityEngine.TestTools;
-using AudioSettings = StreamVideo.Core.Models.AudioSettings;
 using ParticipantCount = StreamVideo.Core.Models.Sfu.ParticipantCount;
 using SfuParticipant = StreamVideo.v1.Sfu.Models.Participant;
 
@@ -2082,14 +2081,8 @@ namespace StreamVideo.Tests.Editor
         [Test]
         public void When_inspecting_public_api_surface_expect_zero_leaks_and_sealed_types()
         {
-            var coreAssembly = typeof(StreamVideoClient).Assembly;
-
-            var publicLowLevelTypes = coreAssembly.GetExportedTypes()
-                .Where(t => t.Namespace != null && t.Namespace.StartsWith("StreamVideo.Core.LowLevelClient", StringComparison.Ordinal))
-                .ToList();
-            Assert.That(publicLowLevelTypes, Is.Empty,
-                "StreamVideo.Core.LowLevelClient must expose zero public types.");
-
+            // LowLevelClient namespace visibility, participant IHasCustomData absence, and SDK-owned read-only
+            // model constructor guards are enforced in PublicApiSurfaceTests as the single source of truth.
             Assert.That(typeof(StreamVideoClient).IsSealed, Is.True, "StreamVideoClient must be sealed.");
             Assert.That(typeof(StreamClientConfig).IsSealed, Is.True, "StreamClientConfig must be sealed.");
             Assert.That(typeof(StreamAudioConfig).IsSealed, Is.True, "StreamAudioConfig must be sealed.");
@@ -2125,8 +2118,6 @@ namespace StreamVideo.Tests.Editor
             Assert.That(typeof(StreamCallNotFoundException).IsPublic, Is.False,
                 "StreamCallNotFoundException must be internal.");
 
-            Assert.That(typeof(IHasCustomData).IsAssignableFrom(typeof(IStreamVideoCallParticipant)), Is.False,
-                "IStreamVideoCallParticipant must not inherit IHasCustomData.");
             Assert.That(typeof(IStreamVideoCallParticipant).GetProperty("TrackLookupPrefix"), Is.Null,
                 "IStreamVideoCallParticipant must not expose TrackLookupPrefix.");
             Assert.That(typeof(IStreamVideoCallParticipant).GetProperty(nameof(IStreamVideoCallParticipant.User)).SetMethod,
@@ -2136,8 +2127,6 @@ namespace StreamVideo.Tests.Editor
             Assert.That(typeof(IStreamVideoUser).GetProperty(nameof(IStreamVideoUser.Image)), Is.Not.Null);
             Assert.That(typeof(IStreamVideoUser).GetProperty(nameof(IStreamVideoUser.Role)), Is.Not.Null);
 
-            Assert.That(typeof(CameraDeviceInfo).GetConstructors(BindingFlags.Public | BindingFlags.Instance), Is.Empty,
-                "CameraDeviceInfo must not expose a public constructor.");
             var front = new CameraDeviceInfo("Cam 0", true, null);
             var back = new CameraDeviceInfo("Cam 0", false, null);
             Assert.That(front.Equals(back), Is.False,
@@ -2145,25 +2134,6 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(typeof(MicrophoneDeviceInfo).GetField("UseUnityAudioSystem", BindingFlags.Public | BindingFlags.Instance),
                 Is.Null, "MicrophoneDeviceInfo.UseUnityAudioSystem must not be public.");
-
-            // Server-populated models must not have public constructors.
-            var serverModels = new[]
-            {
-                typeof(AudioSettings), typeof(BackstageSettings), typeof(BroadcastSettings),
-                typeof(CallEgress), typeof(CallEgressHLS), typeof(CallEgressRTMP),
-                typeof(CustomCallEvent), typeof(CallIngress), typeof(CallIngressRTMP),
-                typeof(CallMember), typeof(CallRecording), typeof(CallSession),
-                typeof(CallSettings), typeof(GeofenceSettings), typeof(HLSSettings),
-                typeof(Reaction), typeof(RecordSettings), typeof(RingSettings),
-                typeof(ScreensharingSettings), typeof(TargetResolution),
-                typeof(TranscriptionSettings), typeof(VideoSettings), typeof(ParticipantCount),
-            };
-            foreach (var modelType in serverModels)
-            {
-                var publicCtors = modelType.GetConstructors(BindingFlags.Public | BindingFlags.Instance);
-                Assert.That(publicCtors, Is.Empty,
-                    $"{modelType.Name} must not expose a public constructor.");
-            }
         }
 
         #endregion

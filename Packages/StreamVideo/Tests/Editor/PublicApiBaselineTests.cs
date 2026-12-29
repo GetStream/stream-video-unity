@@ -86,6 +86,12 @@ namespace StreamVideo.Tests.Editor
                 typeof(FixtureEnum),
                 typeof(FixtureStruct),
                 typeof(FixtureDelegate<>),
+                typeof(FixtureRefReadOnlyDelegate),
+                typeof(FixtureInitAndRef),
+                typeof(FixtureGenericOuter<>),
+                typeof(FixtureGenericOuter<>.Inner),
+                typeof(FixtureGenericOuter<>.GenericInner<>),
+                typeof(FixtureGenericOuter<>.NestedDelegate<>),
             });
 
             Assert.That(snapshot, Does.Contain("protected FixtureBase();"),
@@ -100,6 +106,18 @@ namespace StreamVideo.Tests.Editor
                 "Protected virtual properties must be captured.");
             Assert.That(snapshot, Does.Contain("public int PublicWithProtectedSetter { get; protected set; }"),
                 "Public properties with protected setters must capture accessor visibility.");
+            Assert.That(snapshot, Does.Contain("public string PublicWithProtectedInit { get; protected init; }"),
+                "Public properties with protected init accessors must emit protected init.");
+            Assert.That(snapshot, Does.Contain("public string InitOnlyName { get; init; }"),
+                "Init-only setters must emit init instead of set.");
+            Assert.That(snapshot, Does.Contain("public ref int RefValue { get; }"),
+                "By-ref returning properties must preserve the ref modifier.");
+            Assert.That(snapshot, Does.Contain("public ref readonly int RefReadOnlyValue { get; }"),
+                "By-ref readonly returning properties must preserve the ref readonly modifier.");
+            Assert.That(snapshot, Does.Contain("public ref int GetRefValue();"),
+                "By-ref returning methods must preserve the ref modifier.");
+            Assert.That(snapshot, Does.Contain("public ref readonly int GetRefReadOnlyValue();"),
+                "By-ref readonly returning methods must preserve the ref readonly modifier.");
             Assert.That(snapshot, Does.Contain("public virtual string Format<T>(T value, out bool ok, params string[] tags) where T : struct;"),
                 "Generic methods, constraints, out, and params modifiers must be captured.");
             Assert.That(snapshot, Does.Contain("public override string Format<T>(T value, out bool ok, params string[] tags) where T : struct;"),
@@ -114,8 +132,18 @@ namespace StreamVideo.Tests.Editor
                 "Operator overloads must be captured.");
             Assert.That(snapshot, Does.Contain("public delegate void "),
                 "Delegates must be captured in normalized single-line form.");
+            Assert.That(snapshot, Does.Contain("public delegate ref readonly int StreamVideo.Tests.Editor.PublicApiBaselineTests.FixtureRefReadOnlyDelegate();"),
+                "Delegates with ref readonly returns must preserve the ref readonly modifier.");
             Assert.That(snapshot, Does.Contain("<in TInput>(TInput input);"),
                 "Delegate generic variance must be captured.");
+            Assert.That(snapshot, Does.Contain("public sealed class StreamVideo.Tests.Editor.PublicApiBaselineTests.FixtureGenericOuter<T> where T : class\n{"),
+                "Generic outer type header must include its type parameters and constraints.");
+            Assert.That(snapshot, Does.Contain("public sealed class StreamVideo.Tests.Editor.PublicApiBaselineTests.FixtureGenericOuter<T>.Inner\n{"),
+                "Nested type inside generic outer must include outer type parameters without copying outer constraints.");
+            Assert.That(snapshot, Does.Contain("public sealed class StreamVideo.Tests.Editor.PublicApiBaselineTests.FixtureGenericOuter<T>.GenericInner<U> where U : struct\n{"),
+                "Generic nested type inside generic outer must include both parameter lists and only its own constraints.");
+            Assert.That(snapshot, Does.Contain("public delegate void StreamVideo.Tests.Editor.PublicApiBaselineTests.FixtureGenericOuter<T>.NestedDelegate<in U>(T outer, U inner) where U : System.IDisposable;\n"),
+                "Nested delegate inside generic outer must include outer type parameters, own variance, and only its own constraints.");
             Assert.That(snapshot, Does.Not.Contain("InternalHelper"),
                 "Internal members must be excluded from the public API snapshot.");
             Assert.That(snapshot, Does.Not.Contain("PrivateHelper"),
@@ -201,7 +229,9 @@ namespace StreamVideo.Tests.Editor
         private static void AppendDelegateSnapshot(StringBuilder sb, Type type)
         {
             var invoke = type.GetMethod("Invoke", BindingFlags.Public | BindingFlags.Instance);
-            var returnType = invoke != null ? FormatTypeReference(invoke.ReturnType) : "void";
+            var returnType = invoke != null
+                ? FormatReturnType(invoke.ReturnParameter, invoke.ReturnType, invoke.ReturnTypeCustomAttributes)
+                : "void";
             var parameters = invoke != null ? FormatParameters(invoke) : string.Empty;
 
             sb.Append("public delegate ")
@@ -211,7 +241,7 @@ namespace StreamVideo.Tests.Editor
                 .Append('(')
                 .Append(parameters)
                 .Append(')')
-                .Append(FormatGenericConstraints(type.IsGenericTypeDefinition ? type.GetGenericArguments() : Array.Empty<Type>()))
+                .Append(FormatGenericConstraints(type.IsGenericTypeDefinition ? GetOwnGenericArguments(type) : Array.Empty<Type>()))
                 .Append(";\n");
         }
 
@@ -315,7 +345,7 @@ namespace StreamVideo.Tests.Editor
 
             if (type.IsGenericTypeDefinition)
             {
-                sb.Append(FormatGenericConstraints(type.GetGenericArguments()));
+                sb.Append(FormatGenericConstraints(GetOwnGenericArguments(type)));
             }
         }
 
@@ -481,7 +511,7 @@ namespace StreamVideo.Tests.Editor
                     }
                 }
 
-                sb.Append(FormatTypeReference(prop.PropertyType)).Append(' ');
+                sb.Append(FormatReturnType(getter?.ReturnParameter, prop.PropertyType, prop)).Append(' ');
 
                 var indexParams = prop.GetIndexParameters();
                 if (indexParams.Length > 0)
@@ -513,7 +543,7 @@ namespace StreamVideo.Tests.Editor
                         sb.Append("protected ");
                     }
 
-                    sb.Append("set; ");
+                    sb.Append(IsInitOnlySetter(setter) ? "init; " : "set; ");
                 }
 
                 sb.Append('}');
@@ -661,7 +691,8 @@ namespace StreamVideo.Tests.Editor
                 return sb.ToString();
             }
 
-            sb.Append(FormatTypeReference(method.ReturnType)).Append(' ');
+            sb.Append(FormatReturnType(method.ReturnParameter, method.ReturnType, method.ReturnTypeCustomAttributes))
+                .Append(' ');
 
             if (method.IsSpecialName && OperatorSymbols.TryGetValue(method.Name, out var opSymbol))
             {
@@ -889,21 +920,58 @@ namespace StreamVideo.Tests.Editor
 
         private static string FormatTypeDefinitionName(Type type)
         {
-            var fullName = BuildQualifiedNameWithoutGenerics(type);
             if (!type.IsGenericTypeDefinition)
             {
-                return fullName;
+                return BuildQualifiedNameWithoutGenerics(type);
             }
 
-            var ownArgs = GetOwnGenericArguments(type);
-            if (ownArgs.Length == 0)
+            var allArgs = type.GetGenericArguments();
+            var chain = new List<Type>();
+            for (var current = type; current != null; current = current.DeclaringType)
             {
-                return fullName;
+                chain.Add(current);
             }
 
-            var includeVariance = type.IsInterface || IsDelegate(type);
-            var formattedArgs = ownArgs.Select(a => FormatGenericParameterDeclaration(a, includeVariance));
-            return $"{fullName}<{string.Join(", ", formattedArgs)}>";
+            chain.Reverse();
+
+            var sb = new StringBuilder();
+            if (!string.IsNullOrEmpty(chain[0].Namespace))
+            {
+                sb.Append(chain[0].Namespace).Append('.');
+            }
+
+            var argOffset = 0;
+            for (var i = 0; i < chain.Count; i++)
+            {
+                if (i > 0)
+                {
+                    sb.Append('.');
+                }
+
+                var part = chain[i];
+                var arity = GetGenericArity(part.Name);
+                sb.Append(StripGenericArity(part.Name));
+
+                if (arity > 0 && argOffset + arity <= allArgs.Length)
+                {
+                    var includeVariance = i == chain.Count - 1 && (type.IsInterface || IsDelegate(type));
+                    sb.Append('<');
+                    for (var j = 0; j < arity; j++)
+                    {
+                        if (j > 0)
+                        {
+                            sb.Append(", ");
+                        }
+
+                        sb.Append(FormatGenericParameterDeclaration(allArgs[argOffset + j], includeVariance));
+                    }
+
+                    sb.Append('>');
+                    argOffset += arity;
+                }
+            }
+
+            return sb.ToString();
         }
 
         private static string FormatGenericParameterDeclaration(Type genericParam, bool includeVariance)
@@ -1230,8 +1298,53 @@ namespace StreamVideo.Tests.Editor
             => member.IsDefined(typeof(CompilerGeneratedAttribute), false) ||
                member.Name.StartsWith("<", StringComparison.Ordinal);
 
+        private static string FormatReturnType(
+            ParameterInfo returnParameter,
+            Type returnType,
+            ICustomAttributeProvider fallbackReadOnlyProvider = null)
+        {
+            var effectiveType = returnParameter?.ParameterType ?? returnType;
+            if (effectiveType != null && effectiveType.IsByRef)
+            {
+                var isReadOnly = HasReadOnlyAttribute(returnParameter) || HasReadOnlyAttribute(fallbackReadOnlyProvider);
+                return (isReadOnly ? "ref readonly " : "ref ") + FormatTypeReference(effectiveType.GetElementType());
+            }
+
+            return FormatTypeReference(effectiveType);
+        }
+
+        private static bool IsInitOnlySetter(MethodInfo setter)
+        {
+            var returnParam = setter?.ReturnParameter;
+            if (returnParam == null)
+            {
+                return false;
+            }
+
+            var requiredModifiers = returnParam.GetRequiredCustomModifiers();
+            if (requiredModifiers == null)
+            {
+                return false;
+            }
+
+            foreach (var modifier in requiredModifiers)
+            {
+                if (modifier.FullName == "System.Runtime.CompilerServices.IsExternalInit")
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         private static bool HasReadOnlyAttribute(ICustomAttributeProvider provider)
         {
+            if (provider == null)
+            {
+                return false;
+            }
+
             // Match by FullName because NET_4_x embeds an internal compiler-synthesized IsReadOnlyAttribute
             // while STANDARD_2_x references the one from netstandard.
             foreach (var attr in provider.GetCustomAttributes(false))
@@ -1509,6 +1622,8 @@ namespace StreamVideo.Tests.Editor
 
             public int PublicWithProtectedSetter { get; protected set; }
 
+            public string PublicWithProtectedInit { get; protected init; }
+
             public event Action Changed;
 
             public virtual string Format<T>(T value, out bool ok, params string[] tags) where T : struct
@@ -1568,6 +1683,38 @@ namespace StreamVideo.Tests.Editor
 
         private delegate void FixtureDelegate<in TInput>(TInput input);
 
+        private delegate ref readonly int FixtureRefReadOnlyDelegate();
+
+        private sealed class FixtureInitAndRef
+        {
+            public string InitOnlyName { get; init; }
+
+            public ref int RefValue => ref _value;
+
+            public ref readonly int RefReadOnlyValue => ref _value;
+
+            public ref int GetRefValue() => ref _value;
+
+            public ref readonly int GetRefReadOnlyValue() => ref _value;
+
+            private int _value = 1;
+        }
+
+        private sealed class FixtureGenericOuter<T> where T : class
+        {
+            public sealed class Inner
+            {
+                public T Value { get; }
+            }
+
+            public sealed class GenericInner<U> where U : struct
+            {
+                public U Key { get; }
+            }
+
+            public delegate void NestedDelegate<in U>(T outer, U inner) where U : IDisposable;
+        }
+
         private const string BaselineFileName = "PublicApiBaseline.txt";
 
         private static readonly Assembly[] TargetAssemblies =
@@ -1625,4 +1772,13 @@ namespace StreamVideo.Tests.Editor
         };
     }
 }
+
+#if !NET5_0_OR_GREATER
+namespace System.Runtime.CompilerServices
+{
+    internal static class IsExternalInit
+    {
+    }
+}
+#endif
 #endif

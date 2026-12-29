@@ -222,7 +222,7 @@ namespace StreamVideo.Tests.Editor
                 },
             });
 
-            var call = await env.Client.GetCallAsync(StreamCallType.Default, "call-consistency");
+            var call = (StreamCall)await env.Client.GetCallAsync(StreamCallType.Default, "call-consistency");
             Assert.That(call.Membership?.Role, Is.EqualTo("user"),
                 "Precondition: initial membership role must be user.");
             Assert.That(call.OwnCapabilities, Is.EqualTo(new[] { OwnCapability.ReadCall }),
@@ -584,6 +584,178 @@ namespace StreamVideo.Tests.Editor
                 "Remaining BlockedUserIdsChanged subscribers must still be invoked after an earlier subscriber throws.");
             Assert.That(updatedCalled, Is.True,
                 "Updated event must still fire after a BlockedUserIdsChanged subscriber throws.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_reusing_ended_call_cid_with_null_blocked_user_ids_expect_stale_blocked_ids_cleared()
+            => When_reusing_ended_call_cid_with_null_blocked_user_ids_expect_stale_blocked_ids_cleared_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_reusing_ended_call_cid_with_null_blocked_user_ids_expect_stale_blocked_ids_cleared_Async()
+        {
+            using var env = new BlockedUsersHarness("local-user");
+            await env.ConnectAsync();
+
+            // 1. Reused via GetCallAsync with newer CreatedAt and explicit null blocked_user_ids.
+            env.SetNextRawHttpResponse(
+                "{\"call\":{\"cid\":\"default:call-reuse-get\",\"id\":\"call-reuse-get\",\"type\":\"default\","
+                + "\"created_at\":\"2026-01-01T10:00:00Z\",\"blocked_user_ids\":[\"u-stale-1\",\"u-stale-2\"],\"custom\":{}}}");
+            var callGet = await env.Client.GetCallAsync(StreamCallType.Default, "call-reuse-get");
+            Assert.That(callGet.BlockedUserIds, Is.EqualTo(new[] { "u-stale-1", "u-stale-2" }),
+                "Precondition: initial call instance must have stale blocked user IDs.");
+
+            env.EnqueueRawCoordinatorMessage(
+                "{\"type\":\"call.ended\",\"call_cid\":\"default:call-reuse-get\","
+                + "\"call\":{\"cid\":\"default:call-reuse-get\",\"id\":\"call-reuse-get\",\"type\":\"default\","
+                + "\"created_at\":\"2026-01-01T10:00:00Z\",\"ended_at\":\"2026-01-01T10:10:00Z\","
+                + "\"blocked_user_ids\":null,\"custom\":{}}}");
+            env.Client.Update();
+            Assert.That(callGet.EndedAt, Is.Not.Null,
+                "Precondition: call.ended must mark the first call instance as ended.");
+            Assert.That(callGet.BlockedUserIds, Is.EqualTo(new[] { "u-stale-1", "u-stale-2" }),
+                "Precondition: call.ended with null blocked_user_ids must retain blocked IDs until a new call instance starts.");
+
+            var getSnapshots = new List<string[]>();
+            callGet.BlockedUserIdsChanged += () => getSnapshots.Add(callGet.BlockedUserIds.ToArray());
+
+            env.SetNextRawHttpResponse(
+                "{\"call\":{\"cid\":\"default:call-reuse-get\",\"id\":\"call-reuse-get\",\"type\":\"default\","
+                + "\"created_at\":\"2026-01-01T10:20:00Z\",\"blocked_user_ids\":null,\"custom\":{}}}");
+            var refetchedGet = await env.Client.GetCallAsync(StreamCallType.Default, "call-reuse-get");
+
+            Assert.That(refetchedGet, Is.SameAs(callGet),
+                "Reused CID fetch must update and return the cached call handle.");
+            Assert.That(callGet.EndedAt, Is.Null,
+                "Reused CID with newer CreatedAt must clear EndedAt.");
+            Assert.That(callGet.BlockedUserIds, Is.Empty,
+                "New call instance with null blocked_user_ids must clear stale blocked IDs from the ended call.");
+            Assert.That(getSnapshots.Count, Is.EqualTo(1),
+                "Clearing stale blocked IDs on a new call instance must fire BlockedUserIdsChanged once.");
+            Assert.That(getSnapshots[0], Is.Empty,
+                "BlockedUserIdsChanged handler must observe empty BlockedUserIds after clearing stale IDs.");
+
+            // Ending and reusing again while BlockedUserIds is already empty must not fire spuriously.
+            env.EnqueueRawCoordinatorMessage(
+                "{\"type\":\"call.ended\",\"call_cid\":\"default:call-reuse-get\","
+                + "\"call\":{\"cid\":\"default:call-reuse-get\",\"id\":\"call-reuse-get\",\"type\":\"default\","
+                + "\"created_at\":\"2026-01-01T10:20:00Z\",\"ended_at\":\"2026-01-01T10:30:00Z\","
+                + "\"blocked_user_ids\":null,\"custom\":{}}}");
+            env.Client.Update();
+            env.SetNextRawHttpResponse(
+                "{\"call\":{\"cid\":\"default:call-reuse-get\",\"id\":\"call-reuse-get\",\"type\":\"default\","
+                + "\"created_at\":\"2026-01-01T10:40:00Z\",\"blocked_user_ids\":null,\"custom\":{}}}");
+            await env.Client.GetCallAsync(StreamCallType.Default, "call-reuse-get");
+
+            Assert.That(getSnapshots.Count, Is.EqualTo(1),
+                "New call instance with null blocked_user_ids must not fire BlockedUserIdsChanged when already empty.");
+
+            // 2. Reused via GetOrCreateCallAsync with Created == true and explicit null blocked_user_ids.
+            env.SetNextRawHttpResponse(
+                "{\"created\":true,\"call\":{\"cid\":\"default:call-reuse-create\",\"id\":\"call-reuse-create\","
+                + "\"type\":\"default\",\"blocked_user_ids\":[\"u-old\"],\"custom\":{}}}");
+            var callCreate = await env.Client.GetOrCreateCallAsync(StreamCallType.Default, "call-reuse-create");
+            Assert.That(callCreate.BlockedUserIds, Is.EqualTo(new[] { "u-old" }),
+                "Precondition: initial created call must have blocked user ID u-old.");
+
+            env.EnqueueRawCoordinatorMessage(
+                "{\"type\":\"call.ended\",\"call_cid\":\"default:call-reuse-create\","
+                + "\"call\":{\"cid\":\"default:call-reuse-create\",\"id\":\"call-reuse-create\",\"type\":\"default\","
+                + "\"ended_at\":\"2026-01-01T11:10:00Z\",\"blocked_user_ids\":null,\"custom\":{}}}");
+            env.Client.Update();
+            Assert.That(callCreate.EndedAt, Is.Not.Null,
+                "Precondition: call.ended must populate EndedAt before GetOrCreateCallAsync recreates the CID.");
+            Assert.That(callCreate.BlockedUserIds, Is.EqualTo(new[] { "u-old" }),
+                "Precondition: ended call must still hold u-old before recreation.");
+
+            var createSnapshots = new List<string[]>();
+            callCreate.BlockedUserIdsChanged += () => createSnapshots.Add(callCreate.BlockedUserIds.ToArray());
+
+            env.SetNextRawHttpResponse(
+                "{\"created\":true,\"call\":{\"cid\":\"default:call-reuse-create\",\"id\":\"call-reuse-create\","
+                + "\"type\":\"default\",\"blocked_user_ids\":null,\"custom\":{}}}");
+            var recreated = await env.Client.GetOrCreateCallAsync(StreamCallType.Default, "call-reuse-create");
+
+            Assert.That(recreated, Is.SameAs(callCreate),
+                "GetOrCreateCallAsync recreating a CID must return the cached handle.");
+            Assert.That(callCreate.EndedAt, Is.Null,
+                "GetOrCreateCallAsync with Created == true must clear EndedAt.");
+            Assert.That(callCreate.BlockedUserIds, Is.Empty,
+                "GetOrCreateCallAsync creating a new call instance with null blocked_user_ids must clear stale IDs.");
+            Assert.That(createSnapshots.Count, Is.EqualTo(1),
+                "Clearing stale blocked IDs via GetOrCreateCallAsync must fire BlockedUserIdsChanged once.");
+            Assert.That(createSnapshots[0], Is.Empty,
+                "BlockedUserIdsChanged handler must observe empty BlockedUserIds after recreation.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_active_call_not_in_call_cache_expect_block_and_unblock_events_still_update_active_call()
+            => When_active_call_not_in_call_cache_expect_block_and_unblock_events_still_update_active_call_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_active_call_not_in_call_cache_expect_block_and_unblock_events_still_update_active_call_Async()
+        {
+            using var env = new BlockedUsersHarness("local-user");
+            await env.ConnectAsync();
+
+            env.SetNextGetCallResponse("default", "call-active-uncached", new List<string>());
+            var call = (StreamCall)await env.Client.GetCallAsync(StreamCallType.Default, "call-active-uncached");
+
+            env.LowLevelClient.RtcSession.ActiveCall = call;
+            try
+            {
+                env.Cache.Calls.Clear();
+                Assert.That(env.Cache.Calls.TryGet(call.Cid, out _), Is.False,
+                    "Precondition: active call must be absent from _cache.Calls.");
+
+                var changedCount = 0;
+                var updatedCount = 0;
+                call.BlockedUserIdsChanged += () => changedCount++;
+                call.Updated += () => updatedCount++;
+
+                env.EnqueueCoordinatorEvent(new BlockedUserEventInternalDTO
+                {
+                    Type = CoordinatorEventType.CallBlockedUser,
+                    CallCid = call.Cid,
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "u-active-blocked",
+                        Name = "Active Blocked",
+                        Custom = new Dictionary<string, object>(),
+                    },
+                });
+                env.Client.Update();
+
+                Assert.That(call.BlockedUserIds, Is.EqualTo(new[] { "u-active-blocked" }),
+                    "Active call must still receive call.blocked_user when absent from _cache.Calls.");
+                Assert.That(changedCount, Is.EqualTo(1),
+                    "Active call must raise BlockedUserIdsChanged on block event when absent from _cache.Calls.");
+                Assert.That(updatedCount, Is.EqualTo(1),
+                    "Active call must raise Updated on block event when absent from _cache.Calls.");
+
+                env.EnqueueCoordinatorEvent(new UnblockedUserEventInternalDTO
+                {
+                    Type = CoordinatorEventType.CallUnblockedUser,
+                    CallCid = call.Cid,
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "u-active-blocked",
+                        Name = "Active Unblocked",
+                        Custom = new Dictionary<string, object>(),
+                    },
+                });
+                env.Client.Update();
+
+                Assert.That(call.BlockedUserIds, Is.Empty,
+                    "Active call must still receive call.unblocked_user when absent from _cache.Calls.");
+                Assert.That(changedCount, Is.EqualTo(2),
+                    "Active call must raise BlockedUserIdsChanged on unblock event when absent from _cache.Calls.");
+                Assert.That(updatedCount, Is.EqualTo(2),
+                    "Active call must raise Updated on unblock event when absent from _cache.Calls.");
+            }
+            finally
+            {
+                env.LowLevelClient.RtcSession.ActiveCall = null;
+            }
         }
 
         private bool _savedIgnoreFailingMessages;

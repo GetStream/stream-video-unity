@@ -1630,7 +1630,7 @@ namespace StreamVideo.Core
                 _cache.TryCreateOrUpdate(eventData.BlockedByUser);
             }
 
-            var call = TryGetCachedCall(eventData.CallCid);
+            var call = TryGetCallForSessionUpdate(eventData.CallCid);
             call?.ApplyBlockedUser(eventData.User?.Id);
         }
 
@@ -1646,7 +1646,7 @@ namespace StreamVideo.Core
                 _cache.TryCreateOrUpdate(eventData.User);
             }
 
-            var call = TryGetCachedCall(eventData.CallCid);
+            var call = TryGetCallForSessionUpdate(eventData.CallCid);
             call?.ApplyUnblockedUser(eventData.User?.Id);
         }
 

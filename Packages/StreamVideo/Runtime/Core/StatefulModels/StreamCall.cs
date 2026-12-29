@@ -744,7 +744,7 @@ namespace StreamVideo.Core.StatefulModels
 
             JoinAheadTimeSeconds = dto.JoinAheadTimeSeconds;
             Captioning = dto.Captioning;
-            var blockedUserIdsChanged = TryUpdateBlockedUserIdsFromDto(dto.BlockedUserIds);
+            var blockedUserIdsChanged = TryUpdateBlockedUserIdsFromDto(dto.BlockedUserIds, isNewCallInstance);
             Cid = dto.Cid;
             if (dto.CreatedAt != default || isNewCallInstance)
             {
@@ -1232,11 +1232,17 @@ namespace StreamVideo.Core.StatefulModels
             NotifyUpdated();
         }
 
-        private bool TryUpdateBlockedUserIdsFromDto(List<string> dtoBlockedUserIds)
+        private bool TryUpdateBlockedUserIdsFromDto(List<string> dtoBlockedUserIds, bool isNewCallInstance)
         {
             if (dtoBlockedUserIds == null)
             {
-                return false;
+                if (!isNewCallInstance || _blockedUserIds.Count == 0)
+                {
+                    return false;
+                }
+
+                _blockedUserIds.Clear();
+                return true;
             }
 
             var deduped = new List<string>(dtoBlockedUserIds.Count);

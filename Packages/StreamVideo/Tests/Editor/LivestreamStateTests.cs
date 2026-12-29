@@ -158,6 +158,25 @@ namespace StreamVideo.Tests.Editor
                 "RecordingType must be mapped from DTO.");
             Assert.That(recording.SessionId, Is.EqualTo("session-rec-1"),
                 "SessionId must be mapped from DTO.");
+
+            var legacyRecording = CallRecording.FromDto(new CallRecordingInternalDTO
+            {
+                Filename = "legacy.mp4",
+                Url = "https://example.invalid/legacy.mp4",
+                StartTime = DateTimeOffset.Parse("2026-12-21T10:00:00Z")
+            });
+            Assert.That(legacyRecording.RecordingType, Is.EqualTo(RecordingType.Composite),
+                "CallRecording.FromDto must default missing recording_type to Composite.");
+
+            var normalizedRecording = CallRecording.FromDto(new CallRecordingInternalDTO
+            {
+                Filename = "norm.mp4",
+                Url = "https://example.invalid/norm.mp4",
+                StartTime = DateTimeOffset.Parse("2026-12-21T10:00:00Z"),
+                RecordingType = " RAW "
+            });
+            Assert.That(normalizedRecording.RecordingType, Is.EqualTo(RecordingType.Raw),
+                "CallRecording.FromDto must normalize casing and whitespace in recording_type.");
         }
 
         [Test]
@@ -180,6 +199,8 @@ namespace StreamVideo.Tests.Editor
                 "ToString must return the underlying recording type string.");
             Assert.That(default(RecordingType).ToString(), Is.EqualTo(string.Empty),
                 "Default RecordingType.ToString must return empty string rather than null.");
+            Assert.That(default(RecordingType).GetHashCode(), Is.EqualTo(0),
+                "Default RecordingType.GetHashCode must return 0 without throwing.");
             Assert.That(custom == implicitFromString, Is.True,
                 "Equality operator must match identical raw values.");
             Assert.That(custom != RecordingType.Raw, Is.True,
@@ -190,6 +211,17 @@ namespace StreamVideo.Tests.Editor
                 "Equal RecordingType values must produce identical hash codes.");
             Assert.That(implicitToString, Is.EqualTo("frame"),
                 "Implicit string conversion must return the wire value.");
+
+            Assert.That(RecordingType.FromDtoOrDefault(null), Is.EqualTo(RecordingType.Composite),
+                "FromDtoOrDefault(null) must default to Composite.");
+            Assert.That(RecordingType.FromDtoOrDefault("   "), Is.EqualTo(RecordingType.Composite),
+                "FromDtoOrDefault(whitespace) must default to Composite.");
+            Assert.That(RecordingType.FromDtoOrDefault(" RAW "), Is.EqualTo(RecordingType.Raw),
+                "FromDtoOrDefault must trim and lowercase known recording types.");
+            Assert.That(RecordingType.FromDtoOrDefault("Individual"), Is.EqualTo(RecordingType.Individual),
+                "FromDtoOrDefault must match known types case-insensitively.");
+            Assert.That(RecordingType.FromDtoOrDefault(" Frame "), Is.EqualTo(new RecordingType("frame")),
+                "FromDtoOrDefault must trim and lowercase future custom recording types.");
 
             var set = new HashSet<RecordingType> { RecordingType.Composite, new RecordingType("composite"), custom };
             Assert.That(set.Count, Is.EqualTo(2),
@@ -238,6 +270,11 @@ namespace StreamVideo.Tests.Editor
         [UnityTest]
         public IEnumerator When_concurrent_recordings_run_expect_recording_stays_true_until_last_type_stops_or_fails()
             => When_concurrent_recordings_run_expect_recording_stays_true_until_last_type_stops_or_fails_Async()
+                .RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_overlapping_same_type_egresses_or_mixed_case_events_arrive_expect_recording_tracks_each_egress()
+            => When_overlapping_same_type_egresses_or_mixed_case_events_arrive_expect_recording_tracks_each_egress_Async()
                 .RunAsIEnumerator();
 
         [UnityTest]
@@ -2767,6 +2804,95 @@ namespace StreamVideo.Tests.Editor
                 "Stopping the unknown future recording type must clear Recording.");
         }
 
+        private async Task
+            When_overlapping_same_type_egresses_or_mixed_case_events_arrive_expect_recording_tracks_each_egress_Async()
+        {
+            using var harness = new LivestreamClientHarness();
+            await harness.ConnectUserAsync("host-1", "conn-1");
+
+            var call = harness.CreateCachedCall("livestream", "rec-egress", backstage: false);
+            var now = new DateTimeOffset(2026, 12, 29, 11, 0, 0, TimeSpan.Zero);
+
+            // 1. Overlapping same-type recordings tracked independently by EgressId.
+            harness.EnqueueRecordingStartedEvent("livestream", "rec-egress", "raw", "eg-raw-1", now);
+            harness.EnqueueRecordingStartedEvent("livestream", "rec-egress", "raw", "eg-raw-2", now.AddSeconds(1));
+            harness.Client.Update();
+            Assert.That(call.Recording, Is.True, "Recording must be true when two raw egresses are running.");
+
+            harness.EnqueueRecordingStoppedEvent("livestream", "rec-egress", "raw", "eg-raw-1", now.AddSeconds(2));
+            harness.Client.Update();
+            Assert.That(call.Recording, Is.True,
+                "Stopping the first raw egress must keep Recording true while the second raw egress is active.");
+
+            // Duplicate stop for eg-raw-1 and unrelated failed egress must not clear eg-raw-2.
+            harness.EnqueueRecordingStoppedEvent("livestream", "rec-egress", "raw", "eg-raw-1", now.AddSeconds(3));
+            harness.EnqueueRecordingFailedEvent("livestream", "rec-egress", "raw", "eg-raw-99", now.AddSeconds(4));
+            harness.Client.Update();
+            Assert.That(call.Recording, Is.True,
+                "Duplicate or unrelated egress stop/fail events must not clear an active same-type egress.");
+
+            // Refresh with egress raw_recording running must preserve tracked egress IDs.
+            harness.EnqueueCallUpdatedEvent("livestream", "rec-egress", backstage: false,
+                recording: true,
+                egress: new EgressResponseInternalDTO
+                {
+                    RawRecording = new EgressRecordingResponseInternalDTO { Status = "running" }
+                });
+            harness.Client.Update();
+            Assert.That(call.Recording, Is.True, "Call refresh with raw_recording running must keep Recording true.");
+
+            harness.EnqueueRecordingStoppedEvent("livestream", "rec-egress", "raw", "eg-raw-98", now.AddSeconds(5));
+            harness.Client.Update();
+            Assert.That(call.Recording, Is.True,
+                "Unrelated egress stop after a call refresh must not clear the still-tracked active egress.");
+
+            harness.EnqueueRecordingStoppedEvent("livestream", "rec-egress", "raw", "eg-raw-2", now.AddSeconds(6));
+            harness.Client.Update();
+            Assert.That(call.Recording, Is.False,
+                "Stopping the last active raw egress must flip Recording to false.");
+
+            // 2. Optimistic StartRecordingAsync upgraded by WS started, then restart race (new start before old stop).
+            await call.StartRecordingAsync();
+            Assert.That(call.Recording, Is.True, "Optimistic StartRecordingAsync must set Recording true.");
+
+            harness.EnqueueRecordingStartedEvent("livestream", "rec-egress", "composite", "eg-comp-1",
+                now.AddSeconds(6));
+            harness.EnqueueRecordingStartedEvent("livestream", "rec-egress", "composite", "eg-comp-2",
+                now.AddSeconds(7));
+            harness.EnqueueRecordingStoppedEvent("livestream", "rec-egress", "composite", "eg-comp-1",
+                now.AddSeconds(8));
+            harness.Client.Update();
+            Assert.That(call.Recording, Is.True,
+                "Delayed stop for previous composite egress must keep Recording true while restarted egress runs.");
+
+            harness.EnqueueRecordingStoppedEvent("livestream", "rec-egress", "composite", "eg-comp-2",
+                now.AddSeconds(9));
+            harness.Client.Update();
+            Assert.That(call.Recording, Is.False,
+                "Stopping the restarted composite egress must clear Recording without leaving optimistic state behind.");
+
+            // 3. Mixed-case and whitespace recording_type values normalize consistently across start and stop.
+            CallRecordingEvent startedEvt = null;
+            CallRecordingEvent stoppedEvt = null;
+            call.RecordingStarted += evt => startedEvt = evt;
+            call.RecordingStopped += evt => stoppedEvt = evt;
+
+            harness.EnqueueRecordingStartedEvent("livestream", "rec-egress", " RAW ", "eg-case-1",
+                now.AddSeconds(10));
+            harness.Client.Update();
+            Assert.That(call.Recording, Is.True, "Mixed-case/padded raw start must set Recording true.");
+            Assert.That(startedEvt?.RecordingType, Is.EqualTo(RecordingType.Raw),
+                "Started event must normalize ' RAW ' to RecordingType.Raw.");
+
+            harness.EnqueueRecordingStoppedEvent("livestream", "rec-egress", "raw", "eg-case-1",
+                now.AddSeconds(11));
+            harness.Client.Update();
+            Assert.That(call.Recording, Is.False,
+                "Lowercase raw stop must match normalized start and clear Recording.");
+            Assert.That(stoppedEvt?.RecordingType, Is.EqualTo(RecordingType.Raw),
+                "Stopped event must report RecordingType.Raw.");
+        }
+
         private async Task When_joining_mid_recording_with_egress_status_expect_active_types_hydrated_Async()
         {
             using var harness = new LivestreamClientHarness();
@@ -2856,9 +2982,12 @@ namespace StreamVideo.Tests.Editor
             // RecordingReady with recording_type only on event wrapper (fallback).
             harness.EnqueueRecordingReadyEvent("livestream", "rec-ready-list",
                 recordingType: null, sessionId: "sess-raw-2", eventRecordingType: "raw");
+            // Legacy RecordingReady with recording_type omitted on both payload and wrapper -> defaults to Composite.
+            harness.EnqueueRecordingReadyEvent("livestream", "rec-ready-list",
+                recordingType: null, sessionId: "sess-legacy-3", eventRecordingType: null);
             harness.Client.Update();
 
-            Assert.That(received.Count, Is.EqualTo(2), "Both RecordingReady events must fire.");
+            Assert.That(received.Count, Is.EqualTo(3), "All three RecordingReady events must fire.");
             Assert.That(received[0].RecordingType, Is.EqualTo(RecordingType.Individual),
                 "RecordingReady must carry RecordingType from call_recording.");
             Assert.That(received[0].SessionId, Is.EqualTo("sess-ind-1"),
@@ -2867,8 +2996,12 @@ namespace StreamVideo.Tests.Editor
                 "RecordingReady must fall back to event-level recording_type when call_recording omits it.");
             Assert.That(received[1].SessionId, Is.EqualTo("sess-raw-2"),
                 "Second RecordingReady must carry SessionId.");
+            Assert.That(received[2].RecordingType, Is.EqualTo(RecordingType.Composite),
+                "Legacy RecordingReady without recording_type must default to Composite.");
+            Assert.That(received[2].SessionId, Is.EqualTo("sess-legacy-3"),
+                "Third RecordingReady must carry SessionId.");
 
-            // ListRecordingsAsync carries RecordingType and SessionId.
+            // ListRecordingsAsync carries RecordingType and SessionId (defaulting missing type to Composite).
             harness.SetListRecordingsResponse(new List<CallRecordingInternalDTO>
             {
                 new CallRecordingInternalDTO
@@ -2887,11 +3020,18 @@ namespace StreamVideo.Tests.Editor
                     StartTime = new DateTimeOffset(2026, 12, 29, 10, 1, 0, TimeSpan.Zero),
                     RecordingType = "raw",
                     SessionId = "sess-list-2"
+                },
+                new CallRecordingInternalDTO
+                {
+                    Filename = "legacy.mp4",
+                    Url = "https://example.invalid/legacy.mp4",
+                    StartTime = new DateTimeOffset(2026, 12, 29, 10, 2, 0, TimeSpan.Zero),
+                    SessionId = "sess-list-3"
                 }
             });
 
             var recordings = await call.ListRecordingsAsync();
-            Assert.That(recordings.Count, Is.EqualTo(2), "ListRecordingsAsync must return all recordings.");
+            Assert.That(recordings.Count, Is.EqualTo(3), "ListRecordingsAsync must return all recordings.");
             Assert.That(recordings[0].RecordingType, Is.EqualTo(RecordingType.Composite),
                 "First listed recording must expose Composite RecordingType.");
             Assert.That(recordings[0].SessionId, Is.EqualTo("sess-list-1"),
@@ -2900,6 +3040,10 @@ namespace StreamVideo.Tests.Editor
                 "Second listed recording must expose Raw RecordingType.");
             Assert.That(recordings[1].SessionId, Is.EqualTo("sess-list-2"),
                 "Second listed recording must expose SessionId.");
+            Assert.That(recordings[2].RecordingType, Is.EqualTo(RecordingType.Composite),
+                "Legacy listed recording without recording_type must default to Composite.");
+            Assert.That(recordings[2].SessionId, Is.EqualTo("sess-list-3"),
+                "Third listed recording must expose SessionId.");
         }
 
         private static StreamCall CreateCall()
@@ -3186,14 +3330,16 @@ namespace StreamVideo.Tests.Editor
 
             public void EnqueueCallUpdatedEvent(string callType, string callId, bool backstage,
                 Dictionary<string, object> custom = null, DateTimeOffset? endedAt = null,
-                DateTimeOffset createdAt = default, bool includeSession = true)
+                DateTimeOffset createdAt = default, bool includeSession = true,
+                bool recording = false, EgressResponseInternalDTO egress = null)
             {
                 var dto = new CallUpdatedEventInternalDTO
                 {
                     Type = CoordinatorEventType.CallUpdated,
                     CallCid = $"{callType}:{callId}",
                     Call = CreateCallDto(callType, callId, backstage, endedAt: endedAt, custom: custom,
-                        createdAt: createdAt, includeSession: includeSession),
+                        createdAt: createdAt, includeSession: includeSession,
+                        recording: recording, egress: egress),
                     CapabilitiesByRole = new Dictionary<string, List<string>>()
                 };
                 _wsMessages.Enqueue(Encoding.UTF8.GetBytes(_serializer.Serialize(dto)));

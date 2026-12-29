@@ -264,14 +264,14 @@ namespace StreamVideo.Core.StatefulModels
         {
             ThrowIfHandleInvalid();
             await Client.StartRecordingAsync(this);
-            ApplyRecordingStarted(RecordingType.Composite);
+            ApplyRecordingStarted(RecordingType.Composite, egressId: null);
         }
 
         public async Task StopRecordingAsync()
         {
             ThrowIfHandleInvalid();
             await Client.StopRecordingAsync(this);
-            ApplyRecordingStopped(RecordingType.Composite);
+            ApplyRecordingStopped(RecordingType.Composite, egressId: null);
         }
 
         public async Task<IReadOnlyList<CallRecording>> ListRecordingsAsync()
@@ -1264,7 +1264,7 @@ namespace StreamVideo.Core.StatefulModels
                 callRecordingStartedEvent?.EgressId,
                 callRecordingStartedEvent?.CreatedAt ?? default);
 
-            ApplyRecordingStarted(recordingType);
+            ApplyRecordingStarted(recordingType, callRecordingStartedEvent?.EgressId);
             RecordingStarted.SafeInvoke(evt, Logs);
         }
 
@@ -1277,7 +1277,7 @@ namespace StreamVideo.Core.StatefulModels
                 callRecordingStoppedEvent?.EgressId,
                 callRecordingStoppedEvent?.CreatedAt ?? default);
 
-            ApplyRecordingStopped(recordingType);
+            ApplyRecordingStopped(recordingType, callRecordingStoppedEvent?.EgressId);
             RecordingStopped.SafeInvoke(evt, Logs);
         }
 
@@ -1330,7 +1330,7 @@ namespace StreamVideo.Core.StatefulModels
                 callRecordingFailedEvent?.EgressId,
                 callRecordingFailedEvent?.CreatedAt ?? default);
 
-            ApplyRecordingStopped(recordingType);
+            ApplyRecordingStopped(recordingType, callRecordingFailedEvent?.EgressId);
             RecordingFailed.SafeInvoke(evt, Logs);
         }
 
@@ -1344,7 +1344,7 @@ namespace StreamVideo.Core.StatefulModels
         {
             if (isNewCallInstance)
             {
-                _activeRecordingTypes.Clear();
+                _activeRecordings.Clear();
             }
 
             var egress = dto.Egress;
@@ -1355,55 +1355,104 @@ namespace StreamVideo.Core.StatefulModels
 
             if (hasEgressRecordingInfo)
             {
-                _activeRecordingTypes.Clear();
-                if (IsRecordingStatusRunning(egress.CompositeRecording))
-                {
-                    _activeRecordingTypes.Add(RecordingType.Composite);
-                }
+                var compositeRunning = IsRecordingStatusRunning(egress.CompositeRecording);
+                var individualRunning = IsRecordingStatusRunning(egress.IndividualRecording);
+                var rawRunning = IsRecordingStatusRunning(egress.RawRecording);
 
-                if (IsRecordingStatusRunning(egress.IndividualRecording))
-                {
-                    _activeRecordingTypes.Add(RecordingType.Individual);
-                }
+                SyncHydratedRecordingType(RecordingType.Composite, compositeRunning);
+                SyncHydratedRecordingType(RecordingType.Individual, individualRunning);
+                SyncHydratedRecordingType(RecordingType.Raw, rawRunning);
 
-                if (IsRecordingStatusRunning(egress.RawRecording))
+                if (!dto.Recording && !compositeRunning && !individualRunning && !rawRunning)
                 {
-                    _activeRecordingTypes.Add(RecordingType.Raw);
+                    _activeRecordings.Clear();
                 }
             }
             else if (dto.Recording)
             {
-                if (_activeRecordingTypes.Count == 0)
+                if (_activeRecordings.Count == 0)
                 {
-                    _activeRecordingTypes.Add(RecordingType.Composite);
+                    SyncHydratedRecordingType(RecordingType.Composite, true);
                 }
             }
             else
             {
-                _activeRecordingTypes.Clear();
+                _activeRecordings.Clear();
             }
 
-            Recording = _activeRecordingTypes.Count > 0;
+            Recording = _activeRecordings.Count > 0;
+        }
+
+        private void SyncHydratedRecordingType(RecordingType recordingType, bool isRunning)
+        {
+            if (isRunning)
+            {
+                if (!_activeRecordings.ContainsKey(recordingType))
+                {
+                    _activeRecordings[recordingType] = new ActiveRecordingState { HasUntracked = true };
+                }
+            }
+            else
+            {
+                _activeRecordings.Remove(recordingType);
+            }
         }
 
         private static bool IsRecordingStatusRunning(EgressRecordingResponseInternalDTO recording)
             => recording != null && string.Equals(recording.Status, "running", StringComparison.OrdinalIgnoreCase);
 
-        private void ApplyRecordingStarted(RecordingType recordingType)
+        private void ApplyRecordingStarted(RecordingType recordingType, string egressId)
         {
-            _activeRecordingTypes.Add(recordingType);
+            if (!_activeRecordings.TryGetValue(recordingType, out var state))
+            {
+                state = new ActiveRecordingState();
+                _activeRecordings[recordingType] = state;
+            }
+
+            if (!string.IsNullOrWhiteSpace(egressId))
+            {
+                state.EgressIds.Add(egressId.Trim());
+                state.HasUntracked = false;
+            }
+            else if (state.EgressIds.Count == 0)
+            {
+                state.HasUntracked = true;
+            }
+
             UpdateRecordingFlag();
         }
 
-        private void ApplyRecordingStopped(RecordingType recordingType)
+        private void ApplyRecordingStopped(RecordingType recordingType, string egressId)
         {
-            _activeRecordingTypes.Remove(recordingType);
+            if (!_activeRecordings.TryGetValue(recordingType, out var state))
+            {
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(egressId))
+            {
+                _activeRecordings.Remove(recordingType);
+            }
+            else
+            {
+                var normalizedEgressId = egressId.Trim();
+                if (!state.EgressIds.Remove(normalizedEgressId) && state.HasUntracked)
+                {
+                    state.HasUntracked = false;
+                }
+
+                if (!state.IsActive)
+                {
+                    _activeRecordings.Remove(recordingType);
+                }
+            }
+
             UpdateRecordingFlag();
         }
 
         private void UpdateRecordingFlag()
         {
-            var recording = _activeRecordingTypes.Count > 0;
+            var recording = _activeRecordings.Count > 0;
             if (Recording == recording)
             {
                 return;
@@ -1457,9 +1506,17 @@ namespace StreamVideo.Core.StatefulModels
 
         #region State
 
+        private sealed class ActiveRecordingState
+        {
+            public HashSet<string> EgressIds { get; } = new HashSet<string>(StringComparer.Ordinal);
+            public bool HasUntracked { get; set; }
+            public bool IsActive => HasUntracked || EgressIds.Count > 0;
+        }
+
         //StreamTodo: is this always in sync with _blockedUsers? 
         private readonly List<string> _blockedUserIds = new List<string>();
-        private readonly HashSet<RecordingType> _activeRecordingTypes = new HashSet<RecordingType>();
+        private readonly Dictionary<RecordingType, ActiveRecordingState> _activeRecordings =
+            new Dictionary<RecordingType, ActiveRecordingState>();
 
         // Below is not part of call response
 

@@ -36,7 +36,25 @@ namespace StreamVideo.Core.Models
         public static implicit operator string(RecordingType type) => type._value;
 
         internal static RecordingType FromDtoOrDefault(string value)
-            => string.IsNullOrWhiteSpace(value) ? Composite : new RecordingType(value);
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return Composite;
+            }
+
+            var normalized = value.Trim().ToLowerInvariant();
+            switch (normalized)
+            {
+                case "composite":
+                    return Composite;
+                case "individual":
+                    return Individual;
+                case "raw":
+                    return Raw;
+                default:
+                    return new RecordingType(normalized);
+            }
+        }
 
         private readonly string _value;
     }

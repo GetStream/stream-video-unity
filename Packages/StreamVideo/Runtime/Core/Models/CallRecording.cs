@@ -43,9 +43,7 @@ namespace StreamVideo.Core.Models
                 Url = dto.Url,
                 StartTime = dto.StartTime,
                 EndTime = dto.EndTime,
-                RecordingType = string.IsNullOrWhiteSpace(rawRecordingType)
-                    ? default(RecordingType)
-                    : new RecordingType(rawRecordingType),
+                RecordingType = RecordingType.FromDtoOrDefault(rawRecordingType),
                 SessionId = dto.SessionId
             };
         }

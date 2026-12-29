@@ -189,6 +189,13 @@ namespace StreamVideo.Core
                 ThrowIfSessionSuperseded(sessionGeneration);
             }
 
+            if (callData?.Call != null &&
+                TryGetCachedCallIfWatchSuperseded(callData.Call.Cid, requestCid, stopWatchingGenerationBefore,
+                    out var existingCall))
+            {
+                return existingCall;
+            }
+
             var call = _cache.TryCreateOrUpdate(callData);
             if (IsWatchSessionActive() &&
                 GetStopWatchingGeneration(call?.Cid ?? requestCid) == stopWatchingGenerationBefore)
@@ -237,6 +244,13 @@ namespace StreamVideo.Core
             }
 
             //StreamTodo: what if null?
+            if (callData?.Call != null &&
+                TryGetCachedCallIfWatchSuperseded(callData.Call.Cid, requestCid, stopWatchingGenerationBefore,
+                    out var existingCall))
+            {
+                return existingCall;
+            }
+
             var call = _cache.TryCreateOrUpdate(callData);
             if (IsWatchSessionActive() &&
                 GetStopWatchingGeneration(call?.Cid ?? requestCid) == stopWatchingGenerationBefore)
@@ -1717,7 +1731,9 @@ namespace StreamVideo.Core
 
             if (call.EndedAt.HasValue)
             {
+                _unwatchedCallCids.Remove(call.Cid);
                 _watchedCalls.Remove(call.Cid);
+                BumpStopWatchingGeneration(call.Cid);
                 return;
             }
 
@@ -1780,6 +1796,23 @@ namespace StreamVideo.Core
             {
                 _stopWatchingGenerationByCid[cid] = ++_stopWatchingGenerationSequence;
             }
+        }
+
+        private bool TryGetCachedCallIfWatchSuperseded(string responseCid, string requestCid,
+            int stopWatchingGenerationBefore, out StreamCall cachedCall)
+        {
+            var callCid = !string.IsNullOrEmpty(responseCid) ? responseCid : requestCid;
+            if (GetStopWatchingGeneration(callCid) != stopWatchingGenerationBefore)
+            {
+                cachedCall = TryGetCachedCall(callCid);
+                if (cachedCall != null)
+                {
+                    return true;
+                }
+            }
+
+            cachedCall = null;
+            return false;
         }
 
         private void UntrackWatchedCall(string cid)
@@ -1976,6 +2009,7 @@ namespace StreamVideo.Core
             if (call.EndedAt.HasValue)
             {
                 UntrackWatchedCall(cid);
+                BumpStopWatchingGeneration(cid);
             }
             else
             {

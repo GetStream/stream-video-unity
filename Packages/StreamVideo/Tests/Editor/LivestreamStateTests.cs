@@ -190,27 +190,54 @@ namespace StreamVideo.Tests.Editor
                 "Raw must use wire value 'raw'.");
 
             var custom = new RecordingType("frame");
-            RecordingType implicitFromString = "frame";
+            var normalizedCustom = new RecordingType(" Frame ");
             string implicitToString = custom;
 
             Assert.That(custom.Value, Is.EqualTo("frame"),
-                "Custom future recording type must preserve its raw wire value.");
+                "Custom future recording type must preserve its normalized wire value.");
+            Assert.That(normalizedCustom.Value, Is.EqualTo("frame"),
+                "RecordingType constructor must trim and lowercase values.");
             Assert.That(custom.ToString(), Is.EqualTo("frame"),
                 "ToString must return the underlying recording type string.");
+            Assert.That(default(RecordingType).Value, Is.Null,
+                "Default RecordingType.Value must be null.");
             Assert.That(default(RecordingType).ToString(), Is.EqualTo(string.Empty),
                 "Default RecordingType.ToString must return empty string rather than null.");
             Assert.That(default(RecordingType).GetHashCode(), Is.EqualTo(0),
                 "Default RecordingType.GetHashCode must return 0 without throwing.");
-            Assert.That(custom == implicitFromString, Is.True,
-                "Equality operator must match identical raw values.");
+            Assert.That(default(RecordingType).Equals(default(RecordingType)), Is.True,
+                "Default RecordingType must equal another default RecordingType.");
+            Assert.That(default(RecordingType) != RecordingType.Composite, Is.True,
+                "Default RecordingType must not equal Composite.");
+            Assert.That(custom == normalizedCustom, Is.True,
+                "Equality operator must match normalized values constructed with differing case/whitespace.");
+            Assert.That(new RecordingType(" RAW ") == RecordingType.Raw, Is.True,
+                "Constructor normalization must match predefined RecordingType constants.");
             Assert.That(custom != RecordingType.Raw, Is.True,
                 "Inequality operator must distinguish different values.");
-            Assert.That(custom.Equals((object)implicitFromString), Is.True,
+            Assert.That(custom == "frame", Is.True,
+                "Comparing RecordingType with string via == must compile unambiguously and match wire value.");
+            Assert.That(custom != "raw", Is.True,
+                "Comparing RecordingType with string via != must compile unambiguously and distinguish values.");
+            Assert.That(custom.Equals((object)normalizedCustom), Is.True,
                 "Object Equals must match boxed identical RecordingType.");
-            Assert.That(custom.GetHashCode(), Is.EqualTo(implicitFromString.GetHashCode()),
+            Assert.That(custom.GetHashCode(), Is.EqualTo(normalizedCustom.GetHashCode()),
                 "Equal RecordingType values must produce identical hash codes.");
             Assert.That(implicitToString, Is.EqualTo("frame"),
                 "Implicit string conversion must return the wire value.");
+
+            var nullError = Assert.Throws<ArgumentException>(() => new RecordingType(null),
+                "RecordingType constructor must reject null with ArgumentException.");
+            Assert.That(nullError.ParamName, Is.EqualTo("value"),
+                "ArgumentException.ParamName must be nameof(value) for null input.");
+            var emptyError = Assert.Throws<ArgumentException>(() => new RecordingType(string.Empty),
+                "RecordingType constructor must reject empty string with ArgumentException.");
+            Assert.That(emptyError.ParamName, Is.EqualTo("value"),
+                "ArgumentException.ParamName must be nameof(value) for empty input.");
+            var whitespaceError = Assert.Throws<ArgumentException>(() => new RecordingType("   "),
+                "RecordingType constructor must reject whitespace with ArgumentException.");
+            Assert.That(whitespaceError.ParamName, Is.EqualTo("value"),
+                "ArgumentException.ParamName must be nameof(value) for whitespace input.");
 
             Assert.That(RecordingType.FromDtoOrDefault(null), Is.EqualTo(RecordingType.Composite),
                 "FromDtoOrDefault(null) must default to Composite.");
@@ -223,7 +250,7 @@ namespace StreamVideo.Tests.Editor
             Assert.That(RecordingType.FromDtoOrDefault(" Frame "), Is.EqualTo(new RecordingType("frame")),
                 "FromDtoOrDefault must trim and lowercase future custom recording types.");
 
-            var set = new HashSet<RecordingType> { RecordingType.Composite, new RecordingType("composite"), custom };
+            var set = new HashSet<RecordingType> { RecordingType.Composite, new RecordingType(" COMPOSITE "), custom };
             Assert.That(set.Count, Is.EqualTo(2),
                 "HashSet<RecordingType> must deduplicate equal RecordingType values.");
         }
@@ -280,6 +307,11 @@ namespace StreamVideo.Tests.Editor
         [UnityTest]
         public IEnumerator When_joining_mid_recording_with_egress_status_expect_active_types_hydrated()
             => When_joining_mid_recording_with_egress_status_expect_active_types_hydrated_Async().RunAsIEnumerator();
+
+        [UnityTest]
+        public IEnumerator When_hydrating_recording_true_with_non_running_egress_expect_recording_preserved_until_cleared()
+            => When_hydrating_recording_true_with_non_running_egress_expect_recording_preserved_until_cleared_Async()
+                .RunAsIEnumerator();
 
         [UnityTest]
         public IEnumerator When_calling_start_and_stop_recording_async_expect_only_composite_updated_optimistically()
@@ -2940,6 +2972,81 @@ namespace StreamVideo.Tests.Editor
             harness.Client.Update();
             Assert.That(callFallback.Recording, Is.False,
                 "Stopping composite must clear fallback-hydrated Composite recording.");
+        }
+
+        private async Task
+            When_hydrating_recording_true_with_non_running_egress_expect_recording_preserved_until_cleared_Async()
+        {
+            using var harness = new LivestreamClientHarness();
+            await harness.ConnectUserAsync("viewer-1", "conn-1");
+            var now = new DateTimeOffset(2026, 12, 29, 12, 0, 0, TimeSpan.Zero);
+
+            // 1. Transitional status (e.g. "starting") alongside dto.Recording == true must preserve Recording == true,
+            //    and a subsequent WS recording_started + recording_stopped with an egress ID must clear cleanly.
+            var callStarting = harness.CreateCachedCall("livestream", "mid-rec-starting", backstage: false,
+                recording: true,
+                egress: new EgressResponseInternalDTO
+                {
+                    CompositeRecording = new EgressRecordingResponseInternalDTO { Status = "starting" }
+                });
+            Assert.That(callStarting.Recording, Is.True,
+                "Hydrating dto.Recording == true with transitional non-running egress status must keep Recording true.");
+
+            harness.EnqueueRecordingStartedEvent("livestream", "mid-rec-starting", "composite", "eg-start-1", now);
+            harness.Client.Update();
+            Assert.That(callStarting.Recording, Is.True,
+                "Promoting hydrated Composite recording to a concrete egress ID must keep Recording true.");
+
+            harness.EnqueueRecordingStoppedEvent("livestream", "mid-rec-starting", "composite", "eg-start-1",
+                now.AddSeconds(1));
+            harness.Client.Update();
+            Assert.That(callStarting.Recording, Is.False,
+                "Stopping the promoted egress ID must clear Recording without leaving hydrated state stuck true.");
+
+            // 2. Non-running egress sub-object alongside dto.Recording == true (e.g. another backend type such as
+            //    frame recording is active) must preserve Recording == true until dto.Recording flips false.
+            var callOtherType = harness.CreateCachedCall("livestream", "mid-rec-other-type", backstage: false,
+                recording: true,
+                egress: new EgressResponseInternalDTO
+                {
+                    CompositeRecording = new EgressRecordingResponseInternalDTO { Status = "stopped" }
+                });
+            Assert.That(callOtherType.Recording, Is.True,
+                "Hydrating dto.Recording == true with stopped known egress sub-objects must keep Recording true.");
+
+            harness.EnqueueCallUpdatedEvent("livestream", "mid-rec-other-type", backstage: false,
+                recording: false,
+                egress: new EgressResponseInternalDTO
+                {
+                    CompositeRecording = new EgressRecordingResponseInternalDTO { Status = "stopped" }
+                });
+            harness.Client.Update();
+            Assert.That(callOtherType.Recording, Is.False,
+                "Refreshing with dto.Recording == false and no running egress must clear fallback Recording state.");
+
+            // 3. Refresh with stopped known egress sub-objects while a custom recording type is already tracked
+            //    must keep that custom type intact without adding a phantom Composite fallback.
+            var callCustom = harness.CreateCachedCall("livestream", "mid-rec-custom-refresh", backstage: false);
+            harness.EnqueueRecordingStartedEvent("livestream", "mid-rec-custom-refresh", "frame", "eg-frame-1", now);
+            harness.Client.Update();
+            Assert.That(callCustom.Recording, Is.True,
+                "Precondition: custom frame recording must set Recording true.");
+
+            harness.EnqueueCallUpdatedEvent("livestream", "mid-rec-custom-refresh", backstage: false,
+                recording: true,
+                egress: new EgressResponseInternalDTO
+                {
+                    CompositeRecording = new EgressRecordingResponseInternalDTO { Status = "stopped" }
+                });
+            harness.Client.Update();
+            Assert.That(callCustom.Recording, Is.True,
+                "Call refresh with stopped composite egress and dto.Recording == true must keep active custom type.");
+
+            harness.EnqueueRecordingStoppedEvent("livestream", "mid-rec-custom-refresh", "frame", "eg-frame-1",
+                now.AddSeconds(2));
+            harness.Client.Update();
+            Assert.That(callCustom.Recording, Is.False,
+                "Stopping the custom frame recording must clear Recording cleanly without phantom Composite fallback.");
         }
 
         private async Task When_calling_start_and_stop_recording_async_expect_only_composite_updated_optimistically_Async()

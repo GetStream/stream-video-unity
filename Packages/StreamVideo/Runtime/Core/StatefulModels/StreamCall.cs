@@ -1367,6 +1367,10 @@ namespace StreamVideo.Core.StatefulModels
                 {
                     _activeRecordings.Clear();
                 }
+                else if (dto.Recording && _activeRecordings.Count == 0)
+                {
+                    SyncHydratedRecordingType(RecordingType.Composite, true);
+                }
             }
             else if (dto.Recording)
             {
@@ -1412,6 +1416,11 @@ namespace StreamVideo.Core.StatefulModels
             if (!string.IsNullOrWhiteSpace(egressId))
             {
                 state.EgressIds.Add(egressId.Trim());
+                // Promote any untracked/hydrated marker for this type to the concrete egress ID.
+                // An HTTP GetCallAsync response hydrating HasUntracked = true can arrive right before
+                // the WebSocket call.recording_started(egressId) for that same recording; preserving
+                // HasUntracked alongside egressId would permanently stick Recording == true after
+                // call.recording_stopped(egressId).
                 state.HasUntracked = false;
             }
             else if (state.EgressIds.Count == 0)

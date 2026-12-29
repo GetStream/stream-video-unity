@@ -14,7 +14,15 @@ namespace StreamVideo.Core.Models
 
         public RecordingType(string value)
         {
-            _value = value;
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                throw new ArgumentException(
+                    $"{nameof(value)} cannot be null or whitespace. Use predefined recording types: " +
+                    $"{nameof(Composite)}, {nameof(Individual)}, {nameof(Raw)}, or a non-empty recording type string.",
+                    nameof(value));
+            }
+
+            _value = value.Trim().ToLowerInvariant();
         }
 
         public string Value => _value;
@@ -30,8 +38,6 @@ namespace StreamVideo.Core.Models
         public static bool operator ==(RecordingType left, RecordingType right) => left.Equals(right);
 
         public static bool operator !=(RecordingType left, RecordingType right) => !left.Equals(right);
-
-        public static implicit operator RecordingType(string value) => new RecordingType(value);
 
         public static implicit operator string(RecordingType type) => type._value;
 

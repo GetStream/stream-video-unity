@@ -354,6 +354,19 @@ namespace StreamVideo.Core
         internal bool IosAudioDeviceRestartRequestedForTests { get; set; }
 
         /// <summary>
+        /// Editor tests set this to simulate an iOS audio interruption that began without
+        /// a matching interruption-ended notification. Consumed only on resume.
+        /// </summary>
+        internal bool IosAudioInterruptionPendingForTests { get; set; }
+
+        /// <summary>
+        /// Editor tests set this to simulate <see cref="IOSAudioManager.IsAudioSessionReadyForWebRTC"/>
+        /// off the iOS player (e.g. <c>false</c> when Unity FMOD clobbered <c>AVAudioSession</c>).
+        /// When <c>null</c>, non-iOS targets treat the session as ready.
+        /// </summary>
+        internal bool? IosAudioSessionReadyForTests { get; set; }
+
+        /// <summary>
         /// Restarts capture and playback after an iOS interruption or media services reset,
         /// then checks that the audio device is running after each restart and restarts again
         /// a bounded number of times when it is not.
@@ -423,6 +436,27 @@ namespace StreamVideo.Core
             return IOSAudioManager.IsSupported && IOSAudioManager.ConsumeAudioDeviceRestartRequest();
         }
 
+        private bool ConsumeIosAudioInterruptionPending()
+        {
+            if (IosAudioInterruptionPendingForTests)
+            {
+                IosAudioInterruptionPendingForTests = false;
+                return true;
+            }
+
+            return IOSAudioManager.IsSupported && IOSAudioManager.ConsumeAudioInterruptionPending();
+        }
+
+        private bool IsIosAudioSessionReadyForWebRTC()
+        {
+            if (IosAudioSessionReadyForTests.HasValue)
+            {
+                return IosAudioSessionReadyForTests.Value;
+            }
+
+            return !IOSAudioManager.IsSupported || IOSAudioManager.IsAudioSessionReadyForWebRTC;
+        }
+
         private void BeginAudioDeviceCheck(float unscaledNow)
         {
             _audioDeviceRestartAttempts = 0;
@@ -479,8 +513,18 @@ namespace StreamVideo.Core
                     && rtcSession.TryGetNativeAudioFramesPlayed(out var framesNow)
                     && framesNow > _iosFramesAtPause.Value;
                 _iosFramesAtPause = null;
-                if (ConsumeIosAudioDeviceRestartRequest() || !audioContinued)
+                var restartRequested = ConsumeIosAudioDeviceRestartRequest();
+                var interruptedWhileBackgrounded = ConsumeIosAudioInterruptionPending();
+                var hasActiveNativeAudio = rtcSession.HasActiveNativeAudio;
+                var sessionClobbered = hasActiveNativeAudio && !IsIosAudioSessionReadyForWebRTC();
+
+                if (hasActiveNativeAudio
+                    && (restartRequested || interruptedWhileBackgrounded || !audioContinued || sessionClobbered))
                 {
+                    _logs.Info(
+                        $"Restarting audio devices on resume (restartRequested={restartRequested}, "
+                        + $"interrupted={interruptedWhileBackgrounded}, audioContinued={audioContinued}, "
+                        + $"sessionClobbered={sessionClobbered}).");
                     rtcSession.RestartAudioDevicesAfterResume();
                 }
 

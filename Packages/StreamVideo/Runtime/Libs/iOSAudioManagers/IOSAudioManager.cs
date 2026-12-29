@@ -44,6 +44,12 @@ namespace StreamVideo.Libs.iOSAudioManagers
         private static extern int _StreamConsumeAudioDeviceRestartRequest();
 
         [DllImport("__Internal")]
+        private static extern int _StreamConsumeAudioInterruptionPending();
+
+        [DllImport("__Internal")]
+        private static extern int _StreamIsAudioSessionReadyForWebRTC();
+
+        [DllImport("__Internal")]
         private static extern void _StreamSetOutputRoute(int route);
 
         [DllImport("__Internal")]
@@ -196,6 +202,40 @@ namespace StreamVideo.Libs.iOSAudioManagers
 #else
             throw NotSupported(nameof(ConsumeAudioDeviceRestartRequest));
 #endif
+        }
+
+        /// <summary>
+        /// <c>true</c> once if an iOS audio interruption began while a call was configured
+        /// and has not yet been cleared by interruption-ended, reconfigure, or deconfigure.
+        /// Consume only on foreground resume (<c>OnApplicationPause(false)</c>), never during
+        /// foreground <c>Update()</c>, so active foreground interruptions are not preempted.
+        /// </summary>
+        /// <exception cref="PlatformNotSupportedException">Thrown on non-iOS targets.</exception>
+        public static bool ConsumeAudioInterruptionPending()
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            return _StreamConsumeAudioInterruptionPending() == 1;
+#else
+            throw NotSupported(nameof(ConsumeAudioInterruptionPending));
+#endif
+        }
+
+        /// <summary>
+        /// <c>true</c> when the iOS <c>AVAudioSession</c> is currently configured and healthy
+        /// for WebRTC VoiceProcessingIO (<c>PlayAndRecord</c>, <c>VideoChat</c>/<c>VoiceChat</c>,
+        /// and expected I/O buffer / sample rate on non-Bluetooth-voice routes).
+        /// </summary>
+        /// <exception cref="PlatformNotSupportedException">Thrown on non-iOS targets.</exception>
+        public static bool IsAudioSessionReadyForWebRTC
+        {
+            get
+            {
+#if UNITY_IOS && !UNITY_EDITOR
+                return _StreamIsAudioSessionReadyForWebRTC() == 1;
+#else
+                throw NotSupported(nameof(IsAudioSessionReadyForWebRTC));
+#endif
+            }
         }
 
         /// <summary>

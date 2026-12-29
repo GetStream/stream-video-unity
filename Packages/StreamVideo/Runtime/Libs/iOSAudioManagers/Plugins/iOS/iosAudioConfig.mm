@@ -15,6 +15,13 @@ static BOOL s_streamSessionConfigured = NO;
 // not start it again. Set on the main queue, consumed by C# on the main thread.
 static BOOL s_streamAudioDeviceRestartRequested = NO;
 
+// iOS frequently posts InterruptionBegan when another app (e.g. YouTube) takes audio
+// while backgrounded, then omits InterruptionEnded when the user returns. Tracked
+// separately from s_streamAudioDeviceRestartRequested and consumed only on
+// OnApplicationPause(false) so Update() never steals audio during a foreground
+// interruption (such as Siri or an incoming phone call banner).
+static BOOL s_streamAudioInterrupted = NO;
+
 // Matches StreamVideo.Core.DeviceManagers.AudioOutputRoute.
 static const int kStreamOutputRouteSpeaker = 0;
 static const int kStreamOutputRouteEarpiece = 1;
@@ -73,6 +80,29 @@ static BOOL StreamPortIsHeadset(NSString *portType) {
         || [portType isEqualToString:AVAudioSessionPortBluetoothHFP]
         || [portType isEqualToString:AVAudioSessionPortBluetoothLE]
         || [portType isEqualToString:AVAudioSessionPortUSBAudio];
+}
+
+static BOOL StreamPortIsBluetoothVoice(NSString *portType) {
+    if (portType == nil) {
+        return NO;
+    }
+    return [portType isEqualToString:AVAudioSessionPortBluetoothHFP]
+        || [portType isEqualToString:AVAudioSessionPortBluetoothLE];
+}
+
+static BOOL StreamIsCurrentRouteBluetoothVoice(AVAudioSession *audioSession) {
+    AVAudioSessionRouteDescription *route = audioSession.currentRoute;
+    for (AVAudioSessionPortDescription *output in route.outputs) {
+        if (StreamPortIsBluetoothVoice(output.portType)) {
+            return YES;
+        }
+    }
+    for (AVAudioSessionPortDescription *input in route.inputs) {
+        if (StreamPortIsBluetoothVoice(input.portType)) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 static BOOL StreamIsHeadsetAttached() {
@@ -278,6 +308,7 @@ static BOOL StreamActivateAudioSession() {
 // value if another component locked the session first (see Configure log line).
 static const double kStreamPreferredIOBufferDuration = 0.010;
 static const double kStreamPreferredSampleRate       = 48000.0;
+static const double kStreamMinBuiltInSampleRate      = 44100.0;
 
 static void StreamApplyPreferredIOParams() {
     AVAudioSession *audioSession = [AVAudioSession sharedInstance];
@@ -292,6 +323,16 @@ static void StreamApplyPreferredIOParams() {
     if (![audioSession setPreferredIOBufferDuration:kStreamPreferredIOBufferDuration error:&error]) {
         NSLog(@"[StreamVideo iOS Audio] setPreferredIOBufferDuration(%.3f) failed: %@",
               kStreamPreferredIOBufferDuration, error);
+    }
+}
+
+static void StreamRestorePreferredIOParamsIfDrifted(AVAudioSession *audioSession) {
+    if (StreamIsCurrentRouteBluetoothVoice(audioSession)) {
+        return;
+    }
+    if (audioSession.IOBufferDuration > kStreamPreferredIOBufferDuration * 2.0 ||
+        audioSession.sampleRate < kStreamMinBuiltInSampleRate) {
+        StreamApplyPreferredIOParams();
     }
 }
 
@@ -346,7 +387,18 @@ static void StreamEnsureNotificationObserversInstalled() {
                   suspended ? @" while suspended" : @"",
                   s_streamSessionConfigured ? @"YES" : @"NO");
 
-            if ((type == AVAudioSessionInterruptionTypeEnded || suspended) && s_streamSessionConfigured) {
+            if (!s_streamSessionConfigured) {
+                return;
+            }
+
+            if (type == AVAudioSessionInterruptionTypeBegan && !suspended) {
+                s_streamAudioInterrupted = YES;
+                s_streamAudioDeviceRestartRequested = NO;
+                return;
+            }
+
+            if (type == AVAudioSessionInterruptionTypeEnded || suspended) {
+                s_streamAudioInterrupted = NO;
                 BOOL ok = StreamReapplySession();
                 if (!ok) {
                     NSLog(@"[StreamVideo iOS Audio] Failed to reapply session after interruption");
@@ -362,6 +414,7 @@ static void StreamEnsureNotificationObserversInstalled() {
             NSLog(@"[StreamVideo iOS Audio] mediaServicesWereReset (sessionConfigured=%@)",
                   s_streamSessionConfigured ? @"YES" : @"NO");
             if (s_streamSessionConfigured) {
+                s_streamAudioInterrupted = NO;
                 BOOL ok = StreamReapplySession();
                 if (!ok) {
                     NSLog(@"[StreamVideo iOS Audio] Failed to reapply session after media services reset");
@@ -435,6 +488,7 @@ int _StreamConfigureAudioSessionForWebRTC() {
     // Mark intent BEFORE applying so observers triggered by a concurrent system
     // event reapply rather than skip.
     s_streamSessionConfigured = YES;
+    s_streamAudioInterrupted = NO;
 
     BOOL ok = StreamReapplySession();
 
@@ -487,6 +541,7 @@ void _StreamDeconfigureAudioSession() {
     // Clear intent first so observers don't reapply during teardown.
     s_streamSessionConfigured = NO;
     s_streamAudioDeviceRestartRequested = NO;
+    s_streamAudioInterrupted = NO;
     s_streamObservedOutputRoute = -1;
     s_streamActiveOutputRouteChanged = NO;
     if (!s_streamOutputRouteExplicit) {
@@ -508,6 +563,16 @@ int _StreamConsumeAudioDeviceRestartRequest() {
     return requested ? 1 : 0;
 }
 
+// Returns 1 once if an audio interruption began while a call was configured and has
+// not yet been cleared by interruption-ended, reconfigure, or deconfigure.
+// Consume ONLY on OnApplicationPause(false), never during foreground Update(), so
+// active foreground interruptions (Siri, incoming phone call banner) are not preempted.
+int _StreamConsumeAudioInterruptionPending() {
+    BOOL interrupted = s_streamAudioInterrupted;
+    s_streamAudioInterrupted = NO;
+    return interrupted ? 1 : 0;
+}
+
 void _StreamSetOutputRoute(int route) {
     if (route != kStreamOutputRouteSpeaker &&
         route != kStreamOutputRouteEarpiece &&
@@ -525,9 +590,12 @@ void _StreamSetOutputRoute(int route) {
         StreamApplyVideoChatCategory();
         StreamApplyStoredOutputRoute();
         AVAudioSession *audioSession = [AVAudioSession sharedInstance];
-        NSLog(@"[StreamVideo iOS Audio] SetOutputRoute(%d): mode=%@ input=%@ output=%@ preferredInput=%@",
+        StreamRestorePreferredIOParamsIfDrifted(audioSession);
+        NSLog(@"[StreamVideo iOS Audio] SetOutputRoute(%d): mode=%@ sampleRate=%.0f IOBuffer=%.1fms input=%@ output=%@ preferredInput=%@",
               route,
               audioSession.mode,
+              audioSession.sampleRate,
+              audioSession.IOBufferDuration * 1000.0,
               audioSession.currentRoute.inputs.firstObject.portType,
               audioSession.currentRoute.outputs.firstObject.portType,
               audioSession.preferredInput.portType);
@@ -564,6 +632,7 @@ void _StreamResetOutputRoute() {
     if (s_streamSessionConfigured) {
         StreamApplyVideoChatCategory();
         StreamApplyStoredOutputRoute();
+        StreamRestorePreferredIOParamsIfDrifted([AVAudioSession sharedInstance]);
     }
 }
 
@@ -576,6 +645,36 @@ int _StreamIsHardwareNoiseCancellationActive() {
                            [audioSession.mode isEqualToString:AVAudioSessionModeVoiceChat];
     BOOL playAndRecord = [audioSession.category isEqualToString:AVAudioSessionCategoryPlayAndRecord];
     return (voiceProcessing && playAndRecord) ? 1 : 0;
+}
+
+// Returns 1 if AVAudioSession is currently healthy for VoiceProcessingIO WebRTC calls:
+// PlayAndRecord + VideoChat/VoiceChat, plus IOBufferDuration <= 20 ms and sampleRate >= 44.1 kHz
+// on non-Bluetooth-voice routes (catching Unity FMOD's AmbientSound / 24 kHz / 43 ms clobber
+// on foreground resume without false-positiving on Bluetooth HFP 8/16 kHz headsets).
+int _StreamIsAudioSessionReadyForWebRTC() {
+    AVAudioSession *audioSession = [AVAudioSession sharedInstance];
+    BOOL playAndRecord = [audioSession.category isEqualToString:AVAudioSessionCategoryPlayAndRecord];
+    BOOL voiceProcessing = [audioSession.mode isEqualToString:AVAudioSessionModeVideoChat] ||
+                           [audioSession.mode isEqualToString:AVAudioSessionModeVoiceChat];
+    BOOL isBluetoothVoice = StreamIsCurrentRouteBluetoothVoice(audioSession);
+    BOOL ioBufferOk = isBluetoothVoice ||
+                      audioSession.IOBufferDuration <= kStreamPreferredIOBufferDuration * 2.0;
+    BOOL sampleRateOk = isBluetoothVoice ||
+                        audioSession.sampleRate >= kStreamMinBuiltInSampleRate;
+
+    BOOL ready = playAndRecord && voiceProcessing && ioBufferOk && sampleRateOk;
+    if (!ready) {
+        NSLog(@"[StreamVideo iOS Audio] Session not ready for WebRTC: category=%@ mode=%@ "
+              "sampleRate=%.0f IOBuffer=%.1fms btVoice=%@ input=%@ output=%@",
+              audioSession.category,
+              audioSession.mode,
+              audioSession.sampleRate,
+              audioSession.IOBufferDuration * 1000.0,
+              isBluetoothVoice ? @"YES" : @"NO",
+              audioSession.currentRoute.inputs.firstObject.portType,
+              audioSession.currentRoute.outputs.firstObject.portType);
+    }
+    return ready ? 1 : 0;
 }
 
 const char* _StreamGetAudioSessionInfo() {

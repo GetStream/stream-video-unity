@@ -84,7 +84,7 @@ namespace StreamVideo.Core.StatefulModels
 
         #region State
 
-        public DateTimeOffset JoinedAt { get; private set; }
+        public DateTimeOffset? JoinedAt { get; private set; }
 
         public string Role { get; private set; }
 
@@ -292,14 +292,37 @@ namespace StreamVideo.Core.StatefulModels
         void IUpdateableFrom<CallParticipantResponseInternalDTO, StreamVideoCallParticipant>.UpdateFromDto(
             CallParticipantResponseInternalDTO dto, ICache cache)
         {
-            JoinedAt = dto.JoinedAt;
-            Role = dto.Role;
-            User = cache.TryCreateOrUpdate(dto.User);
-            SessionId = dto.UserSessionId;
+            if (dto.JoinedAt != default)
+            {
+                JoinedAt = dto.JoinedAt;
+            }
 
-            if (string.IsNullOrEmpty(UserId) && User != null)
+            Role = dto.Role;
+
+            var user = cache?.TryCreateOrUpdate(dto.User);
+            if (user != null)
+            {
+                User = user;
+            }
+
+            if (!string.IsNullOrEmpty(dto.UserSessionId))
+            {
+                SessionId = dto.UserSessionId;
+            }
+
+            if (string.IsNullOrEmpty(UserId) && !string.IsNullOrEmpty(User?.Id))
             {
                 UserId = User.Id;
+            }
+
+            if (string.IsNullOrEmpty(Name) && !string.IsNullOrEmpty(User?.Name))
+            {
+                Name = User.Name;
+            }
+
+            if (string.IsNullOrEmpty(Image) && !string.IsNullOrEmpty(User?.Image))
+            {
+                Image = User.Image;
             }
 
             //StreamTodo: verify if we're using every piece of data received from API/SFU responses to update this object
@@ -443,8 +466,21 @@ namespace StreamVideo.Core.StatefulModels
 
         private void ApplySfuParticipantFields(Participant dto, bool includeRealtimeMediaState)
         {
-            UserId = dto.UserId;
-            SessionId = dto.SessionId;
+            if (!string.IsNullOrEmpty(dto.UserId))
+            {
+                UserId = dto.UserId;
+            }
+
+            if (!string.IsNullOrEmpty(dto.SessionId))
+            {
+                SessionId = dto.SessionId;
+            }
+
+            if (dto.JoinedAt != null)
+            {
+                JoinedAt = dto.JoinedAt.ToDateTimeOffset();
+            }
+
             _publishedTracks.TryReplaceEnumsFromDtoCollection(dto.PublishedTracks, TrackTypeExt.ToPublicEnum);
             TrackLookupPrefix = dto.TrackLookupPrefix;
 
@@ -453,8 +489,32 @@ namespace StreamVideo.Core.StatefulModels
                 ConnectionQuality = dto.ConnectionQuality.ToPublicEnum();
             }
 
-            Name = dto.Name;
-            Image = dto.Image;
+            if (!string.IsNullOrEmpty(dto.Name))
+            {
+                Name = dto.Name;
+            }
+
+            if (!string.IsNullOrEmpty(dto.Image))
+            {
+                Image = dto.Image;
+            }
+
+            if (User == null && !string.IsNullOrEmpty(UserId) &&
+                Cache?.Users != null && Cache.Users.TryGet(UserId, out var cachedUser))
+            {
+                User = cachedUser;
+            }
+
+            if (string.IsNullOrEmpty(Name) && !string.IsNullOrEmpty(User?.Name))
+            {
+                Name = User.Name;
+            }
+
+            if (string.IsNullOrEmpty(Image) && !string.IsNullOrEmpty(User?.Image))
+            {
+                Image = User.Image;
+            }
+
             _roles.TryReplaceValuesFromDto(dto.Roles);
         }
 

@@ -191,11 +191,23 @@ namespace StreamVideo.Core
                 ThrowIfSessionSuperseded(sessionGeneration);
             }
 
-            if (watchSuperseded &&
-                callData?.Call != null &&
+            if (callData?.Call != null &&
                 TryGetCachedCallForResponse(callData.Call.Cid, requestCid, out var existingCall))
             {
-                return existingCall;
+                if (watchSuperseded)
+                {
+                    return existingCall;
+                }
+
+                if (existingCall.EndedAt.HasValue && !callData.Call.EndedAt.HasValue)
+                {
+                    if (IsWatchSessionActive())
+                    {
+                        TrackWatchedCall(existingCall);
+                    }
+
+                    return existingCall;
+                }
             }
 
             var call = _cache.TryCreateOrUpdate(callData);
@@ -247,11 +259,23 @@ namespace StreamVideo.Core
             }
 
             //StreamTodo: what if null?
-            if (watchSuperseded &&
-                callData?.Call != null &&
+            if (callData?.Call != null &&
                 TryGetCachedCallForResponse(callData.Call.Cid, requestCid, out var existingCall))
             {
-                return existingCall;
+                if (watchSuperseded)
+                {
+                    return existingCall;
+                }
+
+                if (existingCall.EndedAt.HasValue && !callData.Call.EndedAt.HasValue)
+                {
+                    if (IsWatchSessionActive())
+                    {
+                        TrackWatchedCall(existingCall);
+                    }
+
+                    return existingCall;
+                }
             }
 
             var call = _cache.TryCreateOrUpdate(callData);
@@ -1856,13 +1880,14 @@ namespace StreamVideo.Core
         private void IncrementInFlightWatchRequest(string cid)
         {
             _inFlightWatchRequestCount++;
-            if (string.IsNullOrEmpty(cid))
+            var key = NormalizeWatchCidKey(cid);
+            if (string.IsNullOrEmpty(key))
             {
                 return;
             }
 
-            _inFlightWatchRequestsByCid.TryGetValue(cid, out var count);
-            _inFlightWatchRequestsByCid[cid] = count + 1;
+            _inFlightWatchRequestsByCid.TryGetValue(key, out var count);
+            _inFlightWatchRequestsByCid[key] = count + 1;
         }
 
         private void DecrementInFlightWatchRequest(string cid, int sessionGeneration)
@@ -1881,37 +1906,76 @@ namespace StreamVideo.Core
                 }
             }
 
-            if (string.IsNullOrEmpty(cid) || !_inFlightWatchRequestsByCid.TryGetValue(cid, out var count))
+            var key = NormalizeWatchCidKey(cid);
+            if (string.IsNullOrEmpty(key) || !_inFlightWatchRequestsByCid.TryGetValue(key, out var count))
             {
                 return;
             }
 
             if (count <= 1)
             {
-                _inFlightWatchRequestsByCid.Remove(cid);
+                _inFlightWatchRequestsByCid.Remove(key);
             }
             else
             {
-                _inFlightWatchRequestsByCid[cid] = count - 1;
+                _inFlightWatchRequestsByCid[key] = count - 1;
             }
         }
 
         private bool HasInFlightWatchRequest(string cid)
-            => !string.IsNullOrEmpty(cid) &&
-               _inFlightWatchRequestsByCid.TryGetValue(cid, out var count) &&
-               count > 0;
+        {
+            var key = NormalizeWatchCidKey(cid);
+            return !string.IsNullOrEmpty(key) &&
+                   _inFlightWatchRequestsByCid.TryGetValue(key, out var count) &&
+                   count > 0;
+        }
 
         private int GetStopWatchingGeneration(string cid)
-            => !string.IsNullOrEmpty(cid) && _stopWatchingGenerationByCid.TryGetValue(cid, out var generation)
+        {
+            var key = NormalizeWatchCidKey(cid);
+            return !string.IsNullOrEmpty(key) && _stopWatchingGenerationByCid.TryGetValue(key, out var generation)
                 ? generation
                 : 0;
+        }
 
         private void BumpStopWatchingGeneration(string cid)
         {
-            if (!string.IsNullOrEmpty(cid) && _inFlightWatchRequestCount > 0)
+            var key = NormalizeWatchCidKey(cid);
+            if (!string.IsNullOrEmpty(key) && _inFlightWatchRequestCount > 0)
             {
-                _stopWatchingGenerationByCid[cid] = ++_stopWatchingGenerationSequence;
+                _stopWatchingGenerationByCid[key] = ++_stopWatchingGenerationSequence;
             }
+        }
+
+        private static string NormalizeWatchCidKey(string cid)
+        {
+            if (string.IsNullOrEmpty(cid))
+            {
+                return cid;
+            }
+
+            var separator = cid.IndexOf(':');
+            if (separator <= 0)
+            {
+                return cid;
+            }
+
+            var hasUpper = false;
+            for (var i = 0; i < separator; i++)
+            {
+                if (char.IsUpper(cid[i]))
+                {
+                    hasUpper = true;
+                    break;
+                }
+            }
+
+            if (!hasUpper)
+            {
+                return cid;
+            }
+
+            return cid.Substring(0, separator).ToLowerInvariant() + cid.Substring(separator);
         }
 
         private bool IsWatchSuperseded(string responseCid, string requestCid, int stopWatchingGenerationBefore)

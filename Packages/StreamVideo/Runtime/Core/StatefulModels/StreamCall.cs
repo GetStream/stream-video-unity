@@ -721,7 +721,10 @@ namespace StreamVideo.Core.StatefulModels
             }
             CurrentSessionId = dto.CurrentSessionId;
             Egress = cache.TryUpdateOrCreateFromDto(Egress, dto.Egress, () => new CallEgress());
-            EndedAt = dto.EndedAt;
+            if (dto.EndedAt.HasValue)
+            {
+                EndedAt = dto.EndedAt;
+            }
             Id = dto.Id;
             Ingress = cache.TryUpdateOrCreateFromDto(Ingress, dto.Ingress, () => new CallIngress());
             Recording = dto.Recording;
@@ -729,7 +732,7 @@ namespace StreamVideo.Core.StatefulModels
             {
                 Session = cache.TryUpdateOrCreateFromDto(Session, dto.Session, () => new CallSession());
             }
-            else if (!IsActiveCall || dto.EndedAt.HasValue || (Session != null && Session.EndedAt.HasValue))
+            else if (!IsActiveCall || EndedAt.HasValue || (Session != null && Session.EndedAt.HasValue))
             {
                 ReleaseSessionParticipantState(Session);
                 Session = null;

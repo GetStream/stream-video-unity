@@ -5606,7 +5606,7 @@ namespace StreamVideo.Core.LowLevelClient
             PublisherAudioTrackChanged?.Invoke();
         }
 
-        private void OnPublisherVideoTrackChanged(VideoStreamTrack videoTrack)
+        internal void OnPublisherVideoTrackChanged(VideoStreamTrack videoTrack)
         {
             if (videoTrack != null && _publisherVideoTrackIsEnabled)
             {

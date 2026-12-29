@@ -224,6 +224,80 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_enabling_after_camera_create_failure_and_create_still_fails_expect_reverted_and_device_error()
+        {
+            var broken = new CameraDeviceInfo("Uncreatable Camera", false, _manager);
+            _driver.CreateException = new InvalidOperationException("Driver unavailable");
+
+            _manager.SelectDevice(broken, VideoResolution.Res_720p, enable: true);
+            Assert.That(_manager.IsEnabled, Is.False,
+                "Precondition: initial SelectDevice create failure keeps IsEnabled false.");
+            Assert.That(_errors.Count, Is.EqualTo(1),
+                "Precondition: initial SelectDevice create failure raises one DeviceError.");
+
+            _eventTimeline.Clear();
+            _errors.Clear();
+
+            _manager.Enable();
+
+            Assert.That(_manager.IsEnabled, Is.False,
+                "Retrying Enable when camera creation still fails must revert IsEnabled to false instead of leaving a silent dead state.");
+            Assert.That(_eventTimeline, Is.EqualTo(new[] { "enabled:True", "enabled:False", "error:StartFailed" }),
+                "Retry create failure must emit IsEnabledChanged(true), revert with IsEnabledChanged(false), and raise DeviceError.");
+            Assert.That(_errors.Count, Is.EqualTo(1),
+                "Exactly one DeviceError must be raised when retry camera creation fails.");
+            Assert.That(_errors[0].Device, Is.EqualTo(broken),
+                "VideoDeviceError must identify the selected camera whose creation failed on retry.");
+            Assert.That(_errors[0].Kind, Is.EqualTo(VideoDeviceErrorKind.StartFailed),
+                "Retry create failure must report VideoDeviceErrorKind.StartFailed.");
+        }
+
+        [Test]
+        public void When_enabling_after_camera_create_failure_recovers_expect_camera_created_with_requested_settings_and_started()
+        {
+            var rear = new CameraDeviceInfo("Recoverable Camera", false, _manager);
+            _driver.CreateReturnsNull = true;
+
+            _manager.SelectDevice(rear, VideoResolution.Res_1080p, enable: false, requestedFPS: 60);
+            Assert.That(_manager.GetSelectedDeviceWebCamTexture(), Is.Null,
+                "Precondition: failed create leaves active camera null.");
+            Assert.That(_manager.SelectedDevice, Is.EqualTo(rear),
+                "Precondition: SelectedDevice records the chosen device.");
+            Assert.That(_errors, Is.Empty,
+                "Selecting with enable: false must not raise DeviceError before capture is requested.");
+
+            _driver.CreateReturnsNull = false;
+            _manager.Enable();
+
+            var camera = _manager.GetSelectedDeviceWebCamTexture();
+            Assert.That(camera, Is.Not.Null,
+                "Enable must recreate the WebCamTexture for the selected device after an earlier create failure.");
+            Assert.That(camera.deviceName, Is.EqualTo("Recoverable Camera"),
+                "The recreated WebCamTexture must target the previously selected device.");
+            Assert.That(camera.requestedWidth, Is.EqualTo(1920),
+                "The recreated WebCamTexture must preserve the requested width from SelectDevice.");
+            Assert.That(camera.requestedHeight, Is.EqualTo(1080),
+                "The recreated WebCamTexture must preserve the requested height from SelectDevice.");
+            Assert.That(camera.requestedFPS, Is.EqualTo(60f).Within(0.01f),
+                "The recreated WebCamTexture must preserve the requested FPS from SelectDevice.");
+            Assert.That(_driver.IsPlaying(camera), Is.True,
+                "The recreated camera must be started on Enable.");
+            Assert.That(_manager.IsEnabled, Is.True,
+                "IsEnabled must stay true when retry creation and Play succeed.");
+            Assert.That(_manager.IsWaitingForCameraStart, Is.True,
+                "The recreated camera must enter pending-start monitoring until the first frame arrives.");
+            _client.Received(1).SetCameraInputSource(camera);
+
+            _driver.SetDidUpdateThisFrame(camera, true);
+            AdvanceTo(0.1f);
+
+            Assert.That(_manager.IsCaptureActive, Is.True,
+                "Capture must become active once the recreated camera delivers a frame.");
+            Assert.That(_errors, Is.Empty,
+                "No DeviceError should be raised when lazy recreation succeeds.");
+        }
+
+        [Test]
         public void When_switching_to_failing_camera_while_already_enabled_expect_disabled_and_not_reenabled()
         {
             var front = new CameraDeviceInfo("Working Camera", true, _manager);
@@ -264,6 +338,7 @@ namespace StreamVideo.Tests.Editor
             Assert.That(_eventTimeline, Is.EqualTo(new[] { "enabled:True" }),
                 "IsEnabledChanged(true) must fire immediately for the requested state.");
 
+            AdvanceTo(0f);
             AdvanceTo(StreamVideoDeviceManager.CameraStartTimeoutSeconds - 0.05f);
 
             Assert.That(_manager.IsEnabled, Is.True,
@@ -295,6 +370,61 @@ namespace StreamVideo.Tests.Editor
                 "VideoDeviceError must identify the camera that timed out.");
             Assert.That(_errors[0].Message, Is.Not.Empty,
                 "VideoDeviceError must include a diagnostic message.");
+        }
+
+        [Test]
+        public void When_first_update_comes_long_after_camera_start_expect_timeout_window_to_start_on_first_update()
+        {
+            var front = new CameraDeviceInfo("Slow Startup Camera", true, _manager);
+            _driver.UnscaledTime = 0f;
+
+            _manager.SelectDevice(front, VideoResolution.Res_720p, enable: true);
+
+            AdvanceTo(100f);
+            Assert.That(_manager.IsEnabled, Is.True,
+                "A startup hitch or scene load before the first Update must not expire the camera start timeout immediately.");
+            Assert.That(_manager.IsWaitingForCameraStart, Is.True,
+                "Pending start must remain active after anchoring the deadline on the first Update.");
+            Assert.That(_errors, Is.Empty,
+                "No timeout error should be raised on the first Update after a long startup delay.");
+
+            AdvanceTo(100f + StreamVideoDeviceManager.CameraStartTimeoutSeconds - 0.05f);
+            Assert.That(_manager.IsEnabled, Is.True,
+                "Camera must stay enabled until the full start timeout elapses after the first Update.");
+            Assert.That(_errors, Is.Empty,
+                "No timeout error should fire before the anchored timeout elapses.");
+
+            AdvanceTo(100f + StreamVideoDeviceManager.CameraStartTimeoutSeconds);
+            Assert.That(_manager.IsEnabled, Is.False,
+                "IsEnabled must revert to false once the full start timeout elapses after the first Update.");
+            Assert.That(_errors.Count, Is.EqualTo(1),
+                "Exactly one timeout error must fire once the anchored window expires.");
+            Assert.That(_errors[0].Kind, Is.EqualTo(VideoDeviceErrorKind.StartTimedOut),
+                "Expired anchored window must report VideoDeviceErrorKind.StartTimedOut.");
+        }
+
+        [Test]
+        public void When_disabling_camera_expect_capture_stopped_before_is_enabled_changed_fires()
+        {
+            var front = new CameraDeviceInfo("Front Camera", true, _manager);
+            _manager.SelectDevice(front, VideoResolution.Res_720p, enable: true);
+            var camera = _manager.GetSelectedDeviceWebCamTexture();
+            _driver.SetDidUpdateThisFrame(camera, true);
+            AdvanceTo(0.1f);
+
+            bool? isPlayingInDisableCallback = null;
+            _manager.IsEnabledChanged += enabled =>
+            {
+                if (!enabled)
+                {
+                    isPlayingInDisableCallback = _driver.IsPlaying(camera);
+                }
+            };
+
+            _manager.Disable();
+
+            Assert.That(isPlayingInDisableCallback, Is.EqualTo(false),
+                "WebCamTexture capture must already be stopped before IsEnabledChanged(false) notifies listeners.");
         }
 
         [Test]
@@ -427,6 +557,7 @@ namespace StreamVideo.Tests.Editor
             _manager.DeviceError += error => trailingErrors.Add(error);
 
             _manager.SelectDevice(front, VideoResolution.Res_720p, enable: true);
+            AdvanceTo(0f);
 
             Assert.That(() => AdvanceTo(StreamVideoDeviceManager.CameraStartTimeoutSeconds), Throws.Nothing,
                 "A throwing DeviceError subscriber must not break the device manager update loop.");
@@ -469,6 +600,7 @@ namespace StreamVideo.Tests.Editor
         {
             public float UnscaledTime { get; set; }
             public bool PlaySucceeds { get; set; } = true;
+            public bool CreateReturnsNull { get; set; }
             public Exception PlayException { get; set; }
             public Exception CreateException { get; set; }
             public int CreatedCount => _ownedTextures.Count;
@@ -509,6 +641,11 @@ namespace StreamVideo.Tests.Editor
                 if (CreateException != null)
                 {
                     throw CreateException;
+                }
+
+                if (CreateReturnsNull)
+                {
+                    return null;
                 }
 
                 var texture = new WebCamTexture(deviceName, width, height, fps);

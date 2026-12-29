@@ -137,6 +137,8 @@ namespace StreamVideo.Core.DeviceManagers
         /// When this occurs, recording is stopped and <see cref="IDeviceManager{TDeviceInfo}.IsEnabled"/> is reverted
         /// to <c>false</c> (raising <see cref="IDeviceManager{TDeviceInfo}.IsEnabledChanged"/> with <c>false</c>) before
         /// this event fires.
+        /// Applies to Unity microphone capture (Editor and desktop players); mobile native audio bindings do not
+        /// currently raise this event.
         /// </summary>
         event AudioDeviceErrorHandler DeviceError;
 

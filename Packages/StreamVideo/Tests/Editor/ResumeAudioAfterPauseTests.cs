@@ -536,6 +536,140 @@ namespace StreamVideo.Tests.Editor
                 "An interruption end restarts audio and starts a new check with a fresh attempt budget.");
         }
 
+        [Test]
+        public void When_ios_interruption_began_without_end_and_frames_advanced_before_interruption_expect_immediate_restart_on_resume()
+        {
+            PrepareBackgroundCall(backgroundAudioEnabled: true, timer: null);
+            _client.OnApplicationPause(true);
+            _session.FramesPlayed = 5000;
+            _client.IosAudioInterruptionPendingForTests = true;
+
+            _client.OnApplicationPause(false);
+
+            Assert.That(_session.RestartCalls, Is.EqualTo(1),
+                "A background interruption without InterruptionEnded must restart audio immediately on resume even when frames advanced before the interruption.");
+            AssertSteps(CaptureAndPlayback,
+                "Resume after a background interruption must reopen playback before reattaching capture.");
+            Assert.That(_client.IosAudioInterruptionPendingForTests, Is.False,
+                "Resume must consume the pending interruption flag.");
+            Assert.That(_client.AudioDeviceCheckPending, Is.True,
+                "The audio device check still runs as a safety net after resume.");
+
+            _client.UpdateAudioDeviceRecovery(Time.unscaledTime);
+
+            Assert.That(_session.RestartCalls, Is.EqualTo(1),
+                "Consuming the pending interruption flag on resume must not trigger a duplicate restart on the next Update.");
+        }
+
+        [Test]
+        public void When_ios_interruption_began_while_foregrounded_expect_update_does_not_restart_before_end_or_resume()
+        {
+            PublishMicrophone(CallingState.Joined);
+            _session.SetNativeAudioPlaybackOpenForTests(true);
+            _session.FramesPlayed = 100;
+            _client.IosAudioInterruptionPendingForTests = true;
+
+            _client.UpdateAudioDeviceRecovery(0f);
+            _client.UpdateAudioDeviceRecovery(1f);
+
+            Assert.That(_session.RestartCalls, Is.Zero,
+                "UpdateAudioDeviceRecovery must not consume InterruptionBegan or steal audio while a foreground interruption is still active.");
+            Assert.That(_client.IosAudioInterruptionPendingForTests, Is.True,
+                "The pending interruption flag stays set until interruption-ended, reconfigure, or foreground resume.");
+        }
+
+        [Test]
+        public void When_ios_audio_session_is_clobbered_on_resume_while_frames_continue_expect_audio_restarted()
+        {
+            PrepareBackgroundCall(backgroundAudioEnabled: true, timer: null);
+            _client.OnApplicationPause(true);
+            _session.FramesPlayed = 5000;
+            _client.IosAudioSessionReadyForTests = false;
+
+            _client.OnApplicationPause(false);
+
+            Assert.That(_session.RestartCalls, Is.EqualTo(1),
+                "When AVAudioSession is clobbered on resume (e.g. Unity FMOD AmbientSound / 24 kHz / 43 ms), audio must recover immediately even when frames kept advancing.");
+            AssertSteps(CaptureAndPlayback,
+                "Recovery from a clobbered AVAudioSession must reopen playback and reattach capture after reconfiguring the session.");
+
+            _client.IosAudioSessionReadyForTests = true;
+            _client.UpdateAudioDeviceRecovery(Time.unscaledTime);
+
+            Assert.That(_session.RestartCalls, Is.EqualTo(1),
+                "The immediately following Update must not trigger a second restart.");
+        }
+
+        [Test]
+        public void When_ios_audio_session_is_clobbered_on_resume_while_mic_muted_expect_playback_only_restart()
+        {
+            PrepareBackgroundCall(backgroundAudioEnabled: true, timer: null);
+            _session.TrySetPublisherAudioTrackEnabled(false);
+            _client.OnApplicationPause(true);
+            _session.FramesPlayed = 5000;
+            _client.IosAudioSessionReadyForTests = false;
+
+            _client.OnApplicationPause(false);
+
+            Assert.That(_session.RestartCalls, Is.EqualTo(1),
+                "A clobbered AVAudioSession during an active playback call must recover even when the microphone is user-muted.");
+            AssertSteps(PlaybackOnly,
+                "Recovery from a clobbered AVAudioSession must honor the user microphone mute.");
+        }
+
+        [Test]
+        public void When_ios_audio_session_is_clobbered_with_no_active_call_expect_no_reconfigure_or_restart()
+        {
+            _client.EnableMobilePauseForTests();
+            _client.OnApplicationPause(true);
+            _client.IosAudioSessionReadyForTests = false;
+            _client.IosAudioInterruptionPendingForTests = true;
+
+            _client.OnApplicationPause(false);
+
+            Assert.That(_session.RestartCalls, Is.Zero,
+                "Returning to the foreground with no active call must not reconfigure AVAudioSession or restart audio devices.");
+            Assert.That(_session.LastAudioResumeActions, Is.Empty,
+                "No native audio resume steps should run outside an active call.");
+            Assert.That(_client.IosAudioInterruptionPendingForTests, Is.False,
+                "Stale interruption state is still cleared on resume.");
+        }
+
+        [Test]
+        public void When_ios_background_audio_continues_healthy_without_interruption_expect_no_unnecessary_restart()
+        {
+            PrepareBackgroundCall(backgroundAudioEnabled: true, timer: null);
+            _client.OnApplicationPause(true);
+            _session.FramesPlayed = 5000;
+            _client.IosAudioSessionReadyForTests = true;
+
+            _client.OnApplicationPause(false);
+            SampleAndAdvanceFrames(Time.unscaledTime, framesAtSample: 5100, framesAtVerify: 5200);
+
+            Assert.That(_session.RestartCalls, Is.Zero,
+                "Uninterrupted background audio with a healthy AVAudioSession must not be torn down on resume.");
+        }
+
+        [Test]
+        public void When_both_ios_restart_request_and_interruption_pending_are_set_before_resume_expect_single_restart_and_both_consumed()
+        {
+            PrepareBackgroundCall(backgroundAudioEnabled: true, timer: null);
+            _client.OnApplicationPause(true);
+            _session.FramesPlayed = 5000;
+            _client.IosAudioDeviceRestartRequestedForTests = true;
+            _client.IosAudioInterruptionPendingForTests = true;
+
+            _client.OnApplicationPause(false);
+            _client.UpdateAudioDeviceRecovery(Time.unscaledTime);
+
+            Assert.That(_session.RestartCalls, Is.EqualTo(1),
+                "Resume must consolidate both iOS restart flags into one duplex restart without repeating on the next Update.");
+            Assert.That(_client.IosAudioDeviceRestartRequestedForTests, Is.False,
+                "The interruption-ended restart request must be consumed on resume.");
+            Assert.That(_client.IosAudioInterruptionPendingForTests, Is.False,
+                "The interruption-began pending flag must also be consumed on resume without short-circuit skipping.");
+        }
+
         private void PrepareBackgroundCall(bool backgroundAudioEnabled, CallBackgroundHealthTimer timer)
         {
             _client.EnableMobilePauseForTests();

@@ -113,15 +113,22 @@ namespace StreamVideoDocsCodeSamples._03_guides
 
             IStreamVideoUser user = null;
             IStreamVideoCallParticipant participant = null;
+            var options = new MuteOptions
+            {
+                Audio = true,
+                Video = true,
+                ScreenShare = true,
+                ScreenShareAudio = true
+            };
 
-            // Mute user in a call using their user ID and choose which of their tracks you want to mute: audio, video, or screenShare
-            await streamCall.MuteUsersAsync(new[] { "user-id" }, audio: true, video: true, screenShare: true);
+            // Mute user in a call using their user ID (user-scoped across all sessions)
+            await streamCall.MuteUsersAsync(new[] { "user-id" }, options);
 
-            // Mute user in a call using their instance of IStreamVideoUser and choose which of their tracks you want to mute: audio, video, or screenShare
-            await streamCall.MuteUsersAsync(new[] { user }, audio: true, video: true, screenShare: true);
+            // Mute user in a call using their instance of IStreamVideoUser
+            await streamCall.MuteUsersAsync(new[] { user }, options);
 
-            // Mute user in a call using their instance of IStreamVideoCallParticipant and choose which of their tracks you want to mute: audio, video, or screenShare
-            await streamCall.MuteUsersAsync(new[] { participant }, audio: true, video: true, screenShare: true);
+            // Mute user in a call using their instance of IStreamVideoCallParticipant (mutes their UserId across all sessions)
+            await streamCall.MuteUsersAsync(new[] { participant }, options);
         }
 
         public async Task MuteAllUsers()
@@ -131,8 +138,14 @@ namespace StreamVideoDocsCodeSamples._03_guides
 
             var streamCall = await _client.JoinCallAsync(callType, callId, new JoinCallOptions { Create = true });
 
-            // Mute all user in a call and choose which of their tracks you want to mute: audio, video, or screenShare
-            await streamCall.MuteAllUsersAsync(audio: true, video: true, screenShare: true);
+            // Mute all users in a call across the selected tracks
+            await streamCall.MuteAllUsersAsync(new MuteOptions
+            {
+                Audio = true,
+                Video = true,
+                ScreenShare = true,
+                ScreenShareAudio = true
+            });
         }
 
         private IStreamVideoClient _client;

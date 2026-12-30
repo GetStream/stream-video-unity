@@ -1015,15 +1015,20 @@ namespace StreamVideo.Core
         Task IInternalStreamVideoClient.StopRecordingAsync(IStreamCall call)
             => InternalLowLevelClient.InternalVideoClientApi.StopRecordingAsync(call.Type, call.Id);
 
-        Task IInternalStreamVideoClient.MuteAllUsersAsync(IStreamCall call, bool audio, bool video, bool screenShare)
+        Task IInternalStreamVideoClient.MuteAllUsersAsync(IStreamCall call, MuteOptions options)
         {
+            if (options == null)
+            {
+                throw new ArgumentNullException(nameof(options));
+            }
+
             var body = new MuteUsersRequestInternalDTO
             {
-                Audio = audio,
+                Audio = options.Audio,
                 MuteAllUsers = true,
-                Screenshare = screenShare,
-                //UserIds = null,
-                Video = video
+                Screenshare = options.ScreenShare,
+                ScreenshareAudio = options.ScreenShareAudio,
+                Video = options.Video
             };
             return InternalLowLevelClient.InternalVideoClientApi.MuteUsersAsync(call.Type, call.Id, body);
         }

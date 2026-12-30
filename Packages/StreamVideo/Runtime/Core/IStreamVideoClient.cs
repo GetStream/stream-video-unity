@@ -206,11 +206,6 @@ namespace StreamVideo.Core
         Task<QueryCallsResult> QueryCallsAsync(IEnumerable<IFieldFilterRule> filters = null, CallSort sort = null,
             int limit = 25, string prev = null, string next = null, CancellationToken cancellationToken = default);
 
-        void SetAudioProcessingModule(bool enabled, bool echoCancellationEnabled, bool autoGainEnabled, bool noiseSuppressionEnabled, int noiseSuppressionLevel);
-        
-        void GetAudioProcessingModuleConfig(out bool enabled, out bool echoCancellationEnabled, out bool autoGainEnabled, out bool noiseSuppressionEnabled, out int noiseSuppressionLevel);
-
-
         /// <summary>
         /// Mutes native SDK audio playback (silences remote participants on the device's
         /// speakers). The native audio device stays open so resume is instant. No-op on platforms

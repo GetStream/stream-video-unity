@@ -1459,13 +1459,11 @@ namespace StreamVideo.Tests.Editor
             });
 
             Reaction receivedReaction = null;
-            IStreamVideoCallParticipant receivedParticipant = null;
             var reactionFired = false;
-            watchedCall.ReactionAdded += (r, p) =>
+            watchedCall.ReactionAdded += r =>
             {
                 reactionFired = true;
                 receivedReaction = r;
-                receivedParticipant = p;
             };
 
             var reactionTime = new DateTimeOffset(2026, 6, 15, 12, 1, 0, TimeSpan.Zero);
@@ -1500,9 +1498,14 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(reactionFired, Is.True,
                 "ReactionAdded must dispatch to cached watched calls even when sender is not in Participants.");
-            Assert.That(receivedParticipant, Is.Null,
-                "Participant parameter must be null when sender is absent from Participants.");
-            Assert.That(receivedReaction.User, Is.Not.Null);
+            Assert.That(receivedReaction, Is.Not.Null,
+                "ReactionAdded must pass a non-null Reaction.");
+            Assert.That(receivedReaction.Type, Is.EqualTo("like"),
+                "Reaction.Type must match the reaction event payload.");
+            Assert.That(receivedReaction.EmojiCode, Is.EqualTo(":thumbsup:"),
+                "Reaction.EmojiCode must match the reaction event payload.");
+            Assert.That(receivedReaction.User, Is.Not.Null,
+                "Reaction.User must identify the sender.");
             Assert.That(receivedReaction.User.Id, Is.EqualTo("reactor-1"));
             Assert.That(receivedReaction.User.Name, Is.EqualTo("Reactor"));
             Assert.That(receivedReaction.User.Image, Is.EqualTo("https://example.invalid/avatar.png"));
@@ -1511,6 +1514,115 @@ namespace StreamVideo.Tests.Editor
                 "Reaction.CreatedAt must use the server event timestamp rather than DateTimeOffset.UtcNow.");
             Assert.That(receivedReaction.Custom, Is.Not.Null.And.Empty,
                 "Null dto.Custom on Reaction must result in an empty dictionary without throwing.");
+        }
+
+        [Test]
+        public void When_reaction_arrives_for_user_with_multiple_sessions_expect_single_reaction_event_with_user()
+        {
+            using var env = new ContractClientHarness("user-1");
+            var activeCall = env.Cache.TryCreateOrUpdate(new CallResponseInternalDTO
+            {
+                Cid = "default:multi-session-reaction",
+                Id = "multi-session-reaction",
+                Type = "default",
+                Custom = new Dictionary<string, object>(),
+                Session = new CallSessionResponseInternalDTO
+                {
+                    Id = "sess-multi-reaction",
+                    Participants = new List<CallParticipantResponseInternalDTO>(),
+                },
+            });
+
+            env.RtcSession.ActiveCall = activeCall;
+            env.RtcSession.CallState = CallingState.Joined;
+
+            activeCall.Session.UpdateFromSfu(new StreamVideo.v1.Sfu.Events.ParticipantJoined
+            {
+                Participant = new SfuParticipant
+                {
+                    SessionId = "p-sess-phone",
+                    UserId = "multi-user",
+                },
+            }, env.Cache);
+            activeCall.Session.UpdateFromSfu(new StreamVideo.v1.Sfu.Events.ParticipantJoined
+            {
+                Participant = new SfuParticipant
+                {
+                    SessionId = "p-sess-desktop",
+                    UserId = "multi-user",
+                },
+            }, env.Cache);
+
+            Assert.That(activeCall.Participants.Count, Is.EqualTo(2),
+                "Precondition: activeCall.Participants must contain both sessions for the same user.");
+
+            var firstSubscriberCalls = 0;
+            var secondSubscriberCalls = 0;
+            Reaction receivedReaction = null;
+
+            activeCall.ReactionAdded += _ =>
+            {
+                firstSubscriberCalls++;
+                throw new InvalidOperationException("Simulated subscriber failure.");
+            };
+            activeCall.ReactionAdded += r =>
+            {
+                secondSubscriberCalls++;
+                receivedReaction = r;
+            };
+
+            // Null reaction payload must be ignored without invoking subscribers.
+            env.EnqueueCoordinatorEvent(new CallReactionEventInternalDTO
+            {
+                Type = CoordinatorEventType.CallReactionNew,
+                CallCid = activeCall.Cid,
+                CreatedAt = new DateTimeOffset(2026, 6, 15, 12, 2, 0, TimeSpan.Zero),
+                Reaction = null,
+            });
+
+            var reactionTime = new DateTimeOffset(2026, 6, 15, 12, 3, 0, TimeSpan.Zero);
+            env.EnqueueCoordinatorEvent(new CallReactionEventInternalDTO
+            {
+                Type = CoordinatorEventType.CallReactionNew,
+                CallCid = activeCall.Cid,
+                CreatedAt = reactionTime,
+                Reaction = new ReactionResponseInternalDTO
+                {
+                    Type = "applause",
+                    EmojiCode = ":clap:",
+                    Custom = new Dictionary<string, object> { ["source"] = "toolbar" },
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "multi-user",
+                        Name = "Multi Device User",
+                        Role = "user",
+                        Custom = new Dictionary<string, object>(),
+                    },
+                },
+            });
+
+            env.Client.Update();
+
+            Assert.That(firstSubscriberCalls, Is.EqualTo(1),
+                "ReactionAdded must fire once per reaction event even when the sender has multiple sessions.");
+            Assert.That(secondSubscriberCalls, Is.EqualTo(1),
+                "SafeInvoke must isolate a throwing ReactionAdded subscriber so subsequent subscribers still run.");
+            Assert.That(receivedReaction, Is.Not.Null,
+                "Second subscriber must receive the Reaction instance.");
+            Assert.That(receivedReaction.Type, Is.EqualTo("applause"),
+                "Reaction.Type must match the reaction event payload.");
+            Assert.That(receivedReaction.EmojiCode, Is.EqualTo(":clap:"),
+                "Reaction.EmojiCode must match the reaction event payload.");
+            Assert.That(receivedReaction.User, Is.Not.Null,
+                "Reaction.User must identify the sender without attributing a session.");
+            Assert.That(receivedReaction.User.Id, Is.EqualTo("multi-user"),
+                "Reaction.User.Id must match the reacting user.");
+            Assert.That(receivedReaction.User.Name, Is.EqualTo("Multi Device User"),
+                "Reaction.User.Name must match the reacting user.");
+            Assert.That(receivedReaction.CreatedAt, Is.EqualTo(reactionTime),
+                "Reaction.CreatedAt must match the server event timestamp.");
+            Assert.That(receivedReaction.Custom["source"], Is.EqualTo("toolbar"),
+                "Reaction.Custom must preserve custom payload entries.");
         }
 
         [Test]
@@ -2129,6 +2241,7 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(typeof(CallingState).IsPublic, Is.False, "CallingState must be internal.");
             Assert.That(typeof(CallingStateChangedHandler).IsPublic, Is.False, "CallingStateChangedHandler must be internal.");
+            Assert.That(typeof(ConnectionState).IsPublic, Is.False, "ConnectionState must be internal.");
             Assert.That(typeof(IStreamStatefulModel).IsPublic, Is.False, "IStreamStatefulModel must be internal.");
             Assert.That(typeof(APIError).IsPublic, Is.False, "APIError must be internal.");
             Assert.That(typeof(ReconnectStrategy).IsPublic, Is.False, "ReconnectStrategy must be internal.");
@@ -2143,6 +2256,14 @@ namespace StreamVideo.Tests.Editor
                 "IStreamVideoCallParticipant must not expose TrackLookupPrefix.");
             Assert.That(typeof(IStreamVideoCallParticipant).GetProperty(nameof(IStreamVideoCallParticipant.User)).SetMethod,
                 Is.Null, "IStreamVideoCallParticipant.User must be read-only.");
+
+            var reactionAddedEvent = typeof(IStreamCall).GetEvent(nameof(IStreamCall.ReactionAdded));
+            Assert.That(reactionAddedEvent, Is.Not.Null,
+                "IStreamCall must expose ReactionAdded.");
+            Assert.That(reactionAddedEvent.EventHandlerType, Is.EqualTo(typeof(Action<Reaction>)),
+                "IStreamCall.ReactionAdded must use Action<Reaction>.");
+            Assert.That(coreAssembly.GetType("StreamVideo.Core.StatefulModels.CallReactionAddedHandler"), Is.Null,
+                "CallReactionAddedHandler must be removed from StreamVideo.Core.");
 
             Assert.That(typeof(IStreamVideoUser).GetProperty(nameof(IStreamVideoUser.Name)), Is.Not.Null);
             Assert.That(typeof(IStreamVideoUser).GetProperty(nameof(IStreamVideoUser.Image)), Is.Not.Null);

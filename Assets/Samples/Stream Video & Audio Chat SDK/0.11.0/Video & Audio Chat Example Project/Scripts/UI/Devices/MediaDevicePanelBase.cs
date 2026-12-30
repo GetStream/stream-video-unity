@@ -16,14 +16,46 @@ namespace StreamVideo.ExampleProject.UI.Devices
     {
         public void Init(IStreamVideoClient client, UIManager uiManager)
         {
-            Client = client ?? throw new ArgumentNullException(nameof(client));
+            if (client == null)
+            {
+                throw new ArgumentNullException(nameof(client));
+            }
+
             UIManager = uiManager ? uiManager : throw new ArgumentNullException(nameof(uiManager));
 
-            UpdateDevicesDropdown(GetDevices());
-
             InitSelf();
-            
+            SetClient(client);
+
             OnInit();
+        }
+
+        public void SetClient(IStreamVideoClient client)
+        {
+            if (client == null)
+            {
+                throw new ArgumentNullException(nameof(client));
+            }
+
+            if (ReferenceEquals(Client, client))
+            {
+                return;
+            }
+
+            if (Client != null)
+            {
+                UnsubscribeFromClient(Client);
+            }
+
+            Client = client;
+            SubscribeToClient(Client);
+
+            UpdateDevicesDropdown(GetDevices());
+            if (!EqualityComparer<TDevice>.Default.Equals(SelectedDevice, default))
+            {
+                SelectDeviceWithoutNotify(SelectedDevice);
+            }
+
+            RefreshButtonState();
         }
 
         public void SelectDeviceWithoutNotify(TDevice device)
@@ -80,6 +112,12 @@ namespace StreamVideo.ExampleProject.UI.Devices
         // Called by Unity
         protected void OnDestroy()
         {
+            if (Client != null)
+            {
+                UnsubscribeFromClient(Client);
+                Client = null;
+            }
+
             OnDestroying();
             
             if (_refreshCoroutine != null)
@@ -89,6 +127,16 @@ namespace StreamVideo.ExampleProject.UI.Devices
         }
         
         protected virtual void OnInit()
+        {
+            
+        }
+
+        protected virtual void SubscribeToClient(IStreamVideoClient client)
+        {
+            
+        }
+
+        protected virtual void UnsubscribeFromClient(IStreamVideoClient client)
         {
             
         }

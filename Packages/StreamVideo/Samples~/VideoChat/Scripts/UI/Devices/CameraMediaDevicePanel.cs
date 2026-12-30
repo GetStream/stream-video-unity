@@ -1,4 +1,5 @@
 ﻿using System.Collections.Generic;
+using StreamVideo.Core;
 using StreamVideo.Core.DeviceManagers;
 
 namespace StreamVideo.ExampleProject.UI.Devices
@@ -23,12 +24,16 @@ namespace StreamVideo.ExampleProject.UI.Devices
             => Client.VideoDeviceManager.SelectDevice(device, UIManager.SenderVideoResolution, IsDeviceEnabled,
                 UIManager.SenderVideoFps);
 
-        protected override void OnInit()
+        protected override void SubscribeToClient(IStreamVideoClient client)
         {
-            base.OnInit();
+            client.VideoDeviceManager.SelectedDeviceChanged += OnSelectedDeviceChanged;
+            client.VideoDeviceManager.IsEnabledChanged += OnIsEnabledChanged;
+        }
 
-            Client.VideoDeviceManager.SelectedDeviceChanged += OnSelectedDeviceChanged;
-            Client.VideoDeviceManager.IsEnabledChanged += OnIsEnabledChanged;
+        protected override void UnsubscribeFromClient(IStreamVideoClient client)
+        {
+            client.VideoDeviceManager.SelectedDeviceChanged -= OnSelectedDeviceChanged;
+            client.VideoDeviceManager.IsEnabledChanged -= OnIsEnabledChanged;
         }
 
         protected override void OnParentShow()
@@ -44,14 +49,6 @@ namespace StreamVideo.ExampleProject.UI.Devices
         protected override void OnParentHide()
         {
             base.OnParentHide();
-        }
-        
-        protected override void OnDestroying()
-        {
-            Client.VideoDeviceManager.SelectedDeviceChanged -= OnSelectedDeviceChanged;
-            Client.VideoDeviceManager.IsEnabledChanged -= OnIsEnabledChanged;
-
-            base.OnDestroying();
         }
 
         private void OnSelectedDeviceChanged(CameraDeviceInfo previousDevice, CameraDeviceInfo currentDevice)

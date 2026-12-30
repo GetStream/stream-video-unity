@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Linq;
 using System.Threading.Tasks;
+using StreamVideo.Core;
 using StreamVideo.ExampleProject.UI.Devices;
 using TMPro;
 using UnityEngine;
@@ -27,14 +28,25 @@ namespace StreamVideo.ExampleProject.UI.Screens
             _joinBtn.onClick.AddListener(OnJoinCallButtonClicked);
             _createBtn.onClick.AddListener(OnCreateAndJoinCallButtonClicked);
 
+            VideoManager.SetAudioREDundancyEncoding(_audioRedToggle.isOn);
+            VideoManager.SetAudioDtx(_audioDtxToggle.isOn);
             _audioRedToggle.onValueChanged.AddListener(VideoManager.SetAudioREDundancyEncoding);
             _audioDtxToggle.onValueChanged.AddListener(VideoManager.SetAudioDtx);
+            VideoManager.ClientChanged += OnClientChanged;
             
             _cameraPanel.Init(VideoManager.Client, UIManager);
             _microphonePanel.Init(VideoManager.Client, UIManager);
 
-            // Upright camera preview that stays valid across camera switches and calls, so assigning it once is enough
+            // Upright camera preview that stays valid across camera switches and calls, and is rebound if the client is recreated
             _localCameraImage.texture = VideoManager.Client.VideoDeviceManager.GetLocalPreviewTexture();
+        }
+
+        protected void OnDestroy()
+        {
+            if (VideoManager != null)
+            {
+                VideoManager.ClientChanged -= OnClientChanged;
+            }
         }
         
         protected override void OnShow(CallScreenView.ShowArgs showArgs)
@@ -79,17 +91,43 @@ namespace StreamVideo.ExampleProject.UI.Screens
         private string _defaultMicrophoneDeviceName;
         private bool _isProcessing;
 
+        private void OnClientChanged(IStreamVideoClient previousClient, IStreamVideoClient currentClient)
+        {
+            if (currentClient == null)
+            {
+                _localCameraImage.texture = null;
+                return;
+            }
+
+            _cameraPanel.SetClient(currentClient);
+            _microphonePanel.SetClient(currentClient);
+            _localCameraImage.texture = currentClient.VideoDeviceManager.GetLocalPreviewTexture();
+        }
+
+        private void SetAudioConfigTogglesInteractable(bool interactable)
+        {
+            if (_audioRedToggle != null)
+            {
+                _audioRedToggle.interactable = interactable;
+            }
+
+            if (_audioDtxToggle != null)
+            {
+                _audioDtxToggle.interactable = interactable;
+            }
+        }
+
         private async void OnJoinCallButtonClicked()
         {
+            if (_isProcessing)
+            {
+                return;
+            }
+
+            _isProcessing = true;
+            SetAudioConfigTogglesInteractable(false);
             try
             {
-                if (_isProcessing)
-                {
-                    return;
-                }
-
-                _isProcessing = true;
-
                 if (string.IsNullOrEmpty(_joinCallIdInput.text))
                 {
                     Debug.LogError("`Call ID` is required when trying to join a call");
@@ -105,20 +143,21 @@ namespace StreamVideo.ExampleProject.UI.Screens
             finally
             {
                 _isProcessing = false;
+                SetAudioConfigTogglesInteractable(true);
             }
         }
 
         private async void OnCreateAndJoinCallButtonClicked()
         {
+            if (_isProcessing)
+            {
+                return;
+            }
+
+            _isProcessing = true;
+            SetAudioConfigTogglesInteractable(false);
             try
             {
-                if (_isProcessing)
-                {
-                    return;
-                }
-
-                _isProcessing = true;
-                
                 var callId = await CreateRandomCallId();
                 await VideoManager.JoinAsync(callId, create: true);
             }
@@ -129,6 +168,7 @@ namespace StreamVideo.ExampleProject.UI.Screens
             finally
             {
                 _isProcessing = false;
+                SetAudioConfigTogglesInteractable(true);
             }
         }
 

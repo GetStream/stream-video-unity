@@ -75,6 +75,8 @@ namespace StreamVideo.Core.StatefulModels
 
         public event Action Ended;
 
+        public event Action BlockedUserIdsChanged;
+
         public event Action<BackgroundFilterPerformance> BackgroundFilterPerformanceChanged
         {
             add
@@ -144,7 +146,6 @@ namespace StreamVideo.Core.StatefulModels
         public IReadOnlyList<string> BlockedUserIds => _blockedUserIds;
         public IReadOnlyList<OwnCapability> OwnCapabilities => _ownCapabilities;
         public IEnumerable<CallMember> Members => _members.Values;
-        public IEnumerable<IStreamVideoUser> BlockedUsers => _blockedUsers;
 
         public string Cid { get; private set; }
 
@@ -723,9 +724,14 @@ namespace StreamVideo.Core.StatefulModels
 
         void IUpdateableFrom<CallResponseInternalDTO, StreamCall>.UpdateFromDto(CallResponseInternalDTO dto,
             ICache cache)
-            => UpdateCallFromDto(dto, cache, isNewlyCreated: false);
+        {
+            if (UpdateCallFromDto(dto, cache, isNewlyCreated: false))
+            {
+                BlockedUserIdsChanged.SafeInvoke(Logs);
+            }
+        }
 
-        private void UpdateCallFromDto(CallResponseInternalDTO dto, ICache cache, bool isNewlyCreated)
+        private bool UpdateCallFromDto(CallResponseInternalDTO dto, ICache cache, bool isNewlyCreated)
         {
             var wasBefore = IsLocalParticipantIncluded();
             var isNewCallInstance = IsNewCallInstanceForEndedCall(CreatedAt, EndedAt, dto, isNewlyCreated);
@@ -738,7 +744,7 @@ namespace StreamVideo.Core.StatefulModels
 
             JoinAheadTimeSeconds = dto.JoinAheadTimeSeconds;
             Captioning = dto.Captioning;
-            _blockedUserIds.TryReplaceValuesFromDto(dto.BlockedUserIds);
+            var blockedUserIdsChanged = TryUpdateBlockedUserIdsFromDto(dto.BlockedUserIds, isNewCallInstance);
             Cid = dto.Cid;
             if (dto.CreatedAt != default || isNewCallInstance)
             {
@@ -810,33 +816,45 @@ namespace StreamVideo.Core.StatefulModels
 
             // Depends on Session.Participants so load as last
             LoadCustomData(dto.Custom);
+
+            return blockedUserIdsChanged;
         }
 
         void IUpdateableFrom<GetCallResponseInternalDTO, StreamCall>.UpdateFromDto(GetCallResponseInternalDTO dto,
             ICache cache)
         {
-            UpdateCallFromDto(dto.Call, cache, isNewlyCreated: false);
+            var blockedUserIdsChanged = UpdateCallFromDto(dto.Call, cache, isNewlyCreated: false);
 
             _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache, () => new CallMember());
             Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership, () => new CallMember());
             _ownCapabilities.TryReplaceEnumStructsFromDtoCollection(dto.OwnCapabilities);
+
+            if (blockedUserIdsChanged)
+            {
+                BlockedUserIdsChanged.SafeInvoke(Logs);
+            }
         }
 
         void IUpdateableFrom<GetOrCreateCallResponseInternalDTO, StreamCall>.UpdateFromDto(
             GetOrCreateCallResponseInternalDTO dto, ICache cache)
         {
-            UpdateCallFromDto(dto.Call, cache, isNewlyCreated: dto.Created);
+            var blockedUserIdsChanged = UpdateCallFromDto(dto.Call, cache, isNewlyCreated: dto.Created);
 
             Created = dto.Created;
             _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache, () => new CallMember());
             Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership, () => new CallMember());
             _ownCapabilities.TryReplaceEnumStructsFromDtoCollection(dto.OwnCapabilities);
+
+            if (blockedUserIdsChanged)
+            {
+                BlockedUserIdsChanged.SafeInvoke(Logs);
+            }
         }
 
         void IUpdateableFrom<JoinCallResponseInternalDTO, StreamCall>.UpdateFromDto(JoinCallResponseInternalDTO dto,
             ICache cache)
         {
-            UpdateCallFromDto(dto.Call, cache, isNewlyCreated: dto.Created);
+            var blockedUserIdsChanged = UpdateCallFromDto(dto.Call, cache, isNewlyCreated: dto.Created);
 
             Created = dto.Created;
             Credentials = cache.TryUpdateOrCreateFromDto(Credentials, dto.Credentials, () => new Credentials());
@@ -845,16 +863,26 @@ namespace StreamVideo.Core.StatefulModels
             _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache, () => new CallMember());
             Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership, () => new CallMember());
             _ownCapabilities.TryReplaceEnumStructsFromDtoCollection(dto.OwnCapabilities);
+
+            if (blockedUserIdsChanged)
+            {
+                BlockedUserIdsChanged.SafeInvoke(Logs);
+            }
         }
 
         void IUpdateableFrom<CallStateResponseFieldsInternalDTO, StreamCall>.UpdateFromDto(
             CallStateResponseFieldsInternalDTO dto, ICache cache)
         {
-            UpdateCallFromDto(dto.Call, cache, isNewlyCreated: false);
+            var blockedUserIdsChanged = UpdateCallFromDto(dto.Call, cache, isNewlyCreated: false);
 
             _members.TryUpdateOrCreateFromDto(dto.Members, keySelector: dtoItem => dtoItem.UserId, Cache, () => new CallMember());
             Membership = cache.TryUpdateOrCreateFromDto(Membership, dto.Membership, () => new CallMember());
             _ownCapabilities.TryReplaceEnumStructsFromDtoCollection(dto.OwnCapabilities);
+
+            if (blockedUserIdsChanged)
+            {
+                BlockedUserIdsChanged.SafeInvoke(Logs);
+            }
         }
 
         /// <summary>
@@ -1184,6 +1212,76 @@ namespace StreamVideo.Core.StatefulModels
             }
         }
 
+        internal void ApplyBlockedUser(string userId)
+        {
+            if (string.IsNullOrEmpty(userId) || _blockedUserIds.Contains(userId))
+            {
+                return;
+            }
+
+            _blockedUserIds.Add(userId);
+            BlockedUserIdsChanged.SafeInvoke(Logs);
+            NotifyUpdated();
+        }
+
+        internal void ApplyUnblockedUser(string userId)
+        {
+            if (string.IsNullOrEmpty(userId) || !_blockedUserIds.Remove(userId))
+            {
+                return;
+            }
+
+            BlockedUserIdsChanged.SafeInvoke(Logs);
+            NotifyUpdated();
+        }
+
+        private bool TryUpdateBlockedUserIdsFromDto(List<string> dtoBlockedUserIds, bool isNewCallInstance)
+        {
+            if (dtoBlockedUserIds == null)
+            {
+                if (!isNewCallInstance || _blockedUserIds.Count == 0)
+                {
+                    return false;
+                }
+
+                _blockedUserIds.Clear();
+                return true;
+            }
+
+            var deduped = new List<string>(dtoBlockedUserIds.Count);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < dtoBlockedUserIds.Count; i++)
+            {
+                var userId = dtoBlockedUserIds[i];
+                if (!string.IsNullOrEmpty(userId) && seen.Add(userId))
+                {
+                    deduped.Add(userId);
+                }
+            }
+
+            var changed = deduped.Count != _blockedUserIds.Count;
+            if (!changed)
+            {
+                for (var i = 0; i < _blockedUserIds.Count; i++)
+                {
+                    if (!seen.Contains(_blockedUserIds[i]))
+                    {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!changed)
+            {
+                return false;
+            }
+
+            _blockedUserIds.Clear();
+            _blockedUserIds.AddRange(deduped);
+            return true;
+        }
+
         //StreamTOdo: check why this is not handled by UpdateFromDto
         internal void UpdateOwnCapabilitiesFrom(
             UpdatedCallPermissionsEventInternalDTO updatedCallPermissionsEvent)
@@ -1382,16 +1480,12 @@ namespace StreamVideo.Core.StatefulModels
 
         #region State
 
-        //StreamTodo: is this always in sync with _blockedUsers? 
         private readonly List<string> _blockedUserIds = new List<string>();
 
         // Below is not part of call response
 
         private readonly Dictionary<string, CallMember> _members = new Dictionary<string, CallMember>();
         private readonly List<OwnCapability> _ownCapabilities = new List<OwnCapability>();
-
-        //StreamTodo: update this from BlockedUserEvent & UnblockedUserEvent + what about the initial state when we join? We only receive _blockedUserIds
-        private readonly List<StreamVideoUser> _blockedUsers = new List<StreamVideoUser>();
 
         private readonly LinkedList<string> _localPinsSessionIds = new LinkedList<string>();
         private readonly List<string> _serverPinsSessionIds = new List<string>();

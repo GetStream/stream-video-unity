@@ -1615,16 +1615,39 @@ namespace StreamVideo.Core
 
         private void OnInternalBlockedUserEvent(BlockedUserEventInternalDTO eventData)
         {
-            // Implement handling logic for BlockedUserEventInternalDTO here
-            var blockedUser = _cache.TryCreateOrUpdate(eventData.User);
-            var blockedByUser = _cache.TryCreateOrUpdate(eventData.BlockedByUser);
+            if (eventData == null || IsCallEventSuppressed(eventData.CallCid))
+            {
+                return;
+            }
 
-            //StreamTodo: expose UserBlocked event?
+            if (eventData.User != null && !string.IsNullOrEmpty(eventData.User.Id))
+            {
+                _cache.TryCreateOrUpdate(eventData.User);
+            }
+
+            if (eventData.BlockedByUser != null && !string.IsNullOrEmpty(eventData.BlockedByUser.Id))
+            {
+                _cache.TryCreateOrUpdate(eventData.BlockedByUser);
+            }
+
+            var call = TryGetCallForSessionUpdate(eventData.CallCid);
+            call?.ApplyBlockedUser(eventData.User?.Id);
         }
 
-        private void OnInternalCallUnblockedUserEvent(BlockedUserEventInternalDTO eventData)
+        private void OnInternalCallUnblockedUserEvent(UnblockedUserEventInternalDTO eventData)
         {
-            // Implement handling logic for CallUnblockedUserEventInternalDTO here
+            if (eventData == null || IsCallEventSuppressed(eventData.CallCid))
+            {
+                return;
+            }
+
+            if (eventData.User != null && !string.IsNullOrEmpty(eventData.User.Id))
+            {
+                _cache.TryCreateOrUpdate(eventData.User);
+            }
+
+            var call = TryGetCallForSessionUpdate(eventData.CallCid);
+            call?.ApplyUnblockedUser(eventData.User?.Id);
         }
 
         private void OnInternalCallBroadcastingStartedEvent(CallHLSBroadcastingStartedEventInternalDTO eventData)

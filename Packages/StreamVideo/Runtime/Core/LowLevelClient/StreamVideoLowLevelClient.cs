@@ -318,7 +318,7 @@ namespace StreamVideo.Core.LowLevelClient
         internal event Action<CallSessionParticipantCountsUpdatedEventInternalDTO>
             InternalCallSessionParticipantCountsUpdatedEvent;
 
-        internal event Action<BlockedUserEventInternalDTO> InternalCallUnblockedUserEvent;
+        internal event Action<UnblockedUserEventInternalDTO> InternalCallUnblockedUserEvent;
         internal event Action<ConnectionErrorEventInternalDTO> InternalConnectionErrorEvent;
         internal event Action<CustomVideoEventInternalDTO> InternalCustomVideoEvent;
 
@@ -730,7 +730,7 @@ namespace StreamVideo.Core.LowLevelClient
                 CoordinatorEventType.CallSessionParticipantCountsUpdated,
                 e => InternalCallSessionParticipantCountsUpdatedEvent?.Invoke(e));
 
-            _coordinatorWS.RegisterEventType<BlockedUserEventInternalDTO>(CoordinatorEventType.CallUnblockedUser,
+            _coordinatorWS.RegisterEventType<UnblockedUserEventInternalDTO>(CoordinatorEventType.CallUnblockedUser,
                 e => InternalCallUnblockedUserEvent?.Invoke(e));
 
             _coordinatorWS.RegisterEventType<ConnectionErrorEventInternalDTO>(CoordinatorEventType.ConnectionError,

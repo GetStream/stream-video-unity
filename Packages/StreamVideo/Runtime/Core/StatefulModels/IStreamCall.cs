@@ -109,6 +109,11 @@ namespace StreamVideo.Core.StatefulModels
         /// Raised for both watched calls and the active call after call state (including <see cref="EndedAt"/>) is updated.
         /// </summary>
         event Action Ended;
+
+        /// <summary>
+        /// Event fired when <see cref="BlockedUserIds"/> changes due to a call refresh or a block/unblock event.
+        /// </summary>
+        event Action BlockedUserIdsChanged;
         
         /// <summary>
         /// Participants are users that are currently in the call. You can also get all users associated with the call via <see cref="Members"/>
@@ -183,9 +188,10 @@ namespace StreamVideo.Core.StatefulModels
         bool Recording { get; }
         
         /// <summary>
-        /// Users that are blocked in this call
+        /// IDs of users currently blocked in this call.
+        /// Changes raise <see cref="BlockedUserIdsChanged"/>.
         /// </summary>
-        IEnumerable<IStreamVideoUser> BlockedUsers { get; }
+        IReadOnlyList<string> BlockedUserIds { get; }
         CallSettings Settings { get; }
         bool Backstage { get; }
 

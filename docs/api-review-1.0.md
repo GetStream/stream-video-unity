@@ -33,6 +33,7 @@ The CI API baseline ([UNI-258](https://linear.app/stream/issue/UNI-258)) should 
 | `StreamDependenciesFactory` | Public virtual factory for all plumbing | Sealed; only `CreateTokenProvider` and `CreateDemoCredentialsProvider` are public |
 | `TokenProvider`, `StreamDemoCredentialsProvider` | Public constructors taking internal plumbing | Created through `StreamDependenciesFactory` |
 | Core plumbing | `IAuthProvider`, `IConnectionProvider`, `IStreamVideoLowLevelClient`, `ConnectionStateChangeHandler`, `ConnectionHandler`, `QueryOperatorTypeExt` | Internal |
+| Native audio processing | `IStreamVideoClient.SetAudioProcessingModule(...)`, `IStreamVideoClient.GetAudioProcessingModuleConfig(...)` | Removed from the public API; SDK manages native APM automatically. Typed `AudioProcessingConfig` / `NoiseSuppressionLevel` stay internal on `IInternalStreamVideoClient` for SDK debugging |
 
 ### Kept public on purpose
 

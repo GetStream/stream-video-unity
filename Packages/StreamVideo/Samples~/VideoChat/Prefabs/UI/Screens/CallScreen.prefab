@@ -3572,11 +3572,6 @@ MonoBehaviour:
   _joinCallIdInput: {fileID: 7384330386348051496}
   _cameraPanel: {fileID: 4044188062933599678}
   _microphonePanel: {fileID: 5500601330148208863}
-  _apmToggleBtn: {fileID: 0}
-  _echoToggleBtn: {fileID: 0}
-  _gainToggleBtn: {fileID: 0}
-  _noiseToggleBtn: {fileID: 0}
-  _noiseLvlBtn: {fileID: 0}
   _moreBtn: {fileID: 1203652339576512702}
   _moreOptionsWindow: {fileID: 567126780249490804}
 --- !u!1 &6480392315631565443

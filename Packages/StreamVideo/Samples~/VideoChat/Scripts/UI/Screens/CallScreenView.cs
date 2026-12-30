@@ -1,8 +1,4 @@
-﻿#if UNITY_ANDROID && !UNITY_EDITOR
-#define AUDIO_PROCESSING_ENABLED
-#endif
-using System;
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using StreamVideo.Core;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.ExampleProject.UI.Devices;
@@ -60,21 +56,6 @@ namespace StreamVideo.ExampleProject.UI.Screens
         private MicrophoneMediaDevicePanel _microphonePanel;
 
         [SerializeField]
-        private Button _apmToggleBtn;
-
-        [SerializeField]
-        private Button _echoToggleBtn;
-
-        [SerializeField]
-        private Button _gainToggleBtn;
-
-        [SerializeField]
-        private Button _noiseToggleBtn;
-
-        [SerializeField]
-        private Button _noiseLvlBtn;
-        
-        [SerializeField]
         private Button _moreBtn;
         
         [SerializeField]
@@ -82,7 +63,6 @@ namespace StreamVideo.ExampleProject.UI.Screens
 
         private IStreamCall _activeCall;
         private ParticipantView _currentDominantSpeakerView;
-        private AudioProcessingConfig _audioProcessingConfig;
 
         protected override void OnInit()
         {
@@ -96,16 +76,6 @@ namespace StreamVideo.ExampleProject.UI.Screens
             
             _moreOptionsWindow.Init(VideoManager);
             _moreBtn.onClick.AddListener(_moreOptionsWindow.Show);
-
-#if AUDIO_PROCESSING_ENABLED
-            _apmToggleBtn.onClick.AddListener(OnApmToggleClicked);
-            _echoToggleBtn.onClick.AddListener(OnEchoToggleClicked);
-            _noiseToggleBtn.onClick.AddListener(OnNoiseToggleClicked);
-            _gainToggleBtn.onClick.AddListener(OnGainToggleClicked);
-            _noiseLvlBtn.onClick.AddListener(OnNoiseLvlClicked);
-
-            BindAudioProcessingConfig(VideoManager.Client);
-#endif
         }
 
         protected void OnDestroy()
@@ -114,14 +84,6 @@ namespace StreamVideo.ExampleProject.UI.Screens
             {
                 VideoManager.ClientChanged -= OnClientChanged;
             }
-
-#if AUDIO_PROCESSING_ENABLED
-            if (_audioProcessingConfig != null)
-            {
-                _audioProcessingConfig.Updated -= AudioProcessingConfigUpdated;
-                _audioProcessingConfig = null;
-            }
-#endif
         }
 
         private void OnClientChanged(IStreamVideoClient previousClient, IStreamVideoClient currentClient)
@@ -133,9 +95,6 @@ namespace StreamVideo.ExampleProject.UI.Screens
 
             _cameraPanel.SetClient(currentClient);
             _microphonePanel.SetClient(currentClient);
-#if AUDIO_PROCESSING_ENABLED
-            BindAudioProcessingConfig(currentClient);
-#endif
         }
 
         protected override void OnShow(ShowArgs showArgs)
@@ -292,81 +251,5 @@ namespace StreamVideo.ExampleProject.UI.Screens
 
             _participantSessionIdToView.Clear();
         }
-        
-#if AUDIO_PROCESSING_ENABLED
-        private void BindAudioProcessingConfig(IStreamVideoClient client)
-        {
-            if (_audioProcessingConfig != null)
-            {
-                _audioProcessingConfig.Updated -= AudioProcessingConfigUpdated;
-            }
-
-            _audioProcessingConfig = new AudioProcessingConfig(client);
-            _audioProcessingConfig.Updated += AudioProcessingConfigUpdated;
-            _audioProcessingConfig.LoadCurrentConfig();
-        }
-
-        private void OnNoiseLvlClicked()
-        {
-            _audioProcessingConfig.NoiseLvl++;
-            _audioProcessingConfig.Apply();
-            _audioProcessingConfig.LoadCurrentConfig();
-        }
-
-        private void OnNoiseToggleClicked()
-        {
-            _audioProcessingConfig.NoiseEnabled = !_audioProcessingConfig.NoiseEnabled;
-            _audioProcessingConfig.Apply();
-            _audioProcessingConfig.LoadCurrentConfig();
-        }
-
-        private void OnGainToggleClicked()
-        {
-            _audioProcessingConfig.AutoGainEnabled = !_audioProcessingConfig.AutoGainEnabled;
-            _audioProcessingConfig.Apply();
-            _audioProcessingConfig.LoadCurrentConfig();
-        }
-
-        private void OnEchoToggleClicked()
-        {
-            _audioProcessingConfig.EchoEnabled = !_audioProcessingConfig.EchoEnabled;
-            _audioProcessingConfig.Apply();
-            _audioProcessingConfig.LoadCurrentConfig();
-        }
-
-        private void OnApmToggleClicked()
-        {
-            _audioProcessingConfig.Enabled = !_audioProcessingConfig.Enabled;
-            _audioProcessingConfig.Apply();
-            _audioProcessingConfig.LoadCurrentConfig();
-        }
-        
-        void AudioProcessingConfigUpdated()
-        {
-            var apmOn = _audioProcessingConfig.Enabled;
-
-            try
-            {
-                _apmToggleBtn.gameObject.GetComponentInChildren<TMP_Text>().text = apmOn ? "APM: ON" : "APM: OFF";
-                _apmToggleBtn.gameObject.GetComponent<Image>().color = apmOn ? Color.green : Color.red;
-            
-                _echoToggleBtn.gameObject.GetComponentInChildren<TMP_Text>().text = _audioProcessingConfig.EchoEnabled ? "Echo: ON" : "Echo: OFF";
-                _echoToggleBtn.gameObject.GetComponent<Image>().color = _audioProcessingConfig.EchoEnabled ? Color.green : Color.red;
-            
-            
-                _noiseToggleBtn.gameObject.GetComponentInChildren<TMP_Text>().text = _audioProcessingConfig.NoiseEnabled ? "Noise - ON" : "Noise - OFF";
-                _noiseToggleBtn.gameObject.GetComponent<Image>().color = _audioProcessingConfig.NoiseEnabled ? Color.green : Color.red;
-            
-                _gainToggleBtn.gameObject.GetComponentInChildren<TMP_Text>().text = _audioProcessingConfig.AutoGainEnabled ? "Auto Gain: ON" : "Auto Gain: OFF";
-                _gainToggleBtn.gameObject.GetComponent<Image>().color = _audioProcessingConfig.AutoGainEnabled ? Color.green : Color.red;
-            
-                _noiseLvlBtn.gameObject.GetComponentInChildren<TMP_Text>().text = "Noise Lvl: " + _audioProcessingConfig.NoiseLvl;
-            }
-            catch (Exception e)
-            {
-                Debug.LogException(e);
-            }
-        }
-#endif
     }
 }

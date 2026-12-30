@@ -12,6 +12,7 @@ using System.Runtime.CompilerServices;
 #endif
 
 #if STREAM_DEBUG_ENABLED
+[assembly: InternalsVisibleTo("StreamVideo.DevTools.AudioProcessingDebug")]
 [assembly: InternalsVisibleTo("StreamVideo.ExampleProject")]
 #endif
 

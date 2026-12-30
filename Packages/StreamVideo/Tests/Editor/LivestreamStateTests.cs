@@ -1050,7 +1050,7 @@ namespace StreamVideo.Tests.Editor
             var recordingReadyCount = 0;
             callStop.Updated += () => updatedCount++;
             callStop.LiveStarted += () => liveStartedCount++;
-            callStop.ReactionAdded += (_, _) => reactionCount++;
+            callStop.ReactionAdded += _ => reactionCount++;
             callStop.CustomEventReceived += _ => customEventCount++;
             callStop.Ended += () => endedCount++;
             callStop.RecordingReady += _ => recordingReadyCount++;

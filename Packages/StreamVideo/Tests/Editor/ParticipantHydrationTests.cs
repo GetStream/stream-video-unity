@@ -1,6 +1,7 @@
 #if STREAM_TESTS_ENABLED
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Google.Protobuf.WellKnownTypes;
@@ -655,9 +656,10 @@ namespace StreamVideo.Tests.Editor
                     JoinedAt = Timestamp.FromDateTimeOffset(later),
                 });
 
-            Assert.That(call.SortedParticipants[0].SessionId, Is.EqualTo("s-known-later"),
+            var initialSorted = call.SortedParticipants.ToList();
+            Assert.That(initialSorted[0].SessionId, Is.EqualTo("s-known-later"),
                 "Precondition: non-null JoinedAt sorts ahead of null JoinedAt.");
-            Assert.That(call.SortedParticipants[1].SessionId, Is.EqualTo("s-null-first"),
+            Assert.That(initialSorted[1].SessionId, Is.EqualTo("s-null-first"),
                 "Precondition: null JoinedAt sorts after non-null JoinedAt.");
 
             var sortedUpdatedCount = 0;
@@ -676,9 +678,10 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(sortedUpdatedCount, Is.EqualTo(1),
                 "SFU ParticipantUpdated that populates JoinedAt must refresh SortedParticipants.");
-            Assert.That(call.SortedParticipants[0].SessionId, Is.EqualTo("s-null-first"),
+            var updatedSorted = call.SortedParticipants.ToList();
+            Assert.That(updatedSorted[0].SessionId, Is.EqualTo("s-null-first"),
                 "Participant whose JoinedAt arrived later with an earlier timestamp must move ahead.");
-            Assert.That(call.SortedParticipants[1].SessionId, Is.EqualTo("s-known-later"),
+            Assert.That(updatedSorted[1].SessionId, Is.EqualTo("s-known-later"),
                 "Later-joining participant must move after the earlier-joining participant.");
         }
 
@@ -698,7 +701,8 @@ namespace StreamVideo.Tests.Editor
                     JoinedAt = Timestamp.FromDateTimeOffset(later),
                 });
 
-            Assert.That(call.SortedParticipants[0].SessionId, Is.EqualTo("s-coord-later"),
+            var initialSorted = call.SortedParticipants.ToList();
+            Assert.That(initialSorted[0].SessionId, Is.EqualTo("s-coord-later"),
                 "Precondition: non-null JoinedAt sorts ahead of null JoinedAt.");
 
             var joinedCount = 0;
@@ -726,9 +730,10 @@ namespace StreamVideo.Tests.Editor
                 "Updating an existing participant via Coordinator must not re-fire ParticipantJoined.");
             Assert.That(sortedUpdatedCount, Is.EqualTo(1),
                 "Coordinator update populating JoinedAt on an existing participant must refresh SortedParticipants.");
-            Assert.That(call.SortedParticipants[0].SessionId, Is.EqualTo("s-coord-null"),
+            var updatedSorted = call.SortedParticipants.ToList();
+            Assert.That(updatedSorted[0].SessionId, Is.EqualTo("s-coord-null"),
                 "Participant hydrated with an earlier JoinedAt via Coordinator must move ahead.");
-            Assert.That(call.SortedParticipants[1].SessionId, Is.EqualTo("s-coord-later"),
+            Assert.That(updatedSorted[1].SessionId, Is.EqualTo("s-coord-later"),
                 "Later-joining participant must move after the earlier-joining participant.");
         }
 
@@ -748,7 +753,8 @@ namespace StreamVideo.Tests.Editor
                     JoinedAt = Timestamp.FromDateTimeOffset(later),
                 });
 
-            Assert.That(call.SortedParticipants[0].SessionId, Is.EqualTo("s-sfu-later"),
+            var initialSorted = call.SortedParticipants.ToList();
+            Assert.That(initialSorted[0].SessionId, Is.EqualTo("s-sfu-later"),
                 "Precondition: non-null JoinedAt sorts ahead of null JoinedAt.");
 
             var joinedCount = 0;
@@ -772,10 +778,177 @@ namespace StreamVideo.Tests.Editor
                 "Updating an existing participant via SFU ParticipantJoined must not re-fire ParticipantJoined.");
             Assert.That(sortedUpdatedCount, Is.EqualTo(1),
                 "SFU ParticipantJoined populating JoinedAt on an existing participant must refresh SortedParticipants.");
-            Assert.That(call.SortedParticipants[0].SessionId, Is.EqualTo("s-sfu-null"),
+            var updatedSorted = call.SortedParticipants.ToList();
+            Assert.That(updatedSorted[0].SessionId, Is.EqualTo("s-sfu-null"),
                 "Participant hydrated with an earlier JoinedAt via SFU ParticipantJoined must move ahead.");
-            Assert.That(call.SortedParticipants[1].SessionId, Is.EqualTo("s-sfu-later"),
+            Assert.That(updatedSorted[1].SessionId, Is.EqualTo("s-sfu-later"),
                 "Later-joining participant must move after the earlier-joining participant.");
+        }
+
+        [Test]
+        public void When_coordinator_participant_joined_omits_role_expect_no_exception_and_events_and_sort_refreshed()
+        {
+            var earlier = new DateTimeOffset(2026, 12, 29, 20, 0, 0, TimeSpan.Zero);
+            var later = earlier.AddMinutes(1);
+
+            var call = CreateJoinedCall(
+                new SfuParticipant { SessionId = "s-existing-null-role", UserId = "u-e1", Name = "First", JoinedAt = null },
+                new SfuParticipant
+                {
+                    SessionId = "s-existing-later",
+                    UserId = "u-e2",
+                    Name = "Second",
+                    JoinedAt = Timestamp.FromDateTimeOffset(later),
+                });
+
+            var joinedSessions = new List<string>();
+            var sortedUpdatedCount = 0;
+            call.ParticipantJoined += p => joinedSessions.Add(p.SessionId);
+            call.SortedParticipantsUpdated += () => sortedUpdatedCount++;
+
+            Assert.DoesNotThrow(() =>
+            {
+                call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+                {
+                    CallCid = call.Cid,
+                    Participant = new CallParticipantResponseInternalDTO
+                    {
+                        UserSessionId = "s-existing-null-role",
+                        JoinedAt = earlier,
+                        Role = null,
+                        User = new UserResponseInternalDTO
+                        {
+                            Id = "u-e1",
+                            Name = "First",
+                        },
+                    },
+                }, _cache);
+            }, "Coordinator participant joined with null Role on existing participant must not throw.");
+
+            Assert.That(joinedSessions, Is.Empty,
+                "Updating an existing participant via Coordinator with omitted Role must not re-fire ParticipantJoined.");
+            Assert.That(sortedUpdatedCount, Is.EqualTo(1),
+                "Coordinator participant joined with omitted Role must still refresh SortedParticipants when JoinedAt changes.");
+            var sortedAfterHydration = call.SortedParticipants.ToList();
+            Assert.That(sortedAfterHydration[0].SessionId, Is.EqualTo("s-existing-null-role"),
+                "Participant hydrated via Coordinator with omitted Role must move ahead based on earlier JoinedAt.");
+            Assert.That(call.Session.ParticipantsCountByRole, Is.Empty,
+                "Omitting Role when participant has no preserved Role must not insert a null or empty key into ParticipantsCountByRole.");
+
+            Assert.DoesNotThrow(() =>
+            {
+                call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+                {
+                    CallCid = call.Cid,
+                    Participant = new CallParticipantResponseInternalDTO
+                    {
+                        UserSessionId = "s-new-null-role",
+                        JoinedAt = later.AddMinutes(1),
+                        Role = null,
+                        User = new UserResponseInternalDTO
+                        {
+                            Id = "u-n1",
+                            Name = "Third",
+                        },
+                    },
+                }, _cache);
+
+                call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+                {
+                    CallCid = call.Cid,
+                    Participant = new CallParticipantResponseInternalDTO
+                    {
+                        UserSessionId = "s-new-empty-role",
+                        JoinedAt = later.AddMinutes(2),
+                        Role = string.Empty,
+                        User = new UserResponseInternalDTO
+                        {
+                            Id = "u-n2",
+                            Name = "Fourth",
+                        },
+                    },
+                }, _cache);
+            }, "Coordinator participant joined for new participants with null or empty Role must not throw.");
+
+            Assert.That(joinedSessions, Is.EqualTo(new[] { "s-new-null-role", "s-new-empty-role" }),
+                "ParticipantJoined must still fire when Coordinator payload omits Role.");
+            Assert.That(call.Session.ParticipantsCountByRole, Is.Empty,
+                "Null or empty Role must not populate bogus keys in ParticipantsCountByRole.");
+            Assert.That(call.Session.ParticipantCount.Total, Is.EqualTo(4u),
+                "ParticipantCount.Total must still reflect all participants even when Role is omitted.");
+        }
+
+        [Test]
+        public void When_coordinator_participant_left_omits_role_expect_preserved_role_count_decremented_and_participant_removed()
+        {
+            var call = CreateJoinedCall();
+            var leftSessions = new List<(string sessionId, string userId)>();
+            call.ParticipantLeft += (sessionId, userId) => leftSessions.Add((sessionId, userId));
+
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-left-host",
+                    Role = "host",
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "u-left-host",
+                        Name = "Host",
+                    },
+                },
+            }, _cache);
+
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-left-norole",
+                    Role = null,
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "u-left-norole",
+                        Name = "NoRole",
+                    },
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole.TryGetValue("host", out var hostCountBefore) && hostCountBefore == 1,
+                Is.True, "Precondition: host role count must be 1 after host joins.");
+
+            Assert.DoesNotThrow(() =>
+            {
+                call.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
+                {
+                    CallCid = call.Cid,
+                    Participant = new CallParticipantResponseInternalDTO
+                    {
+                        UserSessionId = "s-left-host",
+                        Role = null,
+                    },
+                }, _cache);
+
+                call.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
+                {
+                    CallCid = call.Cid,
+                    Participant = new CallParticipantResponseInternalDTO
+                    {
+                        UserSessionId = "s-left-norole",
+                        Role = null,
+                    },
+                }, _cache);
+            }, "Coordinator participant left with omitted Role must not throw.");
+
+            Assert.That(call.Session.ParticipantsCountByRole.ContainsKey("host"), Is.False,
+                "Coordinator participant left omitting Role must fall back to preserved participant.Role and decrement role counts.");
+            Assert.That(call.Participants, Is.Empty,
+                "Both participants must be removed from Call.Participants.");
+            Assert.That(call.Session.ParticipantCount.Total, Is.EqualTo(0u),
+                "ParticipantCount.Total must drop to 0 after both participants leave.");
+            Assert.That(leftSessions, Is.EqualTo(new[] { ("s-left-host", "u-left-host"), ("s-left-norole", "u-left-norole") }),
+                "ParticipantLeft must still fire for both participants when Role is omitted.");
         }
 
         private StreamCall CreateJoinedCall(params SfuParticipant[] snapshots)

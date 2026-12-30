@@ -1073,7 +1073,7 @@ namespace StreamVideo.Core
                 });
 
 #if STREAM_DEBUG_ENABLED
-        public Task SendDebugLogs(string callId, string participantId)
+        internal Task SendDebugLogs(string callId, string participantId)
             => _feedbackReporter?.SendCallReport(callId, participantId) ?? Task.CompletedTask;
 #endif
 

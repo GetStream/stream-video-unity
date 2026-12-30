@@ -473,9 +473,12 @@ namespace StreamVideo.Core.StatefulModels
             => RemoveMembersAsync(participants.Select(u => u.UserId));
 
         public async Task<QueryMembersResult> QueryMembersAsync(IEnumerable<IFieldFilterRule> filters = null,
-            CallMemberSort sort = null, int limit = 25, string prev = null, string next = null)
+            CallMemberSort sort = null, int limit = 25, string prev = null, string next = null,
+            CancellationToken cancellationToken = default)
         {
             ThrowIfHandleInvalid();
+            cancellationToken.ThrowIfCancellationRequested();
+
             var request = new QueryCallMembersRequestInternalDTO
             {
                 FilterConditions = FieldFilterRule.BuildFilterConditions(filters),
@@ -488,17 +491,18 @@ namespace StreamVideo.Core.StatefulModels
             };
 
             QueryCallMembersResponseInternalDTO response;
-            using (var sessionLinkedCts = Client.CreateSessionLinkedTokenSource(CancellationToken.None,
+            using (var sessionLinkedCts = Client.CreateSessionLinkedTokenSource(cancellationToken,
                 out var sessionGeneration))
             {
-                var cancellationToken = sessionLinkedCts?.Token ?? CancellationToken.None;
+                var linkedCancellationToken = sessionLinkedCts?.Token ?? cancellationToken;
                 try
                 {
                     response = await LowLevelClient.InternalVideoClientApi.QueryMembersAsync(request,
-                        cancellationToken);
+                        linkedCancellationToken);
                 }
                 catch (OperationCanceledException)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     Client.ThrowIfSessionSuperseded(sessionGeneration);
                     if (!IsHandleValid)
                     {
@@ -509,6 +513,7 @@ namespace StreamVideo.Core.StatefulModels
                     throw;
                 }
 
+                cancellationToken.ThrowIfCancellationRequested();
                 Client.ThrowIfSessionSuperseded(sessionGeneration);
                 if (!IsHandleValid)
                 {

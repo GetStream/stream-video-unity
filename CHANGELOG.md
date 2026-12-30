@@ -4,6 +4,8 @@ Unreleased:
 
 The public API is frozen for 1.0. Upgrade notes: https://getstream.io/video/docs/unity/guides/upgrade-to-1-0/. The threading contract is at https://getstream.io/video/docs/unity/guides/client-lifecycle/.
 
+- Removed `#if STREAM_DEBUG_ENABLED Task SendDebugLogs(string callId, string participantId)` from `IStreamVideoClient` so the public interface no longer changes with `STREAM_DEBUG_ENABLED` (the internal implementation on `StreamVideoClient` remains behind `STREAM_DEBUG_ENABLED`, and the VideoChat sample no longer invokes it)
+- `IStreamCall.QueryMembersAsync` now accepts `CancellationToken cancellationToken = default` as its last parameter (matching `IStreamVideoClient.QueryCallsAsync`). Canceling the caller's token throws `OperationCanceledException` and does not update the cache. Custom `IStreamCall` implementers and mocks must be updated for the new parameter
 - `IStreamCall.ReactionAdded` changed from `CallReactionAddedHandler` (`(Reaction, IStreamVideoCallParticipant)`) to `event Action<Reaction>`, and `CallReactionAddedHandler` is removed. Reaction events are user-scoped and do not carry a `session_id`; read the sender from `reaction.User` instead, and update subscribers and custom `IStreamCall` implementers and mocks
 - `StreamVideo.Core.ConnectionState` is now internal (no public API exposed or accepted it). Use `IStreamVideoClient.IsConnected` instead
 - `IStreamVideoClient.SetAudioProcessingModule` and `IStreamVideoClient.GetAudioProcessingModuleConfig` are removed. The SDK manages native audio processing automatically; there is no public replacement for manual APM tuning. Remove direct calls and update custom `IStreamVideoClient` implementers and mocks

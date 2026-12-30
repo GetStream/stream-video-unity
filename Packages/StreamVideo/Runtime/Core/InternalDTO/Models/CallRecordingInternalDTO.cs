@@ -27,6 +27,12 @@ namespace StreamVideo.Core.InternalDTO.Models
         [Newtonsoft.Json.JsonProperty("filename", Required = Newtonsoft.Json.Required.Default)]
         public string Filename { get; set; } = default!;
 
+        [Newtonsoft.Json.JsonProperty("recording_type", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public string RecordingType { get; set; } = default!;
+
+        [Newtonsoft.Json.JsonProperty("session_id", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public string SessionId { get; set; } = default!;
+
         [Newtonsoft.Json.JsonProperty("start_time", Required = Newtonsoft.Json.Required.Default)]
         public System.DateTimeOffset StartTime { get; set; } = default!;
 

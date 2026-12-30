@@ -495,10 +495,13 @@ namespace StreamVideo.Tests.Editor
 
             var eventsOrder = new List<string>();
             var recordingWhenFailedFired = true;
+            CallRecordingEvent failedEvent = null;
+            var failedAt = new DateTimeOffset(2026, 12, 29, 12, 0, 0, TimeSpan.Zero);
             call.Updated += () => eventsOrder.Add("updated");
-            call.RecordingFailed += () =>
+            call.RecordingFailed += evt =>
             {
                 recordingWhenFailedFired = call.Recording;
+                failedEvent = evt;
                 eventsOrder.Add("failed");
             };
 
@@ -506,12 +509,21 @@ namespace StreamVideo.Tests.Editor
             {
                 Type = CoordinatorEventType.CallRecordingFailed,
                 CallCid = call.Cid,
+                EgressId = "egress-fail-1",
+                CreatedAt = failedAt,
             });
             env.Client.Update();
 
             Assert.That(call.Recording, Is.False, "recording_failed must set Recording to false.");
             Assert.That(recordingWhenFailedFired, Is.False,
                 "Recording must already be false before RecordingFailed is invoked.");
+            Assert.That(failedEvent, Is.Not.Null, "RecordingFailed must deliver a CallRecordingEvent payload.");
+            Assert.That(failedEvent.RecordingType, Is.EqualTo(RecordingType.Composite),
+                "Missing recording_type on recording_failed must default to Composite.");
+            Assert.That(failedEvent.EgressId, Is.EqualTo("egress-fail-1"),
+                "RecordingFailed payload must preserve egress_id.");
+            Assert.That(failedEvent.CreatedAt, Is.EqualTo(failedAt),
+                "RecordingFailed payload must preserve created_at.");
             Assert.That(eventsOrder, Is.EqualTo(new[] { "updated", "failed" }),
                 "Updated must fire before RecordingFailed, matching HLS failed.");
         }
@@ -2152,7 +2164,7 @@ namespace StreamVideo.Tests.Editor
                 typeof(AudioSettings), typeof(BackstageSettings), typeof(BroadcastSettings),
                 typeof(CallEgress), typeof(CallEgressHLS), typeof(CallEgressRTMP),
                 typeof(CustomCallEvent), typeof(CallIngress), typeof(CallIngressRTMP),
-                typeof(CallMember), typeof(CallRecording), typeof(CallSession),
+                typeof(CallMember), typeof(CallRecording), typeof(CallRecordingEvent), typeof(CallSession),
                 typeof(CallSettings), typeof(GeofenceSettings), typeof(HLSSettings),
                 typeof(Reaction), typeof(RecordSettings), typeof(RingSettings),
                 typeof(ScreensharingSettings), typeof(TargetResolution),

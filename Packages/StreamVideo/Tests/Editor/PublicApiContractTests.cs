@@ -2129,6 +2129,7 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(typeof(CallingState).IsPublic, Is.False, "CallingState must be internal.");
             Assert.That(typeof(CallingStateChangedHandler).IsPublic, Is.False, "CallingStateChangedHandler must be internal.");
+            Assert.That(typeof(ConnectionState).IsPublic, Is.False, "ConnectionState must be internal.");
             Assert.That(typeof(IStreamStatefulModel).IsPublic, Is.False, "IStreamStatefulModel must be internal.");
             Assert.That(typeof(APIError).IsPublic, Is.False, "APIError must be internal.");
             Assert.That(typeof(ReconnectStrategy).IsPublic, Is.False, "ReconnectStrategy must be internal.");

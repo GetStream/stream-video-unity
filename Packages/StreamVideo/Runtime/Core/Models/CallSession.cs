@@ -64,6 +64,15 @@ namespace StreamVideo.Core.Models
         void IStateLoadableFrom<CallSessionResponseInternalDTO, CallSession>.LoadFromDto(
             CallSessionResponseInternalDTO dto, ICache cache)
         {
+            var isNewSession = !string.IsNullOrEmpty(Id) &&
+                               !string.IsNullOrEmpty(dto.Id) &&
+                               !string.Equals(Id, dto.Id, StringComparison.Ordinal);
+            if (isNewSession)
+            {
+                _countedRoleBySessionId.Clear();
+                _sfuLeftSessionIds.Clear();
+            }
+
             _acceptedBy.TryReplaceValuesFromDto(dto.AcceptedBy);
             EndedAt = dto.EndedAt;
             Id = dto.Id;
@@ -154,6 +163,7 @@ namespace StreamVideo.Core.Models
 
                         if (tempNewSessionIds.Add(participant.SessionId))
                         {
+                            _sfuLeftSessionIds.Remove(participant.SessionId);
                             nextParticipants.Add(participant);
                         }
                     }
@@ -228,6 +238,11 @@ namespace StreamVideo.Core.Models
                 participant = cache.TryCreateOrUpdate(dto);
             }
 
+            if (participant != null && !string.IsNullOrEmpty(participant.SessionId))
+            {
+                _sfuLeftSessionIds.Remove(participant.SessionId);
+            }
+
             if (!_participants.Contains(participant))
             {
                 _participants.Add(participant);
@@ -246,6 +261,11 @@ namespace StreamVideo.Core.Models
         internal StreamVideoCallParticipant AddOrUpdateParticipantFromSfu(SfuParticipant participantDto, ICache cache)
         {
             var participant = cache.TryCreateOrUpdate(participantDto);
+
+            if (participant != null && !string.IsNullOrEmpty(participant.SessionId))
+            {
+                _sfuLeftSessionIds.Remove(participant.SessionId);
+            }
 
             if (!_participants.Contains(participant))
             {
@@ -275,7 +295,14 @@ namespace StreamVideo.Core.Models
                 participant = _participants.Find(p => p.SessionId == sessionId);
             }
 
-            if (participant != null && !participant.IsLocalParticipant && _participants.Remove(participant))
+            if (participant != null && participant.IsLocalParticipant)
+            {
+                return;
+            }
+
+            MarkSessionLeftOnSfu(sessionId);
+
+            if (participant != null && _participants.Remove(participant))
             {
                 ParticipantRemoved?.Invoke(sessionId, participantLeft.Participant.UserId);
                 cache.CallParticipants.TryRemove(sessionId);
@@ -381,15 +408,27 @@ namespace StreamVideo.Core.Models
             }
 
             var wasRemoved = _participants.Remove(participant);
+            _sfuLeftSessionIds.Remove(sessionId);
 
-            string roleToDecrement;
+            string roleToDecrement = null;
             if (_countedRoleBySessionId.TryGetValue(sessionId, out var countedRole))
             {
-                roleToDecrement = countedRole;
+                if (!string.IsNullOrEmpty(countedRole) &&
+                    _participantsCountByRole.TryGetValue(countedRole, out var currentCount) &&
+                    currentCount >= CountTrackedSessionsWithRole(countedRole))
+                {
+                    roleToDecrement = countedRole;
+                }
             }
             else
             {
-                roleToDecrement = !string.IsNullOrEmpty(participantDto.Role) ? participantDto.Role : participant.Role;
+                var fallbackRole = !string.IsNullOrEmpty(participantDto.Role) ? participantDto.Role : participant.Role;
+                if (!string.IsNullOrEmpty(fallbackRole) &&
+                    _participantsCountByRole.TryGetValue(fallbackRole, out var currentCount) &&
+                    currentCount > CountTrackedSessionsWithRole(fallbackRole))
+                {
+                    roleToDecrement = fallbackRole;
+                }
             }
 
             _countedRoleBySessionId[sessionId] = null;
@@ -413,6 +452,7 @@ namespace StreamVideo.Core.Models
         private readonly List<StreamVideoCallParticipant> _participants = new List<StreamVideoCallParticipant>();
         private readonly Dictionary<string, int> _participantsCountByRole = new Dictionary<string, int>();
         private readonly Dictionary<string, DateTimeOffset> _rejectedBy = new Dictionary<string, DateTimeOffset>();
+        private readonly HashSet<string> _sfuLeftSessionIds = new HashSet<string>(StringComparer.Ordinal);
 
         private void IncrementRoleCount(string role)
         {
@@ -444,31 +484,71 @@ namespace StreamVideo.Core.Models
             }
         }
 
+        private void MarkSessionLeftOnSfu(string sessionId)
+        {
+            if (_countedRoleBySessionId.TryGetValue(sessionId, out var countedRole) &&
+                !string.IsNullOrEmpty(countedRole) &&
+                (!_participantsCountByRole.TryGetValue(countedRole, out var currentCount) ||
+                 currentCount < CountTrackedSessionsWithRole(countedRole)))
+            {
+                // A counts snapshot already dropped this session's role count before SFU ParticipantLeft arrived.
+                _countedRoleBySessionId[sessionId] = null;
+                _sfuLeftSessionIds.Remove(sessionId);
+                return;
+            }
+
+            _sfuLeftSessionIds.Add(sessionId);
+        }
+
         private void SyncCountedRolesWithSnapshot()
         {
+            if (_sfuLeftSessionIds.Count > 0)
+            {
+                foreach (var sessionId in _sfuLeftSessionIds)
+                {
+                    _countedRoleBySessionId[sessionId] = null;
+                }
+
+                _sfuLeftSessionIds.Clear();
+            }
+
             if (_countedRoleBySessionId.Count == 0)
             {
                 return;
             }
 
-            using (new ListPoolScope<string>(out var keysToRemove))
+            using (new ListPoolScope<string>(out var keysToClear))
             {
                 foreach (var entry in _countedRoleBySessionId)
                 {
                     var countedRole = entry.Value;
-                    if (string.IsNullOrEmpty(countedRole) ||
-                        !_participantsCountByRole.TryGetValue(countedRole, out var roleCount) ||
-                        roleCount <= 0)
+                    if (!string.IsNullOrEmpty(countedRole) &&
+                        (!_participantsCountByRole.TryGetValue(countedRole, out var roleCount) ||
+                         roleCount <= 0))
                     {
-                        keysToRemove.Add(entry.Key);
+                        keysToClear.Add(entry.Key);
                     }
                 }
 
-                for (var i = 0; i < keysToRemove.Count; i++)
+                for (var i = 0; i < keysToClear.Count; i++)
                 {
-                    _countedRoleBySessionId.Remove(keysToRemove[i]);
+                    _countedRoleBySessionId[keysToClear[i]] = null;
                 }
             }
+        }
+
+        private int CountTrackedSessionsWithRole(string role)
+        {
+            var count = 0;
+            foreach (var entry in _countedRoleBySessionId)
+            {
+                if (string.Equals(entry.Value, role, StringComparison.Ordinal))
+                {
+                    count++;
+                }
+            }
+
+            return count;
         }
 
         /// <summary>

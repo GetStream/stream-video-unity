@@ -1111,8 +1111,19 @@ namespace StreamVideo.Tests.Editor
             Assert.That(call.Session.ParticipantsCountByRole["host"], Is.EqualTo(2),
                 "Precondition: two hosts must be counted.");
 
+            // Counts snapshot must preserve uncounted tracking for s-uncounted.
+            call.UpdateFromCoordinator(new CallSessionParticipantCountsUpdatedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                AnonymousParticipantCount = 0,
+                ParticipantsCountByRole = new Dictionary<string, int>
+                {
+                    ["host"] = 2,
+                },
+            });
+
             // Participant joined via Coordinator with omitted role (tracked as uncounted) leaving with Role="host"
-            // must NOT decrement the active hosts' count.
+            // after a counts snapshot must NOT decrement the active hosts' count.
             call.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
             {
                 CallCid = call.Cid,
@@ -1126,7 +1137,31 @@ namespace StreamVideo.Tests.Editor
             Assert.That(call.Session.ParticipantsCountByRole["host"], Is.EqualTo(2),
                 "Participant joined via Coordinator without a role must not decrement another participant's role count on leave.");
 
-            // Duplicate Coordinator Left for s-host-2 must only decrement host once.
+            // SFU-only participant with no prior Coordinator Joined must NOT steal a live tracked host's count on leave.
+            call.UpdateFromSfu(new ParticipantJoined
+            {
+                Participant = new SfuParticipant
+                {
+                    SessionId = "s-sfu-only",
+                    UserId = "u-sfu-only",
+                    Name = "SfuOnly",
+                },
+            }, _cache);
+
+            call.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-sfu-only",
+                    Role = "host",
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole["host"], Is.EqualTo(2),
+                "Untracked SFU-only participant leaving with Role=host must not decrement live tracked hosts.");
+
+            // Duplicate Coordinator Left for s-host-2 (both immediately and after a counts snapshot) must only decrement host once.
             call.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
             {
                 CallCid = call.Cid,
@@ -1136,6 +1171,26 @@ namespace StreamVideo.Tests.Editor
                     Role = "host",
                 },
             }, _cache);
+
+            call.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-host-2",
+                    Role = "host",
+                },
+            }, _cache);
+
+            call.UpdateFromCoordinator(new CallSessionParticipantCountsUpdatedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                AnonymousParticipantCount = 0,
+                ParticipantsCountByRole = new Dictionary<string, int>
+                {
+                    ["host"] = 1,
+                },
+            });
 
             call.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
             {
@@ -1148,7 +1203,7 @@ namespace StreamVideo.Tests.Editor
             }, _cache);
 
             Assert.That(call.Session.ParticipantsCountByRole["host"], Is.EqualTo(1),
-                "Duplicate Coordinator ParticipantLeft must not decrement the remaining host's role count.");
+                "Duplicate Coordinator ParticipantLeft (including after a counts snapshot) must not decrement the remaining host's role count.");
             Assert.That(call.Session.ParticipantCount.Total, Is.EqualTo(1u),
                 "ParticipantCount.Total must still reflect the remaining host.");
         }
@@ -1377,6 +1432,246 @@ namespace StreamVideo.Tests.Editor
 
             Assert.That(call.Session.ParticipantsCountByRole["host"], Is.EqualTo(1),
                 "Duplicate Coordinator ParticipantLeft for a pre-existing participant must not decrement another host's role count.");
+
+            // A subsequent counts snapshot must preserve the left tombstone so another duplicate Left still does not decrement.
+            call.UpdateFromCoordinator(new CallSessionParticipantCountsUpdatedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                AnonymousParticipantCount = 0,
+                ParticipantsCountByRole = new Dictionary<string, int>
+                {
+                    ["host"] = 1,
+                },
+            });
+
+            call.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-preexisting-host",
+                    Role = "host",
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole["host"], Is.EqualTo(1),
+                "Duplicate Coordinator ParticipantLeft after a counts snapshot must not decrement the remaining host.");
+        }
+
+        [Test]
+        public void When_sfu_participant_left_and_counts_snapshot_precede_coordinator_left_expect_remaining_role_count_preserved()
+        {
+            var call = CreateJoinedCall();
+
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-sfu-left-host-1",
+                    Role = "host",
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "u-sfu-left-host-1",
+                        Name = "Host 1",
+                    },
+                },
+            }, _cache);
+
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-sfu-left-host-2",
+                    Role = "host",
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "u-sfu-left-host-2",
+                        Name = "Host 2",
+                    },
+                },
+            }, _cache);
+
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-sfu-left-host-3",
+                    Role = "host",
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "u-sfu-left-host-3",
+                        Name = "Host 3",
+                    },
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole["host"], Is.EqualTo(3),
+                "Precondition: three hosts must be counted.");
+
+            // Host 1 leaves via SFU, then a Coordinator counts snapshot already reflects host=2.
+            call.UpdateFromSfu(new ParticipantLeft
+            {
+                Participant = new SfuParticipant
+                {
+                    SessionId = "s-sfu-left-host-1",
+                    UserId = "u-sfu-left-host-1",
+                },
+            }, _cache);
+
+            call.UpdateFromCoordinator(new CallSessionParticipantCountsUpdatedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                AnonymousParticipantCount = 0,
+                ParticipantsCountByRole = new Dictionary<string, int>
+                {
+                    ["host"] = 2,
+                },
+            });
+
+            // Delayed Coordinator ParticipantLeft with omitted Role must NOT decrement remaining hosts.
+            call.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-sfu-left-host-1",
+                    Role = null,
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole["host"], Is.EqualTo(2),
+                "Coordinator ParticipantLeft with omitted Role after SFU ParticipantLeft and counts snapshot must not decrement remaining hosts.");
+
+            // Host 2: counts snapshot arrives BEFORE SFU ParticipantLeft, then Coordinator Left carries Role="host".
+            call.UpdateFromCoordinator(new CallSessionParticipantCountsUpdatedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                AnonymousParticipantCount = 0,
+                ParticipantsCountByRole = new Dictionary<string, int>
+                {
+                    ["host"] = 1,
+                },
+            });
+
+            call.UpdateFromSfu(new ParticipantLeft
+            {
+                Participant = new SfuParticipant
+                {
+                    SessionId = "s-sfu-left-host-2",
+                    UserId = "u-sfu-left-host-2",
+                },
+            }, _cache);
+
+            call.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-sfu-left-host-2",
+                    Role = "host",
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole["host"], Is.EqualTo(1),
+                "Coordinator ParticipantLeft with Role=host after counts snapshot and SFU ParticipantLeft must preserve the remaining host count.");
+
+            // When the final live host leaves, host count drops to 0 cleanly.
+            call.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-sfu-left-host-3",
+                    Role = null,
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole, Is.Empty,
+                "Final live host leaving must clear the host role count cleanly.");
+        }
+
+        [Test]
+        public void When_sfu_participant_left_precedes_coordinator_left_without_snapshot_expect_role_count_decremented()
+        {
+            var call = CreateJoinedCall();
+
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-order-host-1",
+                    Role = "host",
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "u-order-host-1",
+                        Name = "Order Host 1",
+                    },
+                },
+            }, _cache);
+
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-order-host-2",
+                    Role = "host",
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "u-order-host-2",
+                        Name = "Order Host 2",
+                    },
+                },
+            }, _cache);
+
+            // SFU ParticipantLeft arrives before Coordinator ParticipantLeft with NO intermediate counts snapshot.
+            call.UpdateFromSfu(new ParticipantLeft
+            {
+                Participant = new SfuParticipant
+                {
+                    SessionId = "s-order-host-1",
+                    UserId = "u-order-host-1",
+                },
+            }, _cache);
+
+            call.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-order-host-1",
+                    Role = null,
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole["host"], Is.EqualTo(1),
+                "Coordinator ParticipantLeft with omitted Role after SFU ParticipantLeft (without a snapshot) must still decrement the host count.");
+
+            call.UpdateFromSfu(new ParticipantLeft
+            {
+                Participant = new SfuParticipant
+                {
+                    SessionId = "s-order-host-2",
+                    UserId = "u-order-host-2",
+                },
+            }, _cache);
+
+            call.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-order-host-2",
+                    Role = "host",
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole, Is.Empty,
+                "Second host leaving via SFU then Coordinator (without a snapshot) must clear the host role count cleanly.");
         }
 
         private StreamCall CreateJoinedCall(params SfuParticipant[] snapshots)

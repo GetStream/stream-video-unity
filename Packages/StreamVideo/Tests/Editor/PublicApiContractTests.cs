@@ -2213,8 +2213,9 @@ namespace StreamVideo.Tests.Editor
                     "QueryMembersAsync with an already-canceled token must not send an HTTP request.");
             }
 
-            // 2. Caller token canceled while QueryMembersAsync is in flight and HTTP still resolves 200
-            // throws OperationCanceledException carrying the caller's token and does not populate the user cache.
+            // 2. Caller token canceled while HTTP is in flight before the 200 response completes
+            // cancels the linked token, throws OperationCanceledException carrying the caller's token,
+            // and does not populate the user cache.
             using (var inFlightCts = new CancellationTokenSource())
             {
                 var inFlightTcs = new TaskCompletionSource<HttpResponse>();
@@ -2273,6 +2274,65 @@ namespace StreamVideo.Tests.Editor
                     "Canceled HTTP request during QueryMembersAsync must throw OperationCanceledException.");
                 Assert.That(httpCancelEx.CancellationToken, Is.EqualTo(httpCancelCts.Token),
                     "OperationCanceledException must carry the caller's canceled token rather than the internal linked token.");
+            }
+
+            // 4. Caller token canceled after HTTP 200 and deserialization have already completed
+            // (so InternalApiClientBase does not throw) hits StreamCall's post-response cancellation guard,
+            // throws OperationCanceledException carrying the caller's token, and does not populate the user cache.
+            using (var postResponseCts = new CancellationTokenSource())
+            {
+                var postResponseTcs = new TaskCompletionSource<HttpResponse>();
+                var canceledAfterDeserialization = false;
+                env.NextHttpResponseTask = postResponseTcs.Task;
+                env.OnLogInfo = message =>
+                {
+                    if (!canceledAfterDeserialization && message != null &&
+                        message.Contains("post-response-canceled-member"))
+                    {
+                        canceledAfterDeserialization = true;
+                        postResponseCts.Cancel();
+                    }
+                };
+
+                try
+                {
+                    var postResponseTask = call.QueryMembersAsync(cancellationToken: postResponseCts.Token);
+                    Assert.That(env.LastCancellationToken.IsCancellationRequested, Is.False,
+                        "Linked token must still be live when the 200 response arrives.");
+
+                    postResponseTcs.SetResult(new HttpResponse(true, 200, _serializer.Serialize(
+                        new QueryCallMembersResponseInternalDTO
+                        {
+                            Members = new List<MemberResponseInternalDTO>
+                            {
+                                new MemberResponseInternalDTO
+                                {
+                                    UserId = "post-response-canceled-member",
+                                    Role = "user",
+                                    User = new UserResponseInternalDTO
+                                    {
+                                        Id = "post-response-canceled-member",
+                                        Name = "Post-Response Canceled Member",
+                                        Custom = new Dictionary<string, object>(),
+                                    },
+                                },
+                            },
+                        })));
+
+                    var postResponseEx = await CatchAsync<OperationCanceledException>(postResponseTask);
+                    Assert.That(canceledAfterDeserialization, Is.True,
+                        "Cancellation must trigger in LogRestCall after InternalApiClientBase's post-HTTP check and deserialization.");
+                    Assert.That(postResponseEx, Is.Not.Null,
+                        "Canceling after HTTP 200 and deserialization must still throw OperationCanceledException via the post-response guard.");
+                    Assert.That(postResponseEx.CancellationToken, Is.EqualTo(postResponseCts.Token),
+                        "Post-response OperationCanceledException must carry the caller's canceled token.");
+                    Assert.That(env.Cache.Users.TryGet("post-response-canceled-member", out _), Is.False,
+                        "Post-response canceled QueryMembersAsync must not populate the user cache.");
+                }
+                finally
+                {
+                    env.OnLogInfo = null;
+                }
             }
         }
 
@@ -2409,12 +2469,14 @@ namespace StreamVideo.Tests.Editor
             public CancellationToken LastCancellationToken { get; private set; }
             public int HttpRequestCount { get; private set; }
             public Task<HttpResponse> NextHttpResponseTask { get; set; }
+            public Action<string> OnLogInfo { get; set; }
 
             public ContractClientHarness(string defaultUserId)
             {
                 _defaultUserId = defaultUserId;
                 _serializer = new NewtonsoftJsonSerializer();
                 _logs = Substitute.For<ILogs>();
+                _logs.When(x => x.Info(Arg.Any<string>())).Do(call => OnLogInfo?.Invoke(call.ArgAt<string>(0)));
                 _wsMessages = new Queue<byte[]>();
 
                 var timeService = Substitute.For<ITimeService>();

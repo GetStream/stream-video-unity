@@ -307,7 +307,14 @@ namespace StreamVideo.Core.StatefulModels
         /// </summary>
         Task<IReadOnlyList<CallRecording>> ListRecordingsAsync();
 
-        Task MuteAllUsersAsync(bool audio, bool video, bool screenShare);
+        /// <summary>
+        /// Requests the server to mute the specified tracks for all users in this call.
+        /// Server mute is user-scoped across all sessions. To mute only the local microphone or camera on this
+        /// device, use <see cref="IStreamVideoClient.AudioDeviceManager"/> or
+        /// <see cref="IStreamVideoClient.VideoDeviceManager"/>.
+        /// </summary>
+        /// <param name="options">Track flags specifying which tracks to mute. Must not be <c>null</c>.</param>
+        Task MuteAllUsersAsync(MuteOptions options);
 
         Task BlockUserAsync(string userId);
 
@@ -371,23 +378,38 @@ namespace StreamVideo.Core.StatefulModels
 
         Task RemoveMembersAsync(IEnumerable<IStreamVideoCallParticipant> participants);
 
-        Task MuteUsersAsync(IEnumerable<string> userIds, bool audio, bool video, bool screenShare);
-
-        Task MuteUsersAsync(IEnumerable<IStreamVideoUser> users, bool audio, bool video, bool screenShare);
-
-        Task MuteUsersAsync(IEnumerable<IStreamVideoCallParticipant> participants, bool audio, bool video,
-            bool screenShare);
-        
         /// <summary>
-        /// Asks the server to mute the local participant. Requires joining the call first.
+        /// Requests the server to mute the specified tracks for the given user IDs across all of their sessions in
+        /// this call. Duplicate, null, and whitespace-only IDs are ignored; throws <see cref="ArgumentException"/>
+        /// if no non-empty user IDs remain, or <see cref="ArgumentNullException"/> if <paramref name="options"/> is
+        /// <c>null</c>. To mute only the local microphone or camera on this device, use
+        /// <see cref="IStreamVideoClient.AudioDeviceManager"/> or <see cref="IStreamVideoClient.VideoDeviceManager"/>.
         /// </summary>
-        Task MuteSelfAsync(bool audio, bool video, bool screenShare);
+        /// <param name="userIds">User IDs to mute.</param>
+        /// <param name="options">Track flags specifying which tracks to mute. Must not be <c>null</c>.</param>
+        Task MuteUsersAsync(IEnumerable<string> userIds, MuteOptions options);
 
         /// <summary>
-        /// Asks the server to mute every participant except the local one. Completes without a request when nobody
-        /// else is in the call. Requires joining the call first.
+        /// Requests the server to mute the specified tracks for the given users across all of their sessions in this
+        /// call. Null entries and duplicate or empty user IDs are ignored; throws <see cref="ArgumentException"/> if
+        /// no non-empty user IDs remain, or <see cref="ArgumentNullException"/> if <paramref name="options"/> is
+        /// <c>null</c>.
         /// </summary>
-        Task MuteOthersAsync(bool audio, bool video, bool screenShare);
+        /// <param name="users">Users to mute.</param>
+        /// <param name="options">Track flags specifying which tracks to mute. Must not be <c>null</c>.</param>
+        Task MuteUsersAsync(IEnumerable<IStreamVideoUser> users, MuteOptions options);
+
+        /// <summary>
+        /// Requests the server to mute the specified tracks for each participant's <see cref="IStreamVideoCallParticipant.UserId"/>.
+        /// Server mute is user-scoped, so muting a participant mutes all sessions of that user in this call.
+        /// Null entries and duplicate or empty user IDs are ignored; throws <see cref="ArgumentException"/> if no
+        /// non-empty user IDs remain, or <see cref="ArgumentNullException"/> if <paramref name="options"/> is
+        /// <c>null</c>. To mute only the local microphone or camera on this device, use
+        /// <see cref="IStreamVideoClient.AudioDeviceManager"/> or <see cref="IStreamVideoClient.VideoDeviceManager"/>.
+        /// </summary>
+        /// <param name="participants">Participants whose users will be muted.</param>
+        /// <param name="options">Track flags specifying which tracks to mute. Must not be <c>null</c>.</param>
+        Task MuteUsersAsync(IEnumerable<IStreamVideoCallParticipant> participants, MuteOptions options);
 
         /// <summary>
         /// Query members in this call. The result won't be stored in the call state. Returns an empty

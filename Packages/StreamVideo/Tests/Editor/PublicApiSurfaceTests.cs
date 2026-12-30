@@ -1,8 +1,11 @@
 #if STREAM_TESTS_ENABLED
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text.RegularExpressions;
+using System.Threading;
 using NUnit.Framework;
 using StreamVideo.Core;
 using StreamVideo.Core.DeviceManagers;
@@ -176,6 +179,58 @@ namespace StreamVideo.Tests.Editor
                 "VideoDeviceErrorKind must define StartFailed and StartTimedOut matching AudioDeviceErrorKind.");
         }
 
+        [Test]
+        public void When_inspecting_client_public_api_expect_no_send_debug_logs_member()
+        {
+            const BindingFlags anyMember = BindingFlags.Instance | BindingFlags.Static |
+                                           BindingFlags.Public | BindingFlags.NonPublic;
+            Assert.That(typeof(IStreamVideoClient).GetMethod("SendDebugLogs", anyMember), Is.Null,
+                "IStreamVideoClient must not expose SendDebugLogs under any compilation symbol.");
+
+            Assert.That(typeof(StreamVideoClient).GetMethod("SendDebugLogs",
+                    BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public), Is.Null,
+                "StreamVideoClient must not expose SendDebugLogs as a public method.");
+
+            // CI compiles without STREAM_DEBUG_ENABLED, so also assert against source text to catch
+            // preprocessor-guarded public declarations that reflection cannot see in default builds.
+            var interfaceSource = File.ReadAllText(PackageFile("Runtime", "Core", "IStreamVideoClient.cs"));
+            Assert.That(interfaceSource, Does.Not.Contain("SendDebugLogs"),
+                "IStreamVideoClient.cs must not declare SendDebugLogs under any compilation symbol.");
+
+            var clientSource = File.ReadAllText(PackageFile("Runtime", "Core", "StreamVideoClient.cs"));
+            Assert.That(
+                Regex.IsMatch(clientSource, @"\bpublic\s+(?:[\w<>\.\?,\[\]]+\s+)+SendDebugLogs\s*\("),
+                Is.False,
+                "StreamVideoClient.cs must not declare a public SendDebugLogs method under any compilation symbol.");
+            Assert.That(
+                Regex.IsMatch(clientSource, @"\bIStreamVideoClient\s*\.\s*SendDebugLogs\b"),
+                Is.False,
+                "StreamVideoClient.cs must not explicitly implement IStreamVideoClient.SendDebugLogs.");
+        }
+
+        [Test]
+        public void When_inspecting_query_members_signature_expect_optional_cancellation_token_last()
+        {
+            var methods = typeof(IStreamCall)
+                .GetMethods(BindingFlags.Instance | BindingFlags.Public)
+                .Where(m => m.Name == nameof(IStreamCall.QueryMembersAsync))
+                .ToArray();
+            Assert.That(methods.Length, Is.EqualTo(1),
+                "IStreamCall.QueryMembersAsync must remain a single method rather than adding an overload.");
+
+            var parameters = methods[0].GetParameters();
+            Assert.That(parameters.Length, Is.EqualTo(6),
+                "IStreamCall.QueryMembersAsync must have 6 parameters (filters, sort, limit, prev, next, cancellationToken).");
+
+            var lastParam = parameters[parameters.Length - 1];
+            Assert.That(lastParam.ParameterType, Is.EqualTo(typeof(CancellationToken)),
+                "The final parameter of IStreamCall.QueryMembersAsync must be CancellationToken.");
+            Assert.That(lastParam.Name, Is.EqualTo("cancellationToken"),
+                "The final parameter of IStreamCall.QueryMembersAsync must be named cancellationToken.");
+            Assert.That(lastParam.IsOptional, Is.True,
+                "The final CancellationToken parameter of IStreamCall.QueryMembersAsync must be optional.");
+        }
+
         private static readonly string[] ForbiddenNamespacePrefixes =
         {
             "Unity.WebRTC",
@@ -275,6 +330,18 @@ namespace StreamVideo.Tests.Editor
             }
 
             return type.IsGenericParameter ? Enumerable.Empty<Type>() : new[] { type };
+        }
+
+        private static string PackageFile(params string[] parts)
+        {
+            var path = Path.Combine(Directory.GetParent(Application.dataPath).FullName, "Packages", "StreamVideo");
+            foreach (var part in parts)
+            {
+                path = Path.Combine(path, part);
+            }
+
+            Assert.That(File.Exists(path), Is.True, "Expected package file `" + path + "`.");
+            return path;
         }
     }
 }

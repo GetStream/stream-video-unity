@@ -206,10 +206,6 @@ namespace StreamVideo.Core
         Task<QueryCallsResult> QueryCallsAsync(IEnumerable<IFieldFilterRule> filters = null, CallSort sort = null,
             int limit = 25, string prev = null, string next = null, CancellationToken cancellationToken = default);
 
-#if STREAM_DEBUG_ENABLED
-        Task SendDebugLogs(string callId, string participantId);
-#endif
-
         /// <summary>
         /// Mutes native SDK audio playback (silences remote participants on the device's
         /// speakers). The native audio device stays open so resume is instant. No-op on platforms

@@ -458,8 +458,7 @@ namespace StreamVideo.Core.Models
                     var countedRole = entry.Value;
                     if (string.IsNullOrEmpty(countedRole) ||
                         !_participantsCountByRole.TryGetValue(countedRole, out var roleCount) ||
-                        roleCount <= 0 ||
-                        !HasParticipant(entry.Key))
+                        roleCount <= 0)
                     {
                         keysToRemove.Add(entry.Key);
                     }
@@ -470,19 +469,6 @@ namespace StreamVideo.Core.Models
                     _countedRoleBySessionId.Remove(keysToRemove[i]);
                 }
             }
-        }
-
-        private bool HasParticipant(string sessionId)
-        {
-            for (var i = 0; i < _participants.Count; i++)
-            {
-                if (string.Equals(_participants[i].SessionId, sessionId, StringComparison.Ordinal))
-                {
-                    return true;
-                }
-            }
-
-            return false;
         }
 
         /// <summary>

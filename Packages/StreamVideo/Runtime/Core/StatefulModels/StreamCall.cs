@@ -59,15 +59,15 @@ namespace StreamVideo.Core.StatefulModels
 
         public event CallReactionAddedHandler ReactionAdded;
 
-        public event Action RecordingStarted;
-        public event Action RecordingStopped;
+        public event Action<CallRecordingEvent> RecordingStarted;
+        public event Action<CallRecordingEvent> RecordingStopped;
 
         public event Action LiveStarted;
         public event Action HLSBroadcastingStarted;
         public event Action HLSBroadcastingStopped;
         public event Action HLSBroadcastingFailed;
         public event Action<CallRecording> RecordingReady;
-        public event Action RecordingFailed;
+        public event Action<CallRecordingEvent> RecordingFailed;
 
         public event Action<CustomCallEvent> CustomEventReceived;
 
@@ -265,14 +265,14 @@ namespace StreamVideo.Core.StatefulModels
         {
             ThrowIfHandleInvalid();
             await Client.StartRecordingAsync(this);
-            ApplyRecordingState(true);
+            ApplyRecordingStarted(RecordingType.Composite, egressId: null);
         }
 
         public async Task StopRecordingAsync()
         {
             ThrowIfHandleInvalid();
             await Client.StopRecordingAsync(this);
-            ApplyRecordingState(false);
+            ApplyRecordingStopped(RecordingType.Composite, egressId: null);
         }
 
         public async Task<IReadOnlyList<CallRecording>> ListRecordingsAsync()
@@ -768,7 +768,7 @@ namespace StreamVideo.Core.StatefulModels
             }
             Id = dto.Id;
             Ingress = cache.TryUpdateOrCreateFromDto(Ingress, dto.Ingress, () => new CallIngress());
-            Recording = dto.Recording;
+            HydrateRecordingStateFromDto(dto, isNewCallInstance);
             if (dto.Session != null)
             {
                 Session = cache.TryUpdateOrCreateFromDto(Session, dto.Session, () => new CallSession());
@@ -1359,15 +1359,27 @@ namespace StreamVideo.Core.StatefulModels
         internal void InternalHandleCallRecordingStartedEvent(
             CallRecordingStartedEventInternalDTO callRecordingStartedEvent)
         {
-            ApplyRecordingState(true);
-            RecordingStarted.SafeInvoke(Logs);
+            var recordingType = RecordingType.FromDtoOrDefault(callRecordingStartedEvent?.RecordingType);
+            var evt = new CallRecordingEvent(
+                recordingType,
+                callRecordingStartedEvent?.EgressId,
+                callRecordingStartedEvent?.CreatedAt ?? default);
+
+            ApplyRecordingStarted(recordingType, callRecordingStartedEvent?.EgressId);
+            RecordingStarted.SafeInvoke(evt, Logs);
         }
 
         internal void InternalHandleCallRecordingStoppedEvent(
             CallRecordingStoppedEventInternalDTO callRecordingStoppedEvent)
         {
-            ApplyRecordingState(false);
-            RecordingStopped.SafeInvoke(Logs);
+            var recordingType = RecordingType.FromDtoOrDefault(callRecordingStoppedEvent?.RecordingType);
+            var evt = new CallRecordingEvent(
+                recordingType,
+                callRecordingStoppedEvent?.EgressId,
+                callRecordingStoppedEvent?.CreatedAt ?? default);
+
+            ApplyRecordingStopped(recordingType, callRecordingStoppedEvent?.EgressId);
+            RecordingStopped.SafeInvoke(evt, Logs);
         }
 
         internal void NotifyLiveStarted()
@@ -1410,14 +1422,18 @@ namespace StreamVideo.Core.StatefulModels
         internal void NotifyRecordingReady(CallRecording recording)
             => RecordingReady.SafeInvoke(recording, Logs);
 
-        internal void ApplyRecordingFailed()
+        internal void InternalHandleCallRecordingFailedEvent(
+            CallRecordingFailedEventInternalDTO callRecordingFailedEvent)
         {
-            ApplyRecordingState(false);
-            RecordingFailed.SafeInvoke(Logs);
-        }
+            var recordingType = RecordingType.FromDtoOrDefault(callRecordingFailedEvent?.RecordingType);
+            var evt = new CallRecordingEvent(
+                recordingType,
+                callRecordingFailedEvent?.EgressId,
+                callRecordingFailedEvent?.CreatedAt ?? default);
 
-        internal void NotifyRecordingFailed()
-            => ApplyRecordingFailed();
+            ApplyRecordingStopped(recordingType, callRecordingFailedEvent?.EgressId);
+            RecordingFailed.SafeInvoke(evt, Logs);
+        }
 
         internal void NotifyUpdated()
             => Updated.SafeInvoke(Logs);
@@ -1425,8 +1441,136 @@ namespace StreamVideo.Core.StatefulModels
         internal void NotifyEnded()
             => Ended.SafeInvoke(Logs);
 
-        private void ApplyRecordingState(bool recording)
+        private bool HasActiveRecording => _activeRecordings.Count > 0 || _hasUntypedActiveRecording;
+
+        private void HydrateRecordingStateFromDto(CallResponseInternalDTO dto, bool isNewCallInstance)
         {
+            if (isNewCallInstance)
+            {
+                _activeRecordings.Clear();
+                _hasUntypedActiveRecording = false;
+            }
+
+            var egress = dto.Egress;
+            var compositeRunning = SyncHydratedRecordingType(RecordingType.Composite, egress?.CompositeRecording);
+            var individualRunning = SyncHydratedRecordingType(RecordingType.Individual, egress?.IndividualRecording);
+            var rawRunning = SyncHydratedRecordingType(RecordingType.Raw, egress?.RawRecording);
+            var anyKnownEgressRunning = compositeRunning || individualRunning || rawRunning;
+
+            if (!dto.Recording && !anyKnownEgressRunning)
+            {
+                _activeRecordings.Clear();
+                _hasUntypedActiveRecording = false;
+            }
+            else if (_activeRecordings.Count > 0)
+            {
+                _hasUntypedActiveRecording = false;
+            }
+            else if (dto.Recording)
+            {
+                _hasUntypedActiveRecording = true;
+            }
+
+            Recording = HasActiveRecording;
+        }
+
+        private bool SyncHydratedRecordingType(
+            RecordingType recordingType,
+            EgressRecordingResponseInternalDTO recording)
+        {
+            if (recording == null || string.IsNullOrWhiteSpace(recording.Status))
+            {
+                return false;
+            }
+
+            var status = recording.Status.Trim();
+            if (string.Equals(status, "running", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!_activeRecordings.ContainsKey(recordingType))
+                {
+                    _activeRecordings[recordingType] = new ActiveRecordingState { HasUntracked = true };
+                }
+
+                return true;
+            }
+
+            if (IsRecordingStatusTransitional(status))
+            {
+                return false;
+            }
+
+            _activeRecordings.Remove(recordingType);
+            return false;
+        }
+
+        private static bool IsRecordingStatusTransitional(string status)
+            => string.Equals(status, "starting", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(status, "stopping", StringComparison.OrdinalIgnoreCase);
+
+        private void ApplyRecordingStarted(RecordingType recordingType, string egressId)
+        {
+            if (!_activeRecordings.TryGetValue(recordingType, out var state))
+            {
+                state = new ActiveRecordingState();
+                _activeRecordings[recordingType] = state;
+            }
+
+            if (!string.IsNullOrWhiteSpace(egressId))
+            {
+                state.EgressIds.Add(egressId.Trim());
+                // Promote any untracked/hydrated marker for this type to the concrete egress ID.
+                // An HTTP GetCallAsync response hydrating HasUntracked = true can arrive right before
+                // the WebSocket call.recording_started(egressId) for that same recording; preserving
+                // HasUntracked alongside egressId would permanently stick Recording == true after
+                // call.recording_stopped(egressId).
+                state.HasUntracked = false;
+            }
+            else if (state.EgressIds.Count == 0)
+            {
+                state.HasUntracked = true;
+            }
+
+            _hasUntypedActiveRecording = false;
+            UpdateRecordingFlag();
+        }
+
+        private void ApplyRecordingStopped(RecordingType recordingType, string egressId)
+        {
+            if (_activeRecordings.TryGetValue(recordingType, out var state))
+            {
+                if (string.IsNullOrWhiteSpace(egressId))
+                {
+                    _activeRecordings.Remove(recordingType);
+                }
+                else
+                {
+                    var normalizedEgressId = egressId.Trim();
+                    if (!state.EgressIds.Remove(normalizedEgressId) && state.HasUntracked)
+                    {
+                        state.HasUntracked = false;
+                    }
+
+                    if (!state.IsActive)
+                    {
+                        _activeRecordings.Remove(recordingType);
+                    }
+                }
+            }
+            else if (_hasUntypedActiveRecording)
+            {
+                _hasUntypedActiveRecording = false;
+            }
+            else
+            {
+                return;
+            }
+
+            UpdateRecordingFlag();
+        }
+
+        private void UpdateRecordingFlag()
+        {
+            var recording = HasActiveRecording;
             if (Recording == recording)
             {
                 return;
@@ -1480,7 +1624,17 @@ namespace StreamVideo.Core.StatefulModels
 
         #region State
 
+        private sealed class ActiveRecordingState
+        {
+            public HashSet<string> EgressIds { get; } = new HashSet<string>(StringComparer.Ordinal);
+            public bool HasUntracked { get; set; }
+            public bool IsActive => HasUntracked || EgressIds.Count > 0;
+        }
+
         private readonly List<string> _blockedUserIds = new List<string>();
+        private readonly Dictionary<RecordingType, ActiveRecordingState> _activeRecordings =
+            new Dictionary<RecordingType, ActiveRecordingState>();
+        private bool _hasUntypedActiveRecording;
 
         // Below is not part of call response
 

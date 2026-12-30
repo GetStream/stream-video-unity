@@ -6,6 +6,8 @@ using System.Reflection;
 using NUnit.Framework;
 using StreamVideo.Core;
 using StreamVideo.Core.DeviceManagers;
+using StreamVideo.Core.Models;
+using StreamVideo.Core.State;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.StatefulModels.Tracks;
 using StreamVideo.Libs;
@@ -176,13 +178,115 @@ namespace StreamVideo.Tests.Editor
                 "VideoDeviceErrorKind must define StartFailed and StartTimedOut matching AudioDeviceErrorKind.");
         }
 
+        [Test]
+        public void When_inspecting_public_api_expect_no_low_level_client_types()
+        {
+            var violations = PublicTypes()
+                .Where(t => IsInNamespace(t, "StreamVideo.Core.LowLevelClient"))
+                .Select(t => t.FullName)
+                .OrderBy(n => n, StringComparer.Ordinal)
+                .ToList();
+
+            Assert.That(violations, Is.Empty,
+                "StreamVideo.Core.LowLevelClient must not expose any public types:\n" +
+                string.Join("\n", violations));
+        }
+
+        [Test]
+        public void When_model_is_sdk_owned_read_only_expect_no_public_constructors()
+        {
+            var modelNamespaceClasses = typeof(IStreamVideoClient).Assembly
+                .GetTypes()
+                .Where(t => t.IsVisible &&
+                            t.IsClass &&
+                            !t.IsAbstract &&
+                            IsInNamespace(t, "StreamVideo.Core.Models") &&
+                            !UserConstructibleModelTypes.Contains(t))
+                .ToList();
+
+            Assert.That(modelNamespaceClasses, Is.Not.Empty,
+                "Expected SDK-owned model classes in StreamVideo.Core.Models.");
+
+            var sdkOwnedReadOnlyModels = modelNamespaceClasses
+                .Concat(AdditionalSdkOwnedReadOnlyModels)
+                .Distinct()
+                .OrderBy(t => t.FullName, StringComparer.Ordinal)
+                .ToList();
+
+            var violations = new List<string>();
+            foreach (var modelType in sdkOwnedReadOnlyModels)
+            {
+                var publicCtors = modelType.GetConstructors(BindingFlags.Instance | BindingFlags.Public);
+                if (publicCtors.Length > 0)
+                {
+                    violations.Add($"{modelType.FullName} ({publicCtors.Length} public ctor(s))");
+                }
+            }
+
+            Assert.That(violations, Is.Empty,
+                "SDK-owned read-only models must not expose public constructors:\n" +
+                string.Join("\n", violations));
+        }
+
+        [Test]
+        public void When_inspecting_participants_expect_no_custom_data_interface()
+        {
+            Assert.That(typeof(IHasCustomData).IsAssignableFrom(typeof(IStreamVideoCallParticipant)), Is.False,
+                "IStreamVideoCallParticipant must not inherit IHasCustomData.");
+
+            var participantTypes = typeof(IStreamVideoClient).Assembly
+                .GetTypes()
+                .Where(t => t != typeof(IStreamVideoCallParticipant) &&
+                            typeof(IStreamVideoCallParticipant).IsAssignableFrom(t))
+                .ToList();
+
+            Assert.That(participantTypes.Where(t => !t.IsInterface && !t.IsAbstract), Is.Not.Empty,
+                "Expected concrete participant types implementing IStreamVideoCallParticipant.");
+
+            var violations = participantTypes
+                .Where(t => typeof(IHasCustomData).IsAssignableFrom(t))
+                .Select(t => t.FullName)
+                .OrderBy(n => n, StringComparer.Ordinal)
+                .ToList();
+
+            Assert.That(violations, Is.Empty,
+                "Participant types must not implement IHasCustomData:\n" +
+                string.Join("\n", violations));
+        }
+
         private static readonly string[] ForbiddenNamespacePrefixes =
         {
             "Unity.WebRTC",
             "Google.Protobuf",
             "StreamVideo.v1",
             "StreamVideo.Core.InternalDTO",
+            "StreamVideo.Core.LowLevelClient",
         };
+
+        private static readonly HashSet<Type> UserConstructibleModelTypes = new HashSet<Type>
+        {
+            typeof(JoinCallOptions),
+            typeof(GoLiveOptions),
+            typeof(StopLiveOptions),
+        };
+
+        private static readonly Type[] AdditionalSdkOwnedReadOnlyModels =
+        {
+            typeof(QueryCallsResult),
+            typeof(QueryMembersResult),
+            typeof(CameraDeviceInfo),
+            typeof(MicrophoneDeviceInfo),
+            typeof(StreamVideoTrack),
+            typeof(StreamScreenShareTrack),
+            typeof(StreamAudioTrack),
+            typeof(StreamScreenShareAudioTrack),
+        };
+
+        private static bool IsInNamespace(Type type, string namespacePrefix)
+        {
+            var ns = type.Namespace ?? string.Empty;
+            return ns == namespacePrefix || ns.StartsWith(namespacePrefix + ".", StringComparison.Ordinal);
+        }
 
         private static IEnumerable<Type> PublicTypes()
             => new[] { typeof(IStreamVideoClient).Assembly, typeof(StreamDependenciesFactory).Assembly }
@@ -190,10 +294,7 @@ namespace StreamVideo.Tests.Editor
                 .Where(t => t.IsVisible);
 
         private static bool IsForbidden(Type type)
-        {
-            var ns = type.Namespace ?? string.Empty;
-            return ForbiddenNamespacePrefixes.Any(p => ns == p || ns.StartsWith(p + "."));
-        }
+            => ForbiddenNamespacePrefixes.Any(p => IsInNamespace(type, p));
 
         private static IEnumerable<(string member, Type referenced)> VisibleSignatureTypes(Type type)
         {

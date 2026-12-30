@@ -1,0 +1,1508 @@
+// StreamVideo 1.0 Public API Baseline
+// Assemblies: StreamVideo.Core, StreamVideo.Libs
+
+// Assembly: StreamVideo.Core
+
+public enum StreamVideo.Core.AndroidAudioUsageMode : int
+{
+    Media = 1,
+    VoiceCommunication = 2,
+}
+
+public abstract class StreamVideo.Core.BackgroundFilter
+{
+    public StreamVideo.Core.BlurIntensity Intensity { get; }
+    public static StreamVideo.Core.BackgroundFilter Blur(StreamVideo.Core.BlurIntensity intensity = StreamVideo.Core.BlurIntensity.Heavy);
+}
+
+public enum StreamVideo.Core.BackgroundFilterDegradeReason : int
+{
+    None = 0,
+    FrameDrop = 1,
+    CpuThrottling = 2,
+}
+
+public readonly struct StreamVideo.Core.BackgroundFilterPerformance
+{
+    public BackgroundFilterPerformance(bool degraded, StreamVideo.Core.BackgroundFilterDegradeReason reason);
+    public StreamVideo.Core.BackgroundFilterDegradeReason Reason { get; }
+    public bool Degraded { get; }
+}
+
+public enum StreamVideo.Core.BlurIntensity : int
+{
+    Light = 0,
+    Medium = 1,
+    Heavy = 2,
+}
+
+public delegate void StreamVideo.Core.CallHandler(StreamVideo.Core.StatefulModels.IStreamCall call);
+
+public enum StreamVideo.Core.CallLeaveReason : int
+{
+    Unknown = 0,
+    UserLeft = 1,
+    CallEndedByServer = 2,
+    Kicked = 3,
+    ConnectionFailed = 4,
+    ClientDisconnected = 5,
+}
+
+public delegate void StreamVideo.Core.CallLeftHandler(StreamVideo.Core.StatefulModels.IStreamCall call, StreamVideo.Core.CallLeaveReason reason);
+
+public sealed class StreamVideo.Core.Configs.StreamAudioConfig
+{
+    public StreamAudioConfig();
+    public bool EnableDtx { get; set; }
+    public bool EnableRed { get; set; }
+    public bool SuspendAudioOnBackground { get; set; }
+}
+
+public sealed class StreamVideo.Core.Configs.StreamClientConfig
+{
+    public StreamClientConfig();
+    public StreamVideo.Core.Configs.StreamAudioConfig Audio { get; }
+    public StreamVideo.Core.Configs.StreamVideoConfig Video { get; }
+    public StreamVideo.Core.StreamLogLevel LogLevel { get; set; }
+    public float ReconnectTimeoutSeconds { get; set; }
+    public static StreamVideo.Core.Configs.StreamClientConfig Default { get; }
+}
+
+public sealed class StreamVideo.Core.Configs.StreamVideoConfig
+{
+    public StreamVideoConfig();
+    public StreamVideo.Core.VideoResolution DefaultParticipantVideoResolution { get; set; }
+}
+
+public delegate void StreamVideo.Core.ConnectHandler(StreamVideo.Core.StatefulModels.IStreamVideoUser localUser);
+
+public enum StreamVideo.Core.ConnectionState : int
+{
+    Disconnected = 0,
+    Disconnecting = 1,
+    Connecting = 2,
+    WaitToReconnect = 3,
+    Connected = 4,
+    Closing = 5,
+}
+
+public class StreamVideo.Core.CoreAssemblyLinkXmlInstaller : StreamVideo.Libs.PackageXmlInstaller.PackageXmlInstallerBase
+{
+    public CoreAssemblyLinkXmlInstaller();
+    public override string LinkXmlGuid { get; }
+}
+
+public readonly struct StreamVideo.Core.DeviceManagers.AudioDeviceError : System.IEquatable<StreamVideo.Core.DeviceManagers.AudioDeviceError>
+{
+    public AudioDeviceError(StreamVideo.Core.DeviceManagers.MicrophoneDeviceInfo device, StreamVideo.Core.DeviceManagers.AudioDeviceErrorKind kind, string message);
+    public StreamVideo.Core.DeviceManagers.AudioDeviceErrorKind Kind { get; }
+    public StreamVideo.Core.DeviceManagers.MicrophoneDeviceInfo Device { get; }
+    public string Message { get; }
+    public bool Equals(StreamVideo.Core.DeviceManagers.AudioDeviceError other);
+    public override bool Equals(object obj);
+    public override int GetHashCode();
+    public override string ToString();
+    public static bool operator !=(StreamVideo.Core.DeviceManagers.AudioDeviceError left, StreamVideo.Core.DeviceManagers.AudioDeviceError right);
+    public static bool operator ==(StreamVideo.Core.DeviceManagers.AudioDeviceError left, StreamVideo.Core.DeviceManagers.AudioDeviceError right);
+}
+
+public delegate void StreamVideo.Core.DeviceManagers.AudioDeviceErrorHandler(StreamVideo.Core.DeviceManagers.AudioDeviceError error);
+
+public enum StreamVideo.Core.DeviceManagers.AudioDeviceErrorKind : int
+{
+    StartFailed = 0,
+    StartTimedOut = 1,
+}
+
+public enum StreamVideo.Core.DeviceManagers.AudioOutputRoute : int
+{
+    Speaker = 0,
+    Earpiece = 1,
+    Headset = 2,
+}
+
+public readonly struct StreamVideo.Core.DeviceManagers.CameraDeviceInfo : System.IEquatable<StreamVideo.Core.DeviceManagers.CameraDeviceInfo>
+{
+    public bool IsFrontFacing { get; }
+    public string Name { get; }
+    public System.Threading.Tasks.Task<bool> TestDeviceAsync();
+    public bool Equals(StreamVideo.Core.DeviceManagers.CameraDeviceInfo other);
+    public override bool Equals(object obj);
+    public override int GetHashCode();
+    public override string ToString();
+    public static bool operator !=(StreamVideo.Core.DeviceManagers.CameraDeviceInfo left, StreamVideo.Core.DeviceManagers.CameraDeviceInfo right);
+    public static bool operator ==(StreamVideo.Core.DeviceManagers.CameraDeviceInfo left, StreamVideo.Core.DeviceManagers.CameraDeviceInfo right);
+}
+
+public enum StreamVideo.Core.DeviceManagers.CapturePermissionStatus : int
+{
+    Granted = 0,
+    Denied = 1,
+    Unsupported = 2,
+}
+
+public delegate void StreamVideo.Core.DeviceManagers.DeviceEnabledChangeHandler(bool isEnabled);
+
+public interface StreamVideo.Core.DeviceManagers.IDeviceManager<TDeviceInfo> where TDeviceInfo : struct
+{
+    TDeviceInfo SelectedDevice { get; }
+    bool IsEnabled { get; }
+    event StreamVideo.Core.DeviceManagers.DeviceEnabledChangeHandler IsEnabledChanged;
+    event StreamVideo.Core.DeviceManagers.SelectedDeviceChangeHandler<TDeviceInfo> SelectedDeviceChanged;
+    System.Collections.Generic.IEnumerable<TDeviceInfo> EnumerateDevices();
+    System.Threading.Tasks.Task<TDeviceInfo?> TryFindFirstWorkingDeviceAsync(float testTimeoutPerDevice = 1f);
+    System.Threading.Tasks.Task<bool> TestDeviceAsync(TDeviceInfo device, float timeout = 1f);
+    void Disable();
+    void Enable();
+    void SetEnabled(bool isEnabled);
+}
+
+public interface StreamVideo.Core.DeviceManagers.IStreamAudioDeviceManager : StreamVideo.Core.DeviceManagers.IDeviceManager<StreamVideo.Core.DeviceManagers.MicrophoneDeviceInfo>
+{
+    StreamVideo.Core.DeviceManagers.AudioOutputRoute SelectedOutputRoute { get; }
+    System.Collections.Generic.IReadOnlyList<StreamVideo.Core.DeviceManagers.AudioOutputRoute> AvailableOutputRoutes { get; }
+    bool HasCapturePermission { get; }
+    event StreamVideo.Core.DeviceManagers.AudioDeviceErrorHandler DeviceError;
+    event StreamVideo.Core.DeviceManagers.SelectedOutputRouteChangeHandler SelectedOutputRouteChanged;
+    System.Threading.Tasks.Task<StreamVideo.Core.DeviceManagers.CapturePermissionStatus> RequestCapturePermissionAsync(System.Threading.CancellationToken cancellationToken = default);
+    void SelectDevice(StreamVideo.Core.DeviceManagers.MicrophoneDeviceInfo device, bool enable);
+    void SelectOutputRoute(StreamVideo.Core.DeviceManagers.AudioOutputRoute route);
+}
+
+public interface StreamVideo.Core.DeviceManagers.IStreamVideoDeviceManager : StreamVideo.Core.DeviceManagers.IDeviceManager<StreamVideo.Core.DeviceManagers.CameraDeviceInfo>
+{
+    bool HasCapturePermission { get; }
+    event StreamVideo.Core.DeviceManagers.VideoDeviceErrorHandler DeviceError;
+    System.Threading.Tasks.Task<StreamVideo.Core.DeviceManagers.CapturePermissionStatus> RequestCapturePermissionAsync(System.Threading.CancellationToken cancellationToken = default);
+    UnityEngine.Texture GetLocalPreviewTexture();
+    void SelectDevice(StreamVideo.Core.DeviceManagers.CameraDeviceInfo device, StreamVideo.Core.VideoResolution requestedResolution, bool enable, int requestedFPS = 30);
+    void SelectDevice(StreamVideo.Core.DeviceManagers.CameraDeviceInfo device, bool enable, int requestedFPS = 30);
+}
+
+public readonly struct StreamVideo.Core.DeviceManagers.MicrophoneDeviceInfo : System.IEquatable<StreamVideo.Core.DeviceManagers.MicrophoneDeviceInfo>
+{
+    public bool IsValid { get; }
+    public string Name { get; }
+    public bool Equals(StreamVideo.Core.DeviceManagers.MicrophoneDeviceInfo other);
+    public override bool Equals(object obj);
+    public override int GetHashCode();
+    public override string ToString();
+    public static bool operator !=(StreamVideo.Core.DeviceManagers.MicrophoneDeviceInfo left, StreamVideo.Core.DeviceManagers.MicrophoneDeviceInfo right);
+    public static bool operator ==(StreamVideo.Core.DeviceManagers.MicrophoneDeviceInfo left, StreamVideo.Core.DeviceManagers.MicrophoneDeviceInfo right);
+}
+
+public delegate void StreamVideo.Core.DeviceManagers.SelectedDeviceChangeHandler<in TDeviceInfo>(TDeviceInfo previousDevice, TDeviceInfo currentDevice);
+
+public delegate void StreamVideo.Core.DeviceManagers.SelectedOutputRouteChangeHandler(StreamVideo.Core.DeviceManagers.AudioOutputRoute previousRoute, StreamVideo.Core.DeviceManagers.AudioOutputRoute currentRoute);
+
+public readonly struct StreamVideo.Core.DeviceManagers.VideoDeviceError : System.IEquatable<StreamVideo.Core.DeviceManagers.VideoDeviceError>
+{
+    public VideoDeviceError(StreamVideo.Core.DeviceManagers.CameraDeviceInfo device, StreamVideo.Core.DeviceManagers.VideoDeviceErrorKind kind, string message);
+    public StreamVideo.Core.DeviceManagers.CameraDeviceInfo Device { get; }
+    public StreamVideo.Core.DeviceManagers.VideoDeviceErrorKind Kind { get; }
+    public string Message { get; }
+    public bool Equals(StreamVideo.Core.DeviceManagers.VideoDeviceError other);
+    public override bool Equals(object obj);
+    public override int GetHashCode();
+    public override string ToString();
+    public static bool operator !=(StreamVideo.Core.DeviceManagers.VideoDeviceError left, StreamVideo.Core.DeviceManagers.VideoDeviceError right);
+    public static bool operator ==(StreamVideo.Core.DeviceManagers.VideoDeviceError left, StreamVideo.Core.DeviceManagers.VideoDeviceError right);
+}
+
+public delegate void StreamVideo.Core.DeviceManagers.VideoDeviceErrorHandler(StreamVideo.Core.DeviceManagers.VideoDeviceError error);
+
+public enum StreamVideo.Core.DeviceManagers.VideoDeviceErrorKind : int
+{
+    StartFailed = 0,
+    StartTimedOut = 1,
+}
+
+public enum StreamVideo.Core.DisconnectReason : int
+{
+    CoordinatorWsDisconnected = 0,
+}
+
+public delegate void StreamVideo.Core.DisconnectedHandler(StreamVideo.Core.DisconnectReason reason);
+
+public class StreamVideo.Core.Exceptions.StreamApiException : System.Exception
+{
+    public const int NotFoundHttpStatusCode = 404;
+    public const int NotFoundStreamCode = 16;
+    public const int RateLimitErrorHttpStatusCode = 429;
+    public const int RateLimitErrorStreamCode = 9;
+    public System.Collections.Generic.IReadOnlyDictionary<string, string> ExceptionFields { get; }
+    public bool Unrecoverable { get; }
+    public int? Code { get; }
+    public int? StatusCode { get; }
+    public string Duration { get; }
+    public string ErrorMessage { get; }
+    public string MoreInfo { get; }
+}
+
+public static class StreamVideo.Core.Exceptions.StreamApiExceptionExtensions
+{
+    public static bool IsRateLimitExceededError(this StreamVideo.Core.Exceptions.StreamApiException streamApiException);
+}
+
+public class StreamVideo.Core.Exceptions.StreamDeserializationException : System.Exception
+{
+    public StreamDeserializationException(string content, System.Type targetType, System.Exception innerException);
+    public System.Type TargetType { get; }
+    public string Content { get; }
+}
+
+public class StreamVideo.Core.Exceptions.StreamMissingAuthCredentialsException : System.Exception
+{
+    public StreamMissingAuthCredentialsException(string message);
+}
+
+public class StreamVideo.Core.Exceptions.TokenProviderException : System.Exception
+{
+    public TokenProviderException(string message);
+    public TokenProviderException(string message, System.Exception innerException);
+}
+
+public interface StreamVideo.Core.IStreamVideoClient : StreamVideo.Libs.VideoClientInstanceRunner.IStreamVideoClientEventsListener, System.IDisposable
+{
+    StreamVideo.Core.DeviceManagers.IStreamAudioDeviceManager AudioDeviceManager { get; }
+    StreamVideo.Core.DeviceManagers.IStreamVideoDeviceManager VideoDeviceManager { get; }
+    StreamVideo.Core.StatefulModels.IStreamCall ActiveCall { get; }
+    StreamVideo.Core.StatefulModels.IStreamVideoUser LocalUser { get; }
+    bool IsConnected { get; }
+    event StreamVideo.Core.CallHandler CallJoined;
+    event StreamVideo.Core.CallHandler CallLeaving;
+    event StreamVideo.Core.CallLeftHandler CallLeft;
+    event StreamVideo.Core.ConnectHandler Connected;
+    event StreamVideo.Core.DisconnectedHandler Disconnected;
+    System.Threading.Tasks.Task DisconnectAsync();
+    System.Threading.Tasks.Task<StreamVideo.Core.QueryCallsResult> QueryCallsAsync(System.Collections.Generic.IEnumerable<StreamVideo.Core.QueryBuilders.Filters.IFieldFilterRule> filters = null, StreamVideo.Core.QueryBuilders.Sort.Calls.CallSort sort = null, int limit = 25, string prev = null, string next = null, System.Threading.CancellationToken cancellationToken = default);
+    System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamCall> GetCallAsync(StreamVideo.Core.StreamCallType callType, string callId);
+    System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamCall> GetCallAsync(StreamVideo.Core.StreamCallType callType, string callId, System.Threading.CancellationToken cancellationToken);
+    System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamCall> GetOrCreateCallAsync(StreamVideo.Core.StreamCallType callType, string callId);
+    System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamCall> GetOrCreateCallAsync(StreamVideo.Core.StreamCallType callType, string callId, System.Threading.CancellationToken cancellationToken);
+    System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamCall> JoinCallAsync(StreamVideo.Core.StreamCallType callType, string callId);
+    System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamCall> JoinCallAsync(StreamVideo.Core.StreamCallType callType, string callId, StreamVideo.Core.Models.JoinCallOptions options);
+    System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamCall> JoinCallAsync(StreamVideo.Core.StreamCallType callType, string callId, StreamVideo.Core.Models.JoinCallOptions options, System.Threading.CancellationToken cancellationToken);
+    System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamCall> JoinCallAsync(StreamVideo.Core.StreamCallType callType, string callId, System.Threading.CancellationToken cancellationToken);
+    System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamVideoUser> ConnectUserAsync(StreamVideo.Libs.Auth.AuthCredentials credentials);
+    System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamVideoUser> ConnectUserAsync(StreamVideo.Libs.Auth.AuthCredentials credentials, System.Threading.CancellationToken cancellationToken);
+    System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamVideoUser> ConnectUserAsync(string apiKey, string userId, StreamVideo.Libs.Auth.ITokenProvider tokenProvider);
+    System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamVideoUser> ConnectUserAsync(string apiKey, string userId, StreamVideo.Libs.Auth.ITokenProvider tokenProvider, System.Threading.CancellationToken cancellationToken);
+    void GetAudioProcessingModuleConfig(out bool enabled, out bool echoCancellationEnabled, out bool autoGainEnabled, out bool noiseSuppressionEnabled, out int noiseSuppressionLevel);
+    void PauseMobileAudioPlayback();
+    void ResumeMobileAudioPlayback();
+    void SetAndroidAudioUsageMode(StreamVideo.Core.AndroidAudioUsageMode usageMode);
+    void SetAudioProcessingModule(bool enabled, bool echoCancellationEnabled, bool autoGainEnabled, bool noiseSuppressionEnabled, int noiseSuppressionLevel);
+}
+
+public sealed class StreamVideo.Core.Models.AudioSettings
+{
+    public StreamVideo.Core.Models.AudioSettingsDefaultDevice DefaultDevice { get; }
+    public bool AccessRequestEnabled { get; }
+    public bool MicDefaultOn { get; }
+    public bool OpusDtxEnabled { get; }
+    public bool RedundantCodingEnabled { get; }
+    public bool SpeakerDefaultOn { get; }
+}
+
+public readonly struct StreamVideo.Core.Models.AudioSettingsDefaultDevice : System.IEquatable<StreamVideo.Core.Models.AudioSettingsDefaultDevice>
+{
+    public static readonly StreamVideo.Core.Models.AudioSettingsDefaultDevice Earpiece;
+    public static readonly StreamVideo.Core.Models.AudioSettingsDefaultDevice Speaker;
+    public AudioSettingsDefaultDevice(string value);
+    public bool Equals(StreamVideo.Core.Models.AudioSettingsDefaultDevice other);
+    public override bool Equals(object obj);
+    public override int GetHashCode();
+    public override string ToString();
+    public static bool operator !=(StreamVideo.Core.Models.AudioSettingsDefaultDevice left, StreamVideo.Core.Models.AudioSettingsDefaultDevice right);
+    public static bool operator ==(StreamVideo.Core.Models.AudioSettingsDefaultDevice left, StreamVideo.Core.Models.AudioSettingsDefaultDevice right);
+    public static implicit operator StreamVideo.Core.Models.AudioSettingsDefaultDevice(string value);
+    public static implicit operator string(StreamVideo.Core.Models.AudioSettingsDefaultDevice type);
+}
+
+public sealed class StreamVideo.Core.Models.BackstageSettings
+{
+    public bool Enabled { get; }
+    public int JoinAheadTimeSeconds { get; }
+}
+
+public sealed class StreamVideo.Core.Models.BroadcastSettings
+{
+    public StreamVideo.Core.Models.HLSSettings Hls { get; }
+    public bool Enabled { get; }
+}
+
+public sealed class StreamVideo.Core.Models.CallEgress
+{
+    public StreamVideo.Core.Models.CallEgressHLS Hls { get; }
+    public System.Collections.Generic.IReadOnlyList<StreamVideo.Core.Models.CallEgressRTMP> Rtmps { get; }
+    public bool Broadcasting { get; }
+}
+
+public sealed class StreamVideo.Core.Models.CallEgressHLS
+{
+    public string PlaylistUrl { get; }
+    public string Status { get; }
+}
+
+public sealed class StreamVideo.Core.Models.CallEgressRTMP
+{
+    public string Name { get; }
+    public string StreamKey { get; }
+}
+
+public sealed class StreamVideo.Core.Models.CallIngress
+{
+    public StreamVideo.Core.Models.CallIngressRTMP Rtmp { get; }
+}
+
+public sealed class StreamVideo.Core.Models.CallIngressRTMP
+{
+    public string Address { get; }
+}
+
+public sealed class StreamVideo.Core.Models.CallMember
+{
+    public StreamVideo.Core.StatefulModels.IStreamVideoUser User { get; }
+    public System.Collections.Generic.IReadOnlyDictionary<string, object> Custom { get; }
+    public System.DateTimeOffset CreatedAt { get; }
+    public System.DateTimeOffset UpdatedAt { get; }
+    public System.DateTimeOffset? DeletedAt { get; }
+    public string Role { get; }
+    public string UserId { get; }
+}
+
+public sealed class StreamVideo.Core.Models.CallRecording
+{
+    public System.DateTimeOffset StartTime { get; }
+    public System.DateTimeOffset? EndTime { get; }
+    public string Filename { get; }
+    public string Url { get; }
+}
+
+public sealed class StreamVideo.Core.Models.CallSession
+{
+    public StreamVideo.Core.Models.Sfu.ParticipantCount ParticipantCount { get; }
+    public System.Collections.Generic.IReadOnlyDictionary<string, System.DateTimeOffset> AcceptedBy { get; }
+    public System.Collections.Generic.IReadOnlyDictionary<string, System.DateTimeOffset> RejectedBy { get; }
+    public System.Collections.Generic.IReadOnlyDictionary<string, int> ParticipantsCountByRole { get; }
+    public System.Collections.Generic.IReadOnlyList<StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant> Participants { get; }
+    public System.DateTimeOffset? EndedAt { get; }
+    public System.DateTimeOffset? LiveEndedAt { get; }
+    public System.DateTimeOffset? LiveStartedAt { get; }
+    public System.DateTimeOffset? StartedAt { get; }
+    public string Id { get; }
+}
+
+public sealed class StreamVideo.Core.Models.CallSettings
+{
+    public StreamVideo.Core.Models.AudioSettings Audio { get; }
+    public StreamVideo.Core.Models.BackstageSettings Backstage { get; }
+    public StreamVideo.Core.Models.BroadcastSettings Broadcasting { get; }
+    public StreamVideo.Core.Models.GeofenceSettings Geofencing { get; }
+    public StreamVideo.Core.Models.RecordSettings Recording { get; }
+    public StreamVideo.Core.Models.RingSettings Ring { get; }
+    public StreamVideo.Core.Models.ScreensharingSettings Screensharing { get; }
+    public StreamVideo.Core.Models.TranscriptionSettings Transcription { get; }
+    public StreamVideo.Core.Models.VideoSettings Video { get; }
+}
+
+public readonly struct StreamVideo.Core.Models.ClosedCaptionMode : System.IEquatable<StreamVideo.Core.Models.ClosedCaptionMode>
+{
+    public static readonly StreamVideo.Core.Models.ClosedCaptionMode AutoOn;
+    public static readonly StreamVideo.Core.Models.ClosedCaptionMode Available;
+    public static readonly StreamVideo.Core.Models.ClosedCaptionMode Disabled;
+    public ClosedCaptionMode(string value);
+    public bool Equals(StreamVideo.Core.Models.ClosedCaptionMode other);
+    public override bool Equals(object obj);
+    public override int GetHashCode();
+    public override string ToString();
+    public static bool operator !=(StreamVideo.Core.Models.ClosedCaptionMode left, StreamVideo.Core.Models.ClosedCaptionMode right);
+    public static bool operator ==(StreamVideo.Core.Models.ClosedCaptionMode left, StreamVideo.Core.Models.ClosedCaptionMode right);
+    public static implicit operator StreamVideo.Core.Models.ClosedCaptionMode(string value);
+    public static implicit operator string(StreamVideo.Core.Models.ClosedCaptionMode type);
+}
+
+public sealed class StreamVideo.Core.Models.CustomCallEvent
+{
+    public StreamVideo.Core.StatefulModels.IStreamVideoUser User { get; }
+    public System.Collections.Generic.IReadOnlyDictionary<string, object> Custom { get; }
+    public System.DateTimeOffset CreatedAt { get; }
+    public string CallCid { get; }
+}
+
+public sealed class StreamVideo.Core.Models.GeofenceSettings
+{
+    public System.Collections.Generic.IReadOnlyList<string> Names { get; }
+}
+
+public sealed class StreamVideo.Core.Models.GoLiveOptions
+{
+    public GoLiveOptions();
+    public bool StartHls { get; set; }
+    public bool StartRecording { get; set; }
+}
+
+public sealed class StreamVideo.Core.Models.HLSSettings
+{
+    public System.Collections.Generic.IReadOnlyList<string> QualityTracks { get; }
+    public bool AutoOn { get; }
+    public bool Enabled { get; }
+}
+
+public sealed class StreamVideo.Core.Models.JoinCallOptions
+{
+    public JoinCallOptions();
+    public bool Create { get; set; }
+    public bool HintHighScaleLivestreamPublisher { get; set; }
+}
+
+public readonly struct StreamVideo.Core.Models.OwnCapability : System.IEquatable<StreamVideo.Core.Models.OwnCapability>
+{
+    public static readonly StreamVideo.Core.Models.OwnCapability BlockUsers;
+    public static readonly StreamVideo.Core.Models.OwnCapability ChangeMaxDuration;
+    public static readonly StreamVideo.Core.Models.OwnCapability CreateCall;
+    public static readonly StreamVideo.Core.Models.OwnCapability CreateReaction;
+    public static readonly StreamVideo.Core.Models.OwnCapability EnableNoiseCancellation;
+    public static readonly StreamVideo.Core.Models.OwnCapability EndCall;
+    public static readonly StreamVideo.Core.Models.OwnCapability JoinBackstage;
+    public static readonly StreamVideo.Core.Models.OwnCapability JoinCall;
+    public static readonly StreamVideo.Core.Models.OwnCapability JoinEndedCall;
+    public static readonly StreamVideo.Core.Models.OwnCapability MuteUsers;
+    public static readonly StreamVideo.Core.Models.OwnCapability PinForEveryone;
+    public static readonly StreamVideo.Core.Models.OwnCapability ReadCall;
+    public static readonly StreamVideo.Core.Models.OwnCapability RemoveCallMember;
+    public static readonly StreamVideo.Core.Models.OwnCapability ScreenShare;
+    public static readonly StreamVideo.Core.Models.OwnCapability SendAudio;
+    public static readonly StreamVideo.Core.Models.OwnCapability SendVideo;
+    public static readonly StreamVideo.Core.Models.OwnCapability StartBroadcastCall;
+    public static readonly StreamVideo.Core.Models.OwnCapability StartClosedCaptionsCall;
+    public static readonly StreamVideo.Core.Models.OwnCapability StartFrameRecordCall;
+    public static readonly StreamVideo.Core.Models.OwnCapability StartRecordCall;
+    public static readonly StreamVideo.Core.Models.OwnCapability StartTranscriptionCall;
+    public static readonly StreamVideo.Core.Models.OwnCapability StopBroadcastCall;
+    public static readonly StreamVideo.Core.Models.OwnCapability StopClosedCaptionsCall;
+    public static readonly StreamVideo.Core.Models.OwnCapability StopFrameRecordCall;
+    public static readonly StreamVideo.Core.Models.OwnCapability StopRecordCall;
+    public static readonly StreamVideo.Core.Models.OwnCapability StopTranscriptionCall;
+    public static readonly StreamVideo.Core.Models.OwnCapability UpdateCall;
+    public static readonly StreamVideo.Core.Models.OwnCapability UpdateCallMember;
+    public static readonly StreamVideo.Core.Models.OwnCapability UpdateCallPermissions;
+    public static readonly StreamVideo.Core.Models.OwnCapability UpdateCallSettings;
+    public OwnCapability(string value);
+    public bool Equals(StreamVideo.Core.Models.OwnCapability other);
+    public override bool Equals(object obj);
+    public override int GetHashCode();
+    public override string ToString();
+    public static bool operator !=(StreamVideo.Core.Models.OwnCapability left, StreamVideo.Core.Models.OwnCapability right);
+    public static bool operator ==(StreamVideo.Core.Models.OwnCapability left, StreamVideo.Core.Models.OwnCapability right);
+    public static implicit operator StreamVideo.Core.Models.OwnCapability(string value);
+    public static implicit operator string(StreamVideo.Core.Models.OwnCapability type);
+}
+
+public sealed class StreamVideo.Core.Models.Reaction
+{
+    public StreamVideo.Core.StatefulModels.IStreamVideoUser User { get; }
+    public System.Collections.Generic.IReadOnlyDictionary<string, object> Custom { get; }
+    public System.DateTimeOffset CreatedAt { get; }
+    public string EmojiCode { get; }
+    public string Type { get; }
+}
+
+public sealed class StreamVideo.Core.Models.RecordSettings
+{
+    public StreamVideo.Core.Models.RecordSettingsMode Mode { get; }
+    public StreamVideo.Core.Models.RecordSettingsQuality Quality { get; }
+    public bool AudioOnly { get; }
+}
+
+public readonly struct StreamVideo.Core.Models.RecordSettingsMode : System.IEquatable<StreamVideo.Core.Models.RecordSettingsMode>
+{
+    public static readonly StreamVideo.Core.Models.RecordSettingsMode AutoOn;
+    public static readonly StreamVideo.Core.Models.RecordSettingsMode Available;
+    public static readonly StreamVideo.Core.Models.RecordSettingsMode Disabled;
+    public RecordSettingsMode(string value);
+    public bool Equals(StreamVideo.Core.Models.RecordSettingsMode other);
+    public override bool Equals(object obj);
+    public override int GetHashCode();
+    public override string ToString();
+    public static bool operator !=(StreamVideo.Core.Models.RecordSettingsMode left, StreamVideo.Core.Models.RecordSettingsMode right);
+    public static bool operator ==(StreamVideo.Core.Models.RecordSettingsMode left, StreamVideo.Core.Models.RecordSettingsMode right);
+    public static implicit operator StreamVideo.Core.Models.RecordSettingsMode(string value);
+    public static implicit operator string(StreamVideo.Core.Models.RecordSettingsMode type);
+}
+
+public readonly struct StreamVideo.Core.Models.RecordSettingsQuality : System.IEquatable<StreamVideo.Core.Models.RecordSettingsQuality>
+{
+    public static readonly StreamVideo.Core.Models.RecordSettingsQuality Portrait_1080x1920;
+    public static readonly StreamVideo.Core.Models.RecordSettingsQuality Portrait_1440x2560;
+    public static readonly StreamVideo.Core.Models.RecordSettingsQuality Portrait_360x640;
+    public static readonly StreamVideo.Core.Models.RecordSettingsQuality Portrait_480x854;
+    public static readonly StreamVideo.Core.Models.RecordSettingsQuality Portrait_720x1280;
+    public static readonly StreamVideo.Core.Models.RecordSettingsQuality _1080p;
+    public static readonly StreamVideo.Core.Models.RecordSettingsQuality _1440p;
+    public static readonly StreamVideo.Core.Models.RecordSettingsQuality _360p;
+    public static readonly StreamVideo.Core.Models.RecordSettingsQuality _480p;
+    public static readonly StreamVideo.Core.Models.RecordSettingsQuality _720p;
+    public RecordSettingsQuality(string value);
+    public bool Equals(StreamVideo.Core.Models.RecordSettingsQuality other);
+    public override bool Equals(object obj);
+    public override int GetHashCode();
+    public override string ToString();
+    public static bool operator !=(StreamVideo.Core.Models.RecordSettingsQuality left, StreamVideo.Core.Models.RecordSettingsQuality right);
+    public static bool operator ==(StreamVideo.Core.Models.RecordSettingsQuality left, StreamVideo.Core.Models.RecordSettingsQuality right);
+    public static implicit operator StreamVideo.Core.Models.RecordSettingsQuality(string value);
+    public static implicit operator string(StreamVideo.Core.Models.RecordSettingsQuality type);
+}
+
+public sealed class StreamVideo.Core.Models.RingSettings
+{
+    public int AutoCancelTimeoutMs { get; }
+    public int IncomingCallTimeoutMs { get; }
+}
+
+public sealed class StreamVideo.Core.Models.ScreensharingSettings
+{
+    public StreamVideo.Core.Models.TargetResolution TargetResolution { get; }
+    public bool AccessRequestEnabled { get; }
+    public bool Enabled { get; }
+}
+
+public enum StreamVideo.Core.Models.Sfu.ConnectionQuality : int
+{
+    Unspecified = 0,
+    Poor = 1,
+    Good = 2,
+    Excellent = 3,
+}
+
+public sealed class StreamVideo.Core.Models.Sfu.ParticipantCount
+{
+    public uint Anonymous { get; }
+    public uint Total { get; }
+}
+
+public sealed class StreamVideo.Core.Models.StopLiveOptions
+{
+    public StopLiveOptions();
+    public bool ContinueHls { get; set; }
+    public bool ContinueRecording { get; set; }
+}
+
+public sealed class StreamVideo.Core.Models.TargetResolution
+{
+    public int Bitrate { get; }
+    public int Height { get; }
+    public int Width { get; }
+}
+
+public sealed class StreamVideo.Core.Models.TranscriptionSettings
+{
+    public StreamVideo.Core.Models.ClosedCaptionMode ClosedCaptionMode { get; }
+    public StreamVideo.Core.Models.TranscriptionSettingsMode Mode { get; }
+}
+
+public readonly struct StreamVideo.Core.Models.TranscriptionSettingsMode : System.IEquatable<StreamVideo.Core.Models.TranscriptionSettingsMode>
+{
+    public static readonly StreamVideo.Core.Models.TranscriptionSettingsMode AutoOn;
+    public static readonly StreamVideo.Core.Models.TranscriptionSettingsMode Available;
+    public static readonly StreamVideo.Core.Models.TranscriptionSettingsMode Disabled;
+    public TranscriptionSettingsMode(string value);
+    public bool Equals(StreamVideo.Core.Models.TranscriptionSettingsMode other);
+    public override bool Equals(object obj);
+    public override int GetHashCode();
+    public override string ToString();
+    public static bool operator !=(StreamVideo.Core.Models.TranscriptionSettingsMode left, StreamVideo.Core.Models.TranscriptionSettingsMode right);
+    public static bool operator ==(StreamVideo.Core.Models.TranscriptionSettingsMode left, StreamVideo.Core.Models.TranscriptionSettingsMode right);
+    public static implicit operator StreamVideo.Core.Models.TranscriptionSettingsMode(string value);
+    public static implicit operator string(StreamVideo.Core.Models.TranscriptionSettingsMode type);
+}
+
+public sealed class StreamVideo.Core.Models.VideoSettings
+{
+    public StreamVideo.Core.Models.TargetResolution TargetResolution { get; }
+    public StreamVideo.Core.Models.VideoSettingsCameraFacing CameraFacing { get; }
+    public bool AccessRequestEnabled { get; }
+    public bool CameraDefaultOn { get; }
+    public bool Enabled { get; }
+}
+
+public readonly struct StreamVideo.Core.Models.VideoSettingsCameraFacing : System.IEquatable<StreamVideo.Core.Models.VideoSettingsCameraFacing>
+{
+    public static readonly StreamVideo.Core.Models.VideoSettingsCameraFacing Back;
+    public static readonly StreamVideo.Core.Models.VideoSettingsCameraFacing External;
+    public static readonly StreamVideo.Core.Models.VideoSettingsCameraFacing Front;
+    public VideoSettingsCameraFacing(string value);
+    public bool Equals(StreamVideo.Core.Models.VideoSettingsCameraFacing other);
+    public override bool Equals(object obj);
+    public override int GetHashCode();
+    public override string ToString();
+    public static bool operator !=(StreamVideo.Core.Models.VideoSettingsCameraFacing left, StreamVideo.Core.Models.VideoSettingsCameraFacing right);
+    public static bool operator ==(StreamVideo.Core.Models.VideoSettingsCameraFacing left, StreamVideo.Core.Models.VideoSettingsCameraFacing right);
+    public static implicit operator StreamVideo.Core.Models.VideoSettingsCameraFacing(string value);
+    public static implicit operator string(StreamVideo.Core.Models.VideoSettingsCameraFacing type);
+}
+
+public abstract class StreamVideo.Core.QueryBuilders.Filters.BaseFieldToFilter : StreamVideo.Core.QueryBuilders.Filters.IFieldToFilter
+{
+    protected BaseFieldToFilter();
+    public abstract string FieldName { get; }
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalAutocomplete(string value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalContains(string value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalEqualsTo(System.DateTime value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalEqualsTo(System.DateTimeOffset value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalEqualsTo(bool value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalEqualsTo(int value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalEqualsTo(string value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalGreaterThan(System.DateTime value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalGreaterThan(System.DateTimeOffset value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalGreaterThan(int value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalGreaterThan(string value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalGreaterThanOrEquals(System.DateTime dateTime);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalGreaterThanOrEquals(System.DateTimeOffset value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalGreaterThanOrEquals(int value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalGreaterThanOrEquals(string value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalIn(System.Collections.Generic.IEnumerable<System.DateTime> values);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalIn(System.Collections.Generic.IEnumerable<System.DateTimeOffset> values);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalIn(System.Collections.Generic.IEnumerable<string> values);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalLessThan(System.DateTime value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalLessThan(System.DateTimeOffset value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalLessThan(int value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalLessThan(string value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalLessThanOrEquals(System.DateTime value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalLessThanOrEquals(System.DateTimeOffset value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalLessThanOrEquals(int value);
+    protected StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule InternalLessThanOrEquals(string value);
+}
+
+public sealed class StreamVideo.Core.QueryBuilders.Filters.CallMembers.CallMemberFieldCreatedAt : StreamVideo.Core.QueryBuilders.Filters.BaseFieldToFilter
+{
+    public CallMemberFieldCreatedAt();
+    public override string FieldName { get; }
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(System.DateTimeOffset createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThan(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThan(System.DateTimeOffset createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThanOrEquals(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThanOrEquals(System.DateTimeOffset createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params System.DateTimeOffset[] createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params System.DateTime[] createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThan(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThan(System.DateTimeOffset createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThanOrEquals(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThanOrEquals(System.DateTimeOffset createdAt);
+}
+
+public sealed class StreamVideo.Core.QueryBuilders.Filters.CallMembers.CallMemberFieldCustom : StreamVideo.Core.QueryBuilders.Filters.BaseFieldToFilter
+{
+    public CallMemberFieldCustom(string customFieldName);
+    public override string FieldName { get; }
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(string value);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(System.Collections.Generic.IEnumerable<string> values);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params string[] values);
+}
+
+public sealed class StreamVideo.Core.QueryBuilders.Filters.CallMembers.CallMemberFieldId : StreamVideo.Core.QueryBuilders.Filters.BaseFieldToFilter
+{
+    public CallMemberFieldId();
+    public override string FieldName { get; }
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(StreamVideo.Core.Models.CallMember member);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(string userId);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThan(StreamVideo.Core.Models.CallMember member);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThan(string userId);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThanOrEquals(StreamVideo.Core.Models.CallMember member);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThanOrEquals(string userId);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(System.Collections.Generic.IEnumerable<StreamVideo.Core.Models.CallMember> members);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(System.Collections.Generic.IEnumerable<string> userIds);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params StreamVideo.Core.Models.CallMember[] members);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params string[] userIds);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThan(StreamVideo.Core.Models.CallMember member);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThan(string userId);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThanOrEquals(StreamVideo.Core.Models.CallMember member);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThanOrEquals(string userId);
+}
+
+public sealed class StreamVideo.Core.QueryBuilders.Filters.CallMembers.CallMemberFieldRole : StreamVideo.Core.QueryBuilders.Filters.BaseFieldToFilter
+{
+    public CallMemberFieldRole();
+    public override string FieldName { get; }
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(StreamVideo.Core.Models.CallMember member);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(string memberRole);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThan(StreamVideo.Core.Models.CallMember member);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThan(string memberRole);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThanOrEquals(StreamVideo.Core.Models.CallMember member);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThanOrEquals(string memberRole);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(System.Collections.Generic.IEnumerable<StreamVideo.Core.Models.CallMember> members);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(System.Collections.Generic.IEnumerable<string> memberRoles);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params StreamVideo.Core.Models.CallMember[] members);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params string[] memberRoles);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThan(StreamVideo.Core.Models.CallMember member);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThan(string memberRole);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThanOrEquals(StreamVideo.Core.Models.CallMember member);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThanOrEquals(string memberRole);
+}
+
+public sealed class StreamVideo.Core.QueryBuilders.Filters.CallMembers.CallMemberFieldUpdatedAt : StreamVideo.Core.QueryBuilders.Filters.BaseFieldToFilter
+{
+    public CallMemberFieldUpdatedAt();
+    public override string FieldName { get; }
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(System.DateTime updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(System.DateTimeOffset updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThan(System.DateTime updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThan(System.DateTimeOffset updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThanOrEquals(System.DateTime updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThanOrEquals(System.DateTimeOffset updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params System.DateTimeOffset[] updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params System.DateTime[] updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThan(System.DateTime updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThan(System.DateTimeOffset updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThanOrEquals(System.DateTime updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThanOrEquals(System.DateTimeOffset updatedAt);
+}
+
+public static class StreamVideo.Core.QueryBuilders.Filters.CallMembers.CallMemberFilter
+{
+    public static StreamVideo.Core.QueryBuilders.Filters.CallMembers.CallMemberFieldCreatedAt CreatedAt { get; }
+    public static StreamVideo.Core.QueryBuilders.Filters.CallMembers.CallMemberFieldId Id { get; }
+    public static StreamVideo.Core.QueryBuilders.Filters.CallMembers.CallMemberFieldRole Role { get; }
+    public static StreamVideo.Core.QueryBuilders.Filters.CallMembers.CallMemberFieldUpdatedAt UpdatedAt { get; }
+    public static StreamVideo.Core.QueryBuilders.Filters.CallMembers.CallMemberFieldCustom Custom(string customFieldName);
+}
+
+public sealed class StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldBackstage : StreamVideo.Core.QueryBuilders.Filters.BaseFieldToFilter
+{
+    public CallFieldBackstage();
+    public override string FieldName { get; }
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(bool isBackstage);
+}
+
+public sealed class StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldCid : StreamVideo.Core.QueryBuilders.Filters.BaseFieldToFilter
+{
+    public CallFieldCid();
+    public override string FieldName { get; }
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(string callCid);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(System.Collections.Generic.IEnumerable<string> callCids);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params string[] callCids);
+}
+
+public sealed class StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldCreatedAt : StreamVideo.Core.QueryBuilders.Filters.BaseFieldToFilter
+{
+    public CallFieldCreatedAt();
+    public override string FieldName { get; }
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(System.DateTimeOffset createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThan(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThan(System.DateTimeOffset createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThanOrEquals(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThanOrEquals(System.DateTimeOffset createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params System.DateTimeOffset[] createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params System.DateTime[] createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThan(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThan(System.DateTimeOffset createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThanOrEquals(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThanOrEquals(System.DateTimeOffset createdAt);
+}
+
+public sealed class StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldCreatedByUserId : StreamVideo.Core.QueryBuilders.Filters.BaseFieldToFilter
+{
+    public CallFieldCreatedByUserId();
+    public override string FieldName { get; }
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(StreamVideo.Core.Models.CallMember member);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant participant);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(StreamVideo.Core.StatefulModels.IStreamVideoUser user);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(string userId);
+}
+
+public sealed class StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldCustom : StreamVideo.Core.QueryBuilders.Filters.BaseFieldToFilter
+{
+    public CallFieldCustom(string customFieldName);
+    public override string FieldName { get; }
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(string value);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(System.Collections.Generic.IEnumerable<string> values);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params string[] values);
+}
+
+public sealed class StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldEndedAt : StreamVideo.Core.QueryBuilders.Filters.BaseFieldToFilter
+{
+    public CallFieldEndedAt();
+    public override string FieldName { get; }
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(System.DateTimeOffset createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThan(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThan(System.DateTimeOffset createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThanOrEquals(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThanOrEquals(System.DateTimeOffset createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params System.DateTimeOffset[] createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params System.DateTime[] createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThan(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThan(System.DateTimeOffset createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThanOrEquals(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThanOrEquals(System.DateTimeOffset createdAt);
+}
+
+public sealed class StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldId : StreamVideo.Core.QueryBuilders.Filters.BaseFieldToFilter
+{
+    public CallFieldId();
+    public override string FieldName { get; }
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(string callId);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(System.Collections.Generic.IEnumerable<string> callIds);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params string[] callIds);
+}
+
+public sealed class StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldMembers : StreamVideo.Core.QueryBuilders.Filters.BaseFieldToFilter
+{
+    public CallFieldMembers();
+    public override string FieldName { get; }
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(StreamVideo.Core.StatefulModels.IStreamVideoUser user);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(string userId);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(System.Collections.Generic.IEnumerable<StreamVideo.Core.Models.CallMember> userIds);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(System.Collections.Generic.IEnumerable<StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant> userIds);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(System.Collections.Generic.IEnumerable<StreamVideo.Core.StatefulModels.IStreamVideoUser> userIds);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(System.Collections.Generic.IEnumerable<string> userIds);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params StreamVideo.Core.Models.CallMember[] userIds);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant[] userIds);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params StreamVideo.Core.StatefulModels.IStreamVideoUser[] userIds);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params string[] userIds);
+}
+
+public sealed class StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldStartsAt : StreamVideo.Core.QueryBuilders.Filters.BaseFieldToFilter
+{
+    public CallFieldStartsAt();
+    public override string FieldName { get; }
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(System.DateTimeOffset createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThan(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThan(System.DateTimeOffset createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThanOrEquals(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThanOrEquals(System.DateTimeOffset createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params System.DateTimeOffset[] createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params System.DateTime[] createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThan(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThan(System.DateTimeOffset createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThanOrEquals(System.DateTime createdAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThanOrEquals(System.DateTimeOffset createdAt);
+}
+
+public sealed class StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldType : StreamVideo.Core.QueryBuilders.Filters.BaseFieldToFilter
+{
+    public CallFieldType();
+    public override string FieldName { get; }
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(StreamVideo.Core.StreamCallType callType);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(System.Collections.Generic.IEnumerable<StreamVideo.Core.StreamCallType> callTypes);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params StreamVideo.Core.StreamCallType[] callTypes);
+}
+
+public sealed class StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldUpdatedAt : StreamVideo.Core.QueryBuilders.Filters.BaseFieldToFilter
+{
+    public CallFieldUpdatedAt();
+    public override string FieldName { get; }
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(System.DateTime updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule EqualsTo(System.DateTimeOffset updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThan(System.DateTime updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThan(System.DateTimeOffset updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThanOrEquals(System.DateTime updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule GreaterThanOrEquals(System.DateTimeOffset updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params System.DateTimeOffset[] updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule In(params System.DateTime[] updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThan(System.DateTime updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThan(System.DateTimeOffset updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThanOrEquals(System.DateTime updatedAt);
+    public StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule LessThanOrEquals(System.DateTimeOffset updatedAt);
+}
+
+public static class StreamVideo.Core.QueryBuilders.Filters.Calls.CallFilter
+{
+    public static StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldBackstage Backstage { get; }
+    public static StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldCid Cid { get; }
+    public static StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldCreatedAt CreatedAt { get; }
+    public static StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldCreatedByUserId CreatedByUserId { get; }
+    public static StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldEndedAt EndedAt { get; }
+    public static StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldId Id { get; }
+    public static StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldMembers Members { get; }
+    public static StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldStartsAt StartsAt { get; }
+    public static StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldType Type { get; }
+    public static StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldUpdatedAt UpdatedAt { get; }
+    public static StreamVideo.Core.QueryBuilders.Filters.Calls.CallFieldCustom Custom(string customFieldName);
+}
+
+public sealed class StreamVideo.Core.QueryBuilders.Filters.FieldFilterRule : StreamVideo.Core.QueryBuilders.Filters.IFieldFilterRule
+{
+    public FieldFilterRule(string field, StreamVideo.Core.QueryBuilders.Filters.QueryOperatorType operatorType, System.Collections.Generic.IEnumerable<System.DateTime> value);
+    public FieldFilterRule(string field, StreamVideo.Core.QueryBuilders.Filters.QueryOperatorType operatorType, System.Collections.Generic.IEnumerable<System.DateTimeOffset> value);
+    public FieldFilterRule(string field, StreamVideo.Core.QueryBuilders.Filters.QueryOperatorType operatorType, System.Collections.Generic.IEnumerable<string> value);
+    public FieldFilterRule(string field, StreamVideo.Core.QueryBuilders.Filters.QueryOperatorType operatorType, System.DateTime value);
+    public FieldFilterRule(string field, StreamVideo.Core.QueryBuilders.Filters.QueryOperatorType operatorType, System.DateTimeOffset value);
+    public FieldFilterRule(string field, StreamVideo.Core.QueryBuilders.Filters.QueryOperatorType operatorType, bool value);
+    public FieldFilterRule(string field, StreamVideo.Core.QueryBuilders.Filters.QueryOperatorType operatorType, int value);
+    public FieldFilterRule(string field, StreamVideo.Core.QueryBuilders.Filters.QueryOperatorType operatorType, string value);
+    public StreamVideo.Core.QueryBuilders.Filters.QueryOperatorType OperatorType { get; }
+    public object Value { get; }
+    public string Field { get; }
+    public System.Collections.Generic.KeyValuePair<string, object> GenerateFilterEntry();
+}
+
+public interface StreamVideo.Core.QueryBuilders.Filters.IFieldFilterRule
+{
+    string Field { get; }
+    System.Collections.Generic.KeyValuePair<string, object> GenerateFilterEntry();
+}
+
+public interface StreamVideo.Core.QueryBuilders.Filters.IFieldToFilter
+{
+    string FieldName { get; }
+}
+
+public enum StreamVideo.Core.QueryBuilders.Filters.QueryOperatorType : int
+{
+    Exists = 0,
+    Contains = 1,
+    And = 2,
+    Or = 3,
+    Equals = 4,
+    NotEquals = 5,
+    GreaterThan = 6,
+    GreaterThanOrEquals = 7,
+    LessThan = 8,
+    LessThanOrEquals = 9,
+    In = 10,
+    NotIn = 11,
+    Autocomplete = 12,
+}
+
+public sealed class StreamVideo.Core.QueryBuilders.Sort.CallMemberSort : StreamVideo.Core.QueryBuilders.Sort.QuerySortBase<StreamVideo.Core.QueryBuilders.Sort.CallMemberSort, StreamVideo.Core.QueryBuilders.Sort.CallMemberSortField>
+{
+    public CallMemberSort();
+    public static StreamVideo.Core.QueryBuilders.Sort.CallMemberSort OrderByAscending(StreamVideo.Core.QueryBuilders.Sort.CallMemberSortField fieldName);
+    public static StreamVideo.Core.QueryBuilders.Sort.CallMemberSort OrderByDescending(StreamVideo.Core.QueryBuilders.Sort.CallMemberSortField fieldName);
+}
+
+public static class StreamVideo.Core.QueryBuilders.Sort.CallMemberSortExt
+{
+    public static StreamVideo.Core.QueryBuilders.Sort.CallMemberSort ThenByAscending(this StreamVideo.Core.QueryBuilders.Sort.CallMemberSort sort, StreamVideo.Core.QueryBuilders.Sort.CallMemberSortField fieldName);
+    public static StreamVideo.Core.QueryBuilders.Sort.CallMemberSort ThenByDescending(this StreamVideo.Core.QueryBuilders.Sort.CallMemberSort sort, StreamVideo.Core.QueryBuilders.Sort.CallMemberSortField fieldName);
+}
+
+public readonly struct StreamVideo.Core.QueryBuilders.Sort.CallMemberSortField
+{
+    public CallMemberSortField(string fieldName);
+    public static StreamVideo.Core.QueryBuilders.Sort.CallMemberSortField Banned { get; }
+    public static StreamVideo.Core.QueryBuilders.Sort.CallMemberSortField CreatedAt { get; }
+    public static StreamVideo.Core.QueryBuilders.Sort.CallMemberSortField LastActive { get; }
+    public static StreamVideo.Core.QueryBuilders.Sort.CallMemberSortField Name { get; }
+    public static StreamVideo.Core.QueryBuilders.Sort.CallMemberSortField Role { get; }
+    public static StreamVideo.Core.QueryBuilders.Sort.CallMemberSortField ShadowBanned { get; }
+    public static StreamVideo.Core.QueryBuilders.Sort.CallMemberSortField Teams { get; }
+    public static StreamVideo.Core.QueryBuilders.Sort.CallMemberSortField UpdatedAt { get; }
+    public static StreamVideo.Core.QueryBuilders.Sort.CallMemberSortField CustomField(string fieldName);
+}
+
+public sealed class StreamVideo.Core.QueryBuilders.Sort.Calls.CallSort : StreamVideo.Core.QueryBuilders.Sort.QuerySortBase<StreamVideo.Core.QueryBuilders.Sort.Calls.CallSort, StreamVideo.Core.QueryBuilders.Sort.Calls.CallSortField>
+{
+    public CallSort();
+    public static StreamVideo.Core.QueryBuilders.Sort.Calls.CallSort OrderByAscending(StreamVideo.Core.QueryBuilders.Sort.Calls.CallSortField fieldName);
+    public static StreamVideo.Core.QueryBuilders.Sort.Calls.CallSort OrderByDescending(StreamVideo.Core.QueryBuilders.Sort.Calls.CallSortField fieldName);
+}
+
+public static class StreamVideo.Core.QueryBuilders.Sort.Calls.CallSortExt
+{
+    public static StreamVideo.Core.QueryBuilders.Sort.Calls.CallSort ThenByAscending(this StreamVideo.Core.QueryBuilders.Sort.Calls.CallSort sort, StreamVideo.Core.QueryBuilders.Sort.Calls.CallSortField fieldName);
+    public static StreamVideo.Core.QueryBuilders.Sort.Calls.CallSort ThenByDescending(this StreamVideo.Core.QueryBuilders.Sort.Calls.CallSort sort, StreamVideo.Core.QueryBuilders.Sort.Calls.CallSortField fieldName);
+}
+
+public readonly struct StreamVideo.Core.QueryBuilders.Sort.Calls.CallSortField
+{
+    public CallSortField(string fieldName);
+    public static StreamVideo.Core.QueryBuilders.Sort.Calls.CallSortField Cid { get; }
+    public static StreamVideo.Core.QueryBuilders.Sort.Calls.CallSortField CreatedAt { get; }
+    public static StreamVideo.Core.QueryBuilders.Sort.Calls.CallSortField Id { get; }
+    public static StreamVideo.Core.QueryBuilders.Sort.Calls.CallSortField StartsAt { get; }
+    public static StreamVideo.Core.QueryBuilders.Sort.Calls.CallSortField Type { get; }
+    public static StreamVideo.Core.QueryBuilders.Sort.Calls.CallSortField UpdatedAt { get; }
+}
+
+public abstract class StreamVideo.Core.QueryBuilders.Sort.QuerySortBase<TSortType, TFieldType> where TSortType : StreamVideo.Core.QueryBuilders.Sort.QuerySortBase<TSortType, TFieldType>
+{
+    protected QuerySortBase();
+    protected abstract TSortType Instance { get; }
+    protected abstract string ToUnderlyingFieldName(TFieldType field);
+}
+
+public sealed class StreamVideo.Core.QueryCallsResult
+{
+    public System.Collections.Generic.IReadOnlyList<StreamVideo.Core.StatefulModels.IStreamCall> Calls { get; }
+    public string Next { get; }
+    public string Prev { get; }
+}
+
+public sealed class StreamVideo.Core.QueryMembersResult
+{
+    public System.Collections.Generic.IReadOnlyList<StreamVideo.Core.Models.CallMember> Members { get; }
+    public string Next { get; }
+    public string Prev { get; }
+}
+
+public sealed class StreamVideo.Core.ScreenShareOptions
+{
+    public ScreenShareOptions();
+}
+
+public interface StreamVideo.Core.State.IHasCustomData
+{
+    StreamVideo.Core.State.IStreamCustomData CustomData { get; }
+}
+
+public interface StreamVideo.Core.State.IStreamCustomData
+{
+    System.Collections.Generic.IReadOnlyCollection<string> Keys { get; }
+    int Count { get; }
+    System.Threading.Tasks.Task SetAsync(string key, object value);
+    System.Threading.Tasks.Task SetManyAsync(System.Collections.Generic.IEnumerable<System.ValueTuple<string, object>> data);
+    TType Get<TType>(string key);
+    bool ContainsKey(string key);
+    bool TryGet<TType>(string key, out TType value);
+}
+
+public delegate void StreamVideo.Core.StatefulModels.CallReactionAddedHandler(StreamVideo.Core.Models.Reaction reaction, StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant participant);
+
+public delegate void StreamVideo.Core.StatefulModels.DominantSpeakerChangedHandler(StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant currentDominantSpeaker, StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant previousDominantSpeaker);
+
+public interface StreamVideo.Core.StatefulModels.IStreamCall : StreamVideo.Core.State.IHasCustomData
+{
+    StreamVideo.Core.BackgroundFilter ActiveBackgroundFilter { get; }
+    StreamVideo.Core.Models.CallEgress Egress { get; }
+    StreamVideo.Core.Models.CallIngress Ingress { get; }
+    StreamVideo.Core.Models.CallSession Session { get; }
+    StreamVideo.Core.Models.CallSettings Settings { get; }
+    StreamVideo.Core.Models.Sfu.ParticipantCount ParticipantCount { get; }
+    StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant DominantSpeaker { get; }
+    StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant PreviousDominantSpeaker { get; }
+    StreamVideo.Core.StatefulModels.IStreamVideoUser CreatedBy { get; }
+    StreamVideo.Core.StreamCallType Type { get; }
+    System.Collections.Generic.IEnumerable<StreamVideo.Core.Models.CallMember> Members { get; }
+    System.Collections.Generic.IEnumerable<StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant> SortedParticipants { get; }
+    System.Collections.Generic.IEnumerable<StreamVideo.Core.StatefulModels.IStreamVideoUser> BlockedUsers { get; }
+    System.Collections.Generic.IReadOnlyList<StreamVideo.Core.Models.OwnCapability> OwnCapabilities { get; }
+    System.Collections.Generic.IReadOnlyList<StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant> Participants { get; }
+    System.Collections.Generic.IReadOnlyList<StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant> PinnedParticipants { get; }
+    System.DateTimeOffset CreatedAt { get; }
+    System.DateTimeOffset UpdatedAt { get; }
+    System.DateTimeOffset? EndedAt { get; }
+    System.DateTimeOffset? StartsAt { get; }
+    bool Backstage { get; }
+    bool Captioning { get; }
+    bool IsBackgroundFilterSupported { get; }
+    bool IsLocalScreenSharing { get; }
+    bool IsLocalUserOwner { get; }
+    bool IsScreenShareSupported { get; }
+    bool Recording { get; }
+    bool Transcribing { get; }
+    int JoinAheadTimeSeconds { get; }
+    string Cid { get; }
+    string Id { get; }
+    string Team { get; }
+    event StreamVideo.Core.StatefulModels.CallReactionAddedHandler ReactionAdded;
+    event StreamVideo.Core.StatefulModels.DominantSpeakerChangedHandler DominantSpeakerChanged;
+    event StreamVideo.Core.StatefulModels.ParticipantJoinedHandler ParticipantJoined;
+    event StreamVideo.Core.StatefulModels.ParticipantLeftHandler ParticipantLeft;
+    event StreamVideo.Core.StatefulModels.ParticipantTrackChangedHandler ParticipantTrackAdded;
+    event System.Action Ended;
+    event System.Action HLSBroadcastingFailed;
+    event System.Action HLSBroadcastingStarted;
+    event System.Action HLSBroadcastingStopped;
+    event System.Action LiveStarted;
+    event System.Action PinnedParticipantsUpdated;
+    event System.Action RecordingFailed;
+    event System.Action RecordingStarted;
+    event System.Action RecordingStopped;
+    event System.Action SortedParticipantsUpdated;
+    event System.Action Updated;
+    event System.Action<StreamVideo.Core.BackgroundFilterPerformance> BackgroundFilterPerformanceChanged;
+    event System.Action<StreamVideo.Core.Models.CallRecording> RecordingReady;
+    event System.Action<StreamVideo.Core.Models.CustomCallEvent> CustomEventReceived;
+    StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant GetLocalParticipant();
+    System.Threading.Tasks.Task BlockUserAsync(StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant participant);
+    System.Threading.Tasks.Task BlockUserAsync(StreamVideo.Core.StatefulModels.IStreamVideoUser user);
+    System.Threading.Tasks.Task BlockUserAsync(string userId);
+    System.Threading.Tasks.Task EndAsync();
+    System.Threading.Tasks.Task GoLiveAsync();
+    System.Threading.Tasks.Task GoLiveAsync(StreamVideo.Core.Models.GoLiveOptions options);
+    System.Threading.Tasks.Task GrantPermissionsAsync(System.Collections.Generic.IEnumerable<StreamVideo.Core.Models.OwnCapability> permissions, StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant participant);
+    System.Threading.Tasks.Task GrantPermissionsAsync(System.Collections.Generic.IEnumerable<StreamVideo.Core.Models.OwnCapability> permissions, StreamVideo.Core.StatefulModels.IStreamVideoUser user);
+    System.Threading.Tasks.Task GrantPermissionsAsync(System.Collections.Generic.IEnumerable<StreamVideo.Core.Models.OwnCapability> permissions, string userId);
+    System.Threading.Tasks.Task LeaveAsync();
+    System.Threading.Tasks.Task MuteAllUsersAsync(bool audio, bool video, bool screenShare);
+    System.Threading.Tasks.Task MuteOthersAsync(bool audio, bool video, bool screenShare);
+    System.Threading.Tasks.Task MuteSelfAsync(bool audio, bool video, bool screenShare);
+    System.Threading.Tasks.Task MuteUsersAsync(System.Collections.Generic.IEnumerable<StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant> participants, bool audio, bool video, bool screenShare);
+    System.Threading.Tasks.Task MuteUsersAsync(System.Collections.Generic.IEnumerable<StreamVideo.Core.StatefulModels.IStreamVideoUser> users, bool audio, bool video, bool screenShare);
+    System.Threading.Tasks.Task MuteUsersAsync(System.Collections.Generic.IEnumerable<string> userIds, bool audio, bool video, bool screenShare);
+    System.Threading.Tasks.Task RemoveMembersAsync(System.Collections.Generic.IEnumerable<StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant> participants);
+    System.Threading.Tasks.Task RemoveMembersAsync(System.Collections.Generic.IEnumerable<StreamVideo.Core.StatefulModels.IStreamVideoUser> users);
+    System.Threading.Tasks.Task RemoveMembersAsync(System.Collections.Generic.IEnumerable<string> userIds);
+    System.Threading.Tasks.Task RequestPermissionAsync(StreamVideo.Core.Models.OwnCapability permission);
+    System.Threading.Tasks.Task RequestPermissionsAsync(System.Collections.Generic.IEnumerable<StreamVideo.Core.Models.OwnCapability> permissions);
+    System.Threading.Tasks.Task RevokePermissionsAsync(System.Collections.Generic.IEnumerable<StreamVideo.Core.Models.OwnCapability> permissions, StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant participant);
+    System.Threading.Tasks.Task RevokePermissionsAsync(System.Collections.Generic.IEnumerable<StreamVideo.Core.Models.OwnCapability> permissions, StreamVideo.Core.StatefulModels.IStreamVideoUser user);
+    System.Threading.Tasks.Task RevokePermissionsAsync(System.Collections.Generic.IEnumerable<StreamVideo.Core.Models.OwnCapability> permissions, string userId);
+    System.Threading.Tasks.Task SendCustomEventAsync(System.Collections.Generic.Dictionary<string, object> eventData);
+    System.Threading.Tasks.Task SendReactionAsync(string type);
+    System.Threading.Tasks.Task SendReactionAsync(string type, string emojiCode, System.Collections.Generic.Dictionary<string, object> customData = null);
+    System.Threading.Tasks.Task StartHLSAsync();
+    System.Threading.Tasks.Task StartRecordingAsync();
+    System.Threading.Tasks.Task StartScreenShareAsync(StreamVideo.Core.ScreenShareOptions options, System.Threading.CancellationToken cancellationToken = default);
+    System.Threading.Tasks.Task StartScreenShareAsync(System.Threading.CancellationToken cancellationToken = default);
+    System.Threading.Tasks.Task StopHLSAsync();
+    System.Threading.Tasks.Task StopLiveAsync();
+    System.Threading.Tasks.Task StopLiveAsync(StreamVideo.Core.Models.StopLiveOptions options);
+    System.Threading.Tasks.Task StopRecordingAsync();
+    System.Threading.Tasks.Task StopScreenShareAsync();
+    System.Threading.Tasks.Task UnblockUserAsync(StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant participant);
+    System.Threading.Tasks.Task UnblockUserAsync(StreamVideo.Core.StatefulModels.IStreamVideoUser user);
+    System.Threading.Tasks.Task UnblockUserAsync(string userId);
+    System.Threading.Tasks.Task<StreamVideo.Core.QueryMembersResult> QueryMembersAsync(System.Collections.Generic.IEnumerable<StreamVideo.Core.QueryBuilders.Filters.IFieldFilterRule> filters = null, StreamVideo.Core.QueryBuilders.Sort.CallMemberSort sort = null, int limit = 25, string prev = null, string next = null);
+    System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<StreamVideo.Core.Models.CallRecording>> ListRecordingsAsync();
+    bool HasPermissions(StreamVideo.Core.Models.OwnCapability permission);
+    bool IsPinned(StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant participant);
+    bool IsPinnedLocally(StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant participant);
+    bool IsPinnedRemotely(StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant participant);
+    void PinLocally(StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant participant);
+    void SetBackgroundFilter(StreamVideo.Core.BackgroundFilter filter);
+    void StopWatching();
+    void UnpinLocally(StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant participant);
+}
+
+public interface StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant
+{
+    StreamVideo.Core.Models.Sfu.ConnectionQuality ConnectionQuality { get; }
+    StreamVideo.Core.StatefulModels.IStreamVideoUser User { get; }
+    StreamVideo.Core.StatefulModels.IncomingVideoPreference IncomingVideoPreference { get; }
+    StreamVideo.Core.StatefulModels.Tracks.StreamAudioTrack AudioTrack { get; }
+    StreamVideo.Core.StatefulModels.Tracks.StreamScreenShareAudioTrack ScreenShareAudioTrack { get; }
+    StreamVideo.Core.StatefulModels.Tracks.StreamScreenShareTrack ScreenShareTrack { get; }
+    StreamVideo.Core.StatefulModels.Tracks.StreamVideoTrack VideoTrack { get; }
+    System.DateTimeOffset JoinedAt { get; }
+    bool IsAudioEnabled { get; }
+    bool IsDominantSpeaker { get; }
+    bool IsLocalParticipant { get; }
+    bool IsPinned { get; }
+    bool IsScreenSharing { get; }
+    bool IsSpeaking { get; }
+    bool IsVideoEnabled { get; }
+    float AudioLevel { get; }
+    string Name { get; }
+    string SessionId { get; }
+    string UserId { get; }
+    event StreamVideo.Core.StatefulModels.ParticipantTrackChangedHandler TrackAdded;
+    event StreamVideo.Core.StatefulModels.ParticipantTrackChangedHandler TrackIsEnabledChanged;
+    event System.Action<bool> IsSpeakingChanged;
+    event System.Action<float> AudioLevelChanged;
+    System.Collections.Generic.IEnumerable<StreamVideo.Core.StatefulModels.Tracks.IStreamTrack> GetTracks();
+    System.IDisposable SetAudioSourceTarget(UnityEngine.AudioSource targetAudioSource);
+    System.IDisposable SetScreenShareRenderTarget(UnityEngine.UI.RawImage targetImage);
+    System.IDisposable SetScreenShareRenderTarget(UnityEngine.UIElements.Image targetImage);
+    System.IDisposable SetVideoRenderTarget(UnityEngine.UI.RawImage targetImage);
+    System.IDisposable SetVideoRenderTarget(UnityEngine.UIElements.Image targetImage);
+    void SetIncomingAudioEnabled(bool enabled);
+    void SetIncomingVideoPreference(StreamVideo.Core.StatefulModels.IncomingVideoPreference preference);
+    void UpdateRequestedVideoResolution(StreamVideo.Core.VideoResolution videoResolution);
+}
+
+public interface StreamVideo.Core.StatefulModels.IStreamVideoUser
+{
+    string Id { get; }
+    string Image { get; }
+    string Name { get; }
+    string Role { get; }
+}
+
+public enum StreamVideo.Core.StatefulModels.IncomingVideoPreference : int
+{
+    Auto = 0,
+    Enabled = 1,
+    Disabled = 2,
+}
+
+public delegate void StreamVideo.Core.StatefulModels.ParticipantJoinedHandler(StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant participant);
+
+public delegate void StreamVideo.Core.StatefulModels.ParticipantLeftHandler(string sessionId, string userId);
+
+public delegate void StreamVideo.Core.StatefulModels.ParticipantTrackChangedHandler(StreamVideo.Core.StatefulModels.IStreamVideoCallParticipant participant, StreamVideo.Core.StatefulModels.Tracks.IStreamTrack track);
+
+public abstract class StreamVideo.Core.StatefulModels.Tracks.BaseStreamAudioTrack : StreamVideo.Core.StatefulModels.Tracks.BaseStreamTrack, StreamVideo.Core.StatefulModels.Tracks.IStreamAudioTrack
+{
+    public bool IsLocallyMuted();
+    public void MuteLocally();
+    public void SetAudioSourceTarget(UnityEngine.AudioSource audioSource);
+    public void UnmuteLocally();
+}
+
+public abstract class StreamVideo.Core.StatefulModels.Tracks.BaseStreamTrack : StreamVideo.Core.StatefulModels.Tracks.IStreamTrack
+{
+    public bool IsEnabled { get; }
+    public bool IsPausedByServer { get; }
+    public event StreamVideo.Core.StatefulModels.Tracks.StreamTrackStateChangeHandler EnabledChanged;
+}
+
+public abstract class StreamVideo.Core.StatefulModels.Tracks.BaseStreamVideoTrack : StreamVideo.Core.StatefulModels.Tracks.BaseStreamTrack, StreamVideo.Core.StatefulModels.Tracks.IStreamVideoTrack
+{
+    public void SetRenderTarget(UnityEngine.UI.RawImage targetImage);
+    public void SetRenderTarget(UnityEngine.UIElements.Image targetImage);
+}
+
+public interface StreamVideo.Core.StatefulModels.Tracks.IStreamAudioTrack : StreamVideo.Core.StatefulModels.Tracks.IStreamTrack
+{
+    bool IsLocallyMuted();
+    void MuteLocally();
+    void SetAudioSourceTarget(UnityEngine.AudioSource audioSource);
+    void UnmuteLocally();
+}
+
+public interface StreamVideo.Core.StatefulModels.Tracks.IStreamTrack
+{
+    bool IsEnabled { get; }
+    bool IsPausedByServer { get; }
+    event StreamVideo.Core.StatefulModels.Tracks.StreamTrackStateChangeHandler EnabledChanged;
+}
+
+public interface StreamVideo.Core.StatefulModels.Tracks.IStreamVideoTrack : StreamVideo.Core.StatefulModels.Tracks.IStreamTrack
+{
+    void SetRenderTarget(UnityEngine.UI.RawImage targetImage);
+    void SetRenderTarget(UnityEngine.UIElements.Image targetImage);
+}
+
+public sealed class StreamVideo.Core.StatefulModels.Tracks.StreamAudioTrack : StreamVideo.Core.StatefulModels.Tracks.BaseStreamAudioTrack
+{
+}
+
+public sealed class StreamVideo.Core.StatefulModels.Tracks.StreamScreenShareAudioTrack : StreamVideo.Core.StatefulModels.Tracks.BaseStreamAudioTrack
+{
+}
+
+public sealed class StreamVideo.Core.StatefulModels.Tracks.StreamScreenShareTrack : StreamVideo.Core.StatefulModels.Tracks.BaseStreamVideoTrack
+{
+}
+
+public delegate void StreamVideo.Core.StatefulModels.Tracks.StreamTrackStateChangeHandler(bool isEnabled);
+
+public sealed class StreamVideo.Core.StatefulModels.Tracks.StreamVideoTrack : StreamVideo.Core.StatefulModels.Tracks.BaseStreamVideoTrack
+{
+}
+
+public readonly struct StreamVideo.Core.StreamCallType : System.IEquatable<StreamVideo.Core.StreamCallType>
+{
+    public static readonly StreamVideo.Core.StreamCallType Default;
+    public StreamCallType(string callTypeKey);
+    public bool IsValid { get; }
+    public static StreamVideo.Core.StreamCallType AudioRoom { get; }
+    public static StreamVideo.Core.StreamCallType Development { get; }
+    public static StreamVideo.Core.StreamCallType Livestream { get; }
+    public bool Equals(StreamVideo.Core.StreamCallType other);
+    public override bool Equals(object obj);
+    public override int GetHashCode();
+    public override string ToString();
+    public static StreamVideo.Core.StreamCallType Custom(string callTypeKey);
+    public static bool operator !=(StreamVideo.Core.StreamCallType left, StreamVideo.Core.StreamCallType right);
+    public static bool operator ==(StreamVideo.Core.StreamCallType left, StreamVideo.Core.StreamCallType right);
+    public static implicit operator string(StreamVideo.Core.StreamCallType callType);
+}
+
+public enum StreamVideo.Core.StreamLogLevel : int
+{
+    Disabled = 0,
+    FailureOnly = 1,
+    All = 2,
+    Debug = 3,
+}
+
+public sealed class StreamVideo.Core.StreamVideoClient : StreamVideo.Core.IStreamVideoClient
+{
+    public StreamVideo.Core.DeviceManagers.IStreamAudioDeviceManager AudioDeviceManager { get; }
+    public StreamVideo.Core.DeviceManagers.IStreamVideoDeviceManager VideoDeviceManager { get; }
+    public StreamVideo.Core.StatefulModels.IStreamCall ActiveCall { get; }
+    public StreamVideo.Core.StatefulModels.IStreamVideoUser LocalUser { get; }
+    public bool IsConnected { get; }
+    public event StreamVideo.Core.CallHandler CallJoined;
+    public event StreamVideo.Core.CallHandler CallLeaving;
+    public event StreamVideo.Core.CallLeftHandler CallLeft;
+    public event StreamVideo.Core.ConnectHandler Connected;
+    public event StreamVideo.Core.DisconnectedHandler Disconnected;
+    public System.Threading.Tasks.Task DisconnectAsync();
+    public System.Threading.Tasks.Task<StreamVideo.Core.QueryCallsResult> QueryCallsAsync(System.Collections.Generic.IEnumerable<StreamVideo.Core.QueryBuilders.Filters.IFieldFilterRule> filters = null, StreamVideo.Core.QueryBuilders.Sort.Calls.CallSort sort = null, int limit = 25, string prev = null, string next = null, System.Threading.CancellationToken cancellationToken = default);
+    public System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamCall> GetCallAsync(StreamVideo.Core.StreamCallType callType, string callId);
+    public System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamCall> GetCallAsync(StreamVideo.Core.StreamCallType callType, string callId, System.Threading.CancellationToken cancellationToken);
+    public System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamCall> GetOrCreateCallAsync(StreamVideo.Core.StreamCallType callType, string callId);
+    public System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamCall> GetOrCreateCallAsync(StreamVideo.Core.StreamCallType callType, string callId, System.Threading.CancellationToken cancellationToken);
+    public System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamCall> JoinCallAsync(StreamVideo.Core.StreamCallType callType, string callId);
+    public System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamCall> JoinCallAsync(StreamVideo.Core.StreamCallType callType, string callId, StreamVideo.Core.Models.JoinCallOptions options);
+    public System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamCall> JoinCallAsync(StreamVideo.Core.StreamCallType callType, string callId, StreamVideo.Core.Models.JoinCallOptions options, System.Threading.CancellationToken cancellationToken);
+    public System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamCall> JoinCallAsync(StreamVideo.Core.StreamCallType callType, string callId, System.Threading.CancellationToken cancellationToken);
+    public System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamVideoUser> ConnectUserAsync(StreamVideo.Libs.Auth.AuthCredentials credentials);
+    public System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamVideoUser> ConnectUserAsync(StreamVideo.Libs.Auth.AuthCredentials credentials, System.Threading.CancellationToken cancellationToken);
+    public System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamVideoUser> ConnectUserAsync(string apiKey, string userId, StreamVideo.Libs.Auth.ITokenProvider tokenProvider);
+    public System.Threading.Tasks.Task<StreamVideo.Core.StatefulModels.IStreamVideoUser> ConnectUserAsync(string apiKey, string userId, StreamVideo.Libs.Auth.ITokenProvider tokenProvider, System.Threading.CancellationToken cancellationToken);
+    public static StreamVideo.Core.IStreamVideoClient CreateDefaultClient(StreamVideo.Core.Configs.StreamClientConfig config = null);
+    public static string CreateDeveloperAuthToken(string userId);
+    public static string SanitizeUserId(string userId);
+    public void Dispose();
+    public void GetAudioProcessingModuleConfig(out bool enabled, out bool echoCancellationEnabled, out bool autoGainEnabled, out bool noiseSuppressionEnabled, out int noiseSuppressionLevel);
+    public void OnApplicationPause(bool pauseStatus);
+    public void PauseMobileAudioPlayback();
+    public void ResumeMobileAudioPlayback();
+    public void SetAndroidAudioUsageMode(StreamVideo.Core.AndroidAudioUsageMode usageMode);
+    public void SetAudioProcessingModule(bool enabled, bool echoCancellationEnabled, bool autoGainEnabled, bool noiseSuppressionEnabled, int noiseSuppressionLevel);
+    public void Update();
+}
+
+public struct StreamVideo.Core.VideoResolution
+{
+    public VideoResolution(int width, int height);
+    public VideoResolution(uint width, uint height);
+    public static StreamVideo.Core.VideoResolution Res_1080p { get; }
+    public static StreamVideo.Core.VideoResolution Res_144p { get; }
+    public static StreamVideo.Core.VideoResolution Res_240p { get; }
+    public static StreamVideo.Core.VideoResolution Res_360p { get; }
+    public static StreamVideo.Core.VideoResolution Res_480p { get; }
+    public static StreamVideo.Core.VideoResolution Res_720p { get; }
+    public uint Height { get; }
+    public uint Width { get; }
+    public override string ToString();
+}
+
+// Assembly: StreamVideo.Libs
+
+public readonly struct StreamVideo.Libs.Auth.AuthCredentials
+{
+    public readonly string ApiKey;
+    public readonly string UserId;
+    public readonly string UserToken;
+    public AuthCredentials(string apiKey, string userId, string userToken);
+    public StreamVideo.Libs.Auth.AuthCredentials CreateWithNewUserToken(string token);
+    public bool IsAnyEmpty();
+}
+
+public class StreamVideo.Libs.Auth.AuthCredentialsAsset : UnityEngine.ScriptableObject
+{
+    public AuthCredentialsAsset();
+    public StreamVideo.Libs.Auth.AuthCredentials Credentials { get; }
+    public void SetData(StreamVideo.Libs.Auth.AuthCredentials authCredentials);
+}
+
+public interface StreamVideo.Libs.Auth.ITokenProvider
+{
+    System.Threading.Tasks.Task<string> GetTokenAsync(string userId, System.Threading.CancellationToken cancellationToken = default);
+}
+
+public class StreamVideo.Libs.Auth.StreamDemoCredentialsProvider
+{
+    public System.Threading.Tasks.Task<StreamVideo.Libs.Auth.AuthCredentials> GetDemoCredentialsAsync(string userId, StreamVideo.Libs.Auth.StreamEnvironment environment = StreamVideo.Libs.Auth.StreamEnvironment.Demo, System.Threading.CancellationToken cancellationToken = default);
+}
+
+public enum StreamVideo.Libs.Auth.StreamEnvironment : int
+{
+    Demo = 0,
+    Pronto = 1,
+}
+
+public class StreamVideo.Libs.Auth.TokenProvider : StreamVideo.Libs.Auth.ITokenProvider
+{
+    public System.Threading.Tasks.Task<string> GetTokenAsync(string userId, System.Threading.CancellationToken cancellationToken = default);
+}
+
+public delegate System.Uri StreamVideo.Libs.Auth.TokenProvider.TokenUriHandler(string userId);
+
+public sealed class StreamVideo.Libs.KeyboardAvoidance.KeyboardAvoidanceController : System.IDisposable
+{
+    public KeyboardAvoidanceController(UnityEngine.UIElements.VisualElement focusRoot, UnityEngine.UIElements.VisualElement movable, StreamVideo.Libs.KeyboardAvoidance.KeyboardAvoidanceSettings settings = null);
+    public StreamVideo.Libs.KeyboardAvoidance.KeyboardAvoidanceStatus CurrentStatus { get; }
+    public UnityEngine.UIElements.TextField CurrentFocusedElement { get; }
+    public bool IsEnabled { get; }
+    public float CurrentShift { get; }
+    public event System.Action<StreamVideo.Libs.KeyboardAvoidance.KeyboardAvoidanceDiagnosticCode, string> AvoidanceFailed;
+    public event System.Action<float> AvoidanceChanged;
+    public void Disable();
+    public void Dispose();
+    public void Enable();
+    public void Refresh();
+    public void Tick();
+}
+
+public enum StreamVideo.Libs.KeyboardAvoidance.KeyboardAvoidanceDiagnosticCode : int
+{
+    None = 0,
+    PlatformUnsupported = 1,
+    NativeProviderUnavailable = 2,
+    KeyboardGeometryUnknown = 3,
+    PanelUnavailable = 4,
+    MovableContainerMissing = 5,
+    InvalidHierarchy = 6,
+    TransformConflict = 7,
+    InsufficientSpace = 8,
+    UnsupportedViewport = 9,
+    MultipleOwners = 10,
+}
+
+public sealed class StreamVideo.Libs.KeyboardAvoidance.KeyboardAvoidanceSettings
+{
+    public System.Func<UnityEngine.UIElements.TextField, bool> IgnoreInput;
+    public bool DebugLogging;
+    public bool RestoreOnFocusLoss;
+    public float BottomMargin;
+    public float? MaximumTranslation;
+    public KeyboardAvoidanceSettings();
+}
+
+public enum StreamVideo.Libs.KeyboardAvoidance.KeyboardAvoidanceStatus : int
+{
+    Disabled = 0,
+    WaitingForPanel = 1,
+    Idle = 2,
+    WaitingForGeometry = 3,
+    Avoiding = 4,
+    VisibleWithoutAdjustment = 5,
+    Constrained = 6,
+    Suspended = 7,
+    Disposed = 8,
+}
+
+public class StreamVideo.Libs.LibsAssemblyLinkXmlInstaller : StreamVideo.Libs.PackageXmlInstaller.PackageXmlInstallerBase
+{
+    public LibsAssemblyLinkXmlInstaller();
+    public override string LinkXmlGuid { get; }
+}
+
+public abstract class StreamVideo.Libs.PackageXmlInstaller.PackageXmlInstallerBase : UnityEditor.Build.IUnityLinkerProcessor
+{
+    protected PackageXmlInstallerBase();
+    public abstract string LinkXmlGuid { get; }
+}
+
+public sealed class StreamVideo.Libs.StreamDependenciesFactory
+{
+    public StreamDependenciesFactory();
+    public StreamVideo.Libs.Auth.ITokenProvider CreateTokenProvider(StreamVideo.Libs.Auth.TokenProvider.TokenUriHandler urlFactory);
+    public StreamVideo.Libs.Auth.StreamDemoCredentialsProvider CreateDemoCredentialsProvider();
+}
+
+public static class StreamVideo.Libs.Utils.TaskUtils
+{
+    public static void LogIfFailed(this System.Threading.Tasks.Task t);
+}
+
+public interface StreamVideo.Libs.VideoClientInstanceRunner.IStreamVideoClientEventsListener
+{
+    event System.Action Destroyed;
+    void Destroy();
+    void OnApplicationPause(bool pauseStatus);
+    void Update();
+}
+
+public sealed class StreamVideo.Libs.VideoClientInstanceRunner.StreamMonoBehaviourWrapper
+{
+    public StreamMonoBehaviourWrapper();
+}
+
+public sealed class StreamVideo.Libs.VideoClientInstanceRunner.StreamMonoBehaviourWrapper.UnityStreamVideoClientRunner : UnityEngine.MonoBehaviour
+{
+    public UnityStreamVideoClientRunner();
+    public void RunClientInstance(StreamVideo.Libs.VideoClientInstanceRunner.IStreamVideoClientEventsListener streamVideoInstance);
+}

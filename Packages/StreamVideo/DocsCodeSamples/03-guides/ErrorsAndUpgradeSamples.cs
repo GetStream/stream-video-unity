@@ -1,5 +1,6 @@
 using StreamVideo.Core;
 using StreamVideo.Core.Exceptions;
+using StreamVideo.Core.Models;
 using StreamVideo.Libs.Utils;
 using UnityEngine;
 
@@ -27,8 +28,8 @@ namespace StreamVideoDocsCodeSamples._03_guides
         public void MuteWithoutAwaiting()
         {
             var call = _client.ActiveCall;
-            call.MuteSelfAsync(audio: true, video: false, screenShare: false).LogIfFailed();
-            call.MuteOthersAsync(audio: true, video: false, screenShare: false).LogIfFailed();
+            _client.AudioDeviceManager.Disable();
+            call.MuteAllUsersAsync(new MuteOptions { Audio = true }).LogIfFailed();
             call.StartHLSAsync().LogIfFailed();
             call.StopHLSAsync().LogIfFailed();
         }

@@ -45,7 +45,7 @@ namespace StreamVideo.Core
 
         Task StopRecordingAsync(IStreamCall call);
 
-        Task MuteAllUsersAsync(IStreamCall call, bool audio, bool video, bool screenShare);
+        Task MuteAllUsersAsync(IStreamCall call, MuteOptions options);
 
         Task BlockUserAsync(IStreamCall call, string userId);
 

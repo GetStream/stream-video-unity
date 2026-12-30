@@ -309,71 +309,67 @@ namespace StreamVideo.Core.StatefulModels
             NotifyUpdated();
         }
 
-        public Task MuteAllUsersAsync(bool audio, bool video, bool screenShare)
+        public Task MuteAllUsersAsync(MuteOptions options)
         {
             ThrowIfHandleInvalid();
-            return Client.MuteAllUsersAsync(this, audio, video, screenShare);
+            if (options == null)
+            {
+                throw new ArgumentNullException(nameof(options));
+            }
+
+            return Client.MuteAllUsersAsync(this, options);
         }
 
-        public Task MuteUsersAsync(IEnumerable<string> userIds, bool audio, bool video, bool screenShare)
+        public Task MuteUsersAsync(IEnumerable<string> userIds, MuteOptions options)
         {
             ThrowIfHandleInvalid();
-            if (userIds == null || !userIds.Any())
+            if (options == null)
             {
-                throw new ArgumentException($"{nameof(userIds)} argument is null or empty.");
+                throw new ArgumentNullException(nameof(options));
+            }
+
+            if (userIds == null)
+            {
+                throw new ArgumentException($"{nameof(userIds)} argument is null or empty.", nameof(userIds));
+            }
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var uniqueUserIds = new List<string>();
+            foreach (var userId in userIds)
+            {
+                if (string.IsNullOrWhiteSpace(userId))
+                {
+                    continue;
+                }
+
+                if (seen.Add(userId))
+                {
+                    uniqueUserIds.Add(userId);
+                }
+            }
+
+            if (uniqueUserIds.Count == 0)
+            {
+                throw new ArgumentException($"{nameof(userIds)} argument is null or empty.", nameof(userIds));
             }
 
             var body = new MuteUsersRequestInternalDTO
             {
-                Audio = audio,
+                Audio = options.Audio,
                 MuteAllUsers = false,
-                Screenshare = screenShare,
-                //UserIds = null,
-                UserIds = userIds.ToList(),
-                Video = video
+                Screenshare = options.ScreenShare,
+                ScreenshareAudio = options.ScreenShareAudio,
+                UserIds = uniqueUserIds,
+                Video = options.Video
             };
             return LowLevelClient.InternalVideoClientApi.MuteUsersAsync(Type, Id, body);
         }
 
-        public Task MuteUsersAsync(IEnumerable<IStreamVideoUser> users, bool audio, bool video, bool screenShare)
-            => MuteUsersAsync(users.Select(u => u.Id), audio, video, screenShare);
+        public Task MuteUsersAsync(IEnumerable<IStreamVideoUser> users, MuteOptions options)
+            => MuteUsersAsync(users?.Select(u => u?.Id), options);
 
-        public Task MuteUsersAsync(IEnumerable<IStreamVideoCallParticipant> participants, bool audio, bool video,
-            bool screenShare)
-            => MuteUsersAsync(participants.Select(u => u.UserId), audio, video, screenShare);
-
-        public Task MuteSelfAsync(bool audio, bool video, bool screenShare)
-        {
-            ThrowIfHandleInvalid();
-            var localParticipant = GetLocalParticipant();
-            if (localParticipant == null)
-            {
-                throw new InvalidOperationException("Cannot mute self when the local user has not joined this call.");
-            }
-
-            return MuteUsersAsync(new[] { localParticipant.UserId }, audio, video, screenShare);
-        }
-
-        public Task MuteOthersAsync(bool audio, bool video, bool screenShare)
-        {
-            ThrowIfHandleInvalid();
-            var localParticipant = GetLocalParticipant();
-            if (localParticipant == null)
-            {
-                throw new InvalidOperationException("Cannot mute others when the local user has not joined this call.");
-            }
-
-            var otherParticipants
-                = Participants.Select(p => p.UserId).Where(id => id != localParticipant.UserId).ToArray();
-
-            if (!otherParticipants.Any())
-            {
-                Logs.Warning($"`{nameof(MuteOthersAsync)}` request ignored - no other users in a call.");
-                return Task.CompletedTask;
-            }
-
-            return MuteUsersAsync(otherParticipants, audio, video, screenShare);
-        }
+        public Task MuteUsersAsync(IEnumerable<IStreamVideoCallParticipant> participants, MuteOptions options)
+            => MuteUsersAsync(participants?.Select(p => p?.UserId), options);
 
         public Task BlockUserAsync(string userId)
         {

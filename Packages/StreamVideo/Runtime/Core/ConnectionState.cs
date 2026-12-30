@@ -6,11 +6,11 @@ namespace StreamVideo.Core
     /// <summary>
     /// <see cref="IStreamVideoLowLevelClient"/> connection state
     /// </summary>
-    public enum ConnectionState
+    internal enum ConnectionState
     {
         /// <summary>
-        /// StreamChatClient is Disconnected from the server.
-        /// If was Connected before and allowed by <see cref="IStreamVideoLowLevelClient.ReconnectStrategy"/> it will switch to WaitToReconnect and attempt to connect again after a timeout
+        /// StreamVideoClient is Disconnected from the server.
+        /// If it was Connected before and reconnection is allowed by the reconnect strategy, it will switch to WaitToReconnect and attempt to connect again after a timeout
         /// </summary>
         Disconnected,
         
@@ -30,7 +30,7 @@ namespace StreamVideo.Core
         WaitToReconnect,
 
         /// <summary>
-        /// Connection with server is active. StreamChatClient can send and receive data
+        /// Connection with server is active. StreamVideoClient can send and receive data
         /// </summary>
         Connected,
 

@@ -750,29 +750,6 @@ namespace StreamVideo.Core
             return new QueryCallsResult(calls, next: response.Next, prev: response.Prev);
         }
 
-        public void GetAudioProcessingModuleConfig(out bool enabled, out bool echoCancellationEnabled,
-            out bool autoGainEnabled, out bool noiseSuppressionEnabled, out int noiseSuppressionLevel)
-        {
-#if STREAM_NATIVE_AUDIO
-            WebRTC.GetAudioProcessingModuleConfig(out enabled, out echoCancellationEnabled, out autoGainEnabled, out noiseSuppressionEnabled, out noiseSuppressionLevel);
-#else
-            throw new NotSupportedException(
-                $"{nameof(GetAudioProcessingModuleConfig)} is not supported on this platform.");
-#endif
-        }
-
-        public void SetAudioProcessingModule(bool enabled, bool echoCancellationEnabled, bool autoGainEnabled,
-            bool noiseSuppressionEnabled, int noiseSuppressionLevel)
-        {
-#if STREAM_NATIVE_AUDIO
-            WebRTC.SetAudioProcessingModule(enabled, echoCancellationEnabled, autoGainEnabled, noiseSuppressionEnabled,
-                noiseSuppressionLevel);
-#else
-            throw new NotSupportedException(
-                $"{nameof(SetAudioProcessingModule)} is not supported on this platform.");
-#endif
-        }
-
         public void PauseMobileAudioPlayback() => InternalLowLevelClient.RtcSession.PauseMobileAudioPlayback();
 
         public void ResumeMobileAudioPlayback() => InternalLowLevelClient.RtcSession.ResumeMobileAudioPlayback();
@@ -844,6 +821,69 @@ namespace StreamVideo.Core
         }
 
         #endregion
+
+        AudioProcessingConfig IInternalStreamVideoClient.GetAudioProcessingConfig()
+        {
+#if STREAM_NATIVE_AUDIO
+            WebRTC.GetAudioProcessingModuleConfig(out var enabled, out var echoCancellationEnabled,
+                out var autoGainEnabled, out var noiseSuppressionEnabled, out var noiseSuppressionLevel);
+            return new AudioProcessingConfig
+            {
+                Enabled = enabled,
+                EchoCancellationEnabled = echoCancellationEnabled,
+                AutoGainEnabled = autoGainEnabled,
+                NoiseSuppressionEnabled = noiseSuppressionEnabled,
+                NoiseSuppressionLevel = NormalizeNativeNoiseSuppressionLevel(noiseSuppressionLevel, _logs),
+            };
+#else
+            throw new NotSupportedException(
+                $"{nameof(IInternalStreamVideoClient.GetAudioProcessingConfig)} is not supported on this platform.");
+#endif
+        }
+
+        void IInternalStreamVideoClient.SetAudioProcessingConfig(AudioProcessingConfig config)
+        {
+            if (config == null)
+            {
+                throw new ArgumentNullException(nameof(config));
+            }
+
+            if (!Enum.IsDefined(typeof(NoiseSuppressionLevel), config.NoiseSuppressionLevel))
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(config),
+                    config.NoiseSuppressionLevel,
+                    $"Undefined {nameof(NoiseSuppressionLevel)} value: {config.NoiseSuppressionLevel}.");
+            }
+
+#if STREAM_NATIVE_AUDIO
+            WebRTC.SetAudioProcessingModule(
+                config.Enabled,
+                config.EchoCancellationEnabled,
+                config.AutoGainEnabled,
+                config.NoiseSuppressionEnabled,
+                (int)config.NoiseSuppressionLevel);
+#else
+            throw new NotSupportedException(
+                $"{nameof(IInternalStreamVideoClient.SetAudioProcessingConfig)} is not supported on this platform.");
+#endif
+        }
+
+        internal static NoiseSuppressionLevel NormalizeNativeNoiseSuppressionLevel(int rawLevel, ILogs logs = null)
+        {
+            var level = (NoiseSuppressionLevel)rawLevel;
+            if (Enum.IsDefined(typeof(NoiseSuppressionLevel), level))
+            {
+                return level;
+            }
+
+            var clamped = rawLevel < (int)NoiseSuppressionLevel.Low
+                ? NoiseSuppressionLevel.Low
+                : NoiseSuppressionLevel.VeryHigh;
+            logs?.Warning(
+                $"Native WebRTC audio processing returned unexpected noise suppression level {rawLevel}; clamping to {clamped}.");
+            return clamped;
+        }
 
         StreamVideoLowLevelClient IInternalStreamVideoClient.InternalLowLevelClient => InternalLowLevelClient;
 
@@ -975,15 +1015,20 @@ namespace StreamVideo.Core
         Task IInternalStreamVideoClient.StopRecordingAsync(IStreamCall call)
             => InternalLowLevelClient.InternalVideoClientApi.StopRecordingAsync(call.Type, call.Id);
 
-        Task IInternalStreamVideoClient.MuteAllUsersAsync(IStreamCall call, bool audio, bool video, bool screenShare)
+        Task IInternalStreamVideoClient.MuteAllUsersAsync(IStreamCall call, MuteOptions options)
         {
+            if (options == null)
+            {
+                throw new ArgumentNullException(nameof(options));
+            }
+
             var body = new MuteUsersRequestInternalDTO
             {
-                Audio = audio,
+                Audio = options.Audio,
                 MuteAllUsers = true,
-                Screenshare = screenShare,
-                //UserIds = null,
-                Video = video
+                Screenshare = options.ScreenShare,
+                ScreenshareAudio = options.ScreenShareAudio,
+                Video = options.Video
             };
             return InternalLowLevelClient.InternalVideoClientApi.MuteUsersAsync(call.Type, call.Id, body);
         }

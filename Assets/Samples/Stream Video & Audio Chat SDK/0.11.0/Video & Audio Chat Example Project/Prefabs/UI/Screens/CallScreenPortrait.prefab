@@ -2225,7 +2225,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!224 &6489470340702591648
 RectTransform:
   m_ObjectHideFlags: 0
@@ -6565,26 +6565,6 @@ PrefabInstance:
       propertyPath: _cameraPanel
       value: 
       objectReference: {fileID: 1050278305295472398}
-    - target: {fileID: 4465587822722476261, guid: 117eea22f833ae64f95b5be7435be32d, type: 3}
-      propertyPath: _noiseLvlBtn
-      value: 
-      objectReference: {fileID: 982743705419269148}
-    - target: {fileID: 4465587822722476261, guid: 117eea22f833ae64f95b5be7435be32d, type: 3}
-      propertyPath: _apmToggleBtn
-      value: 
-      objectReference: {fileID: 5507174055587974102}
-    - target: {fileID: 4465587822722476261, guid: 117eea22f833ae64f95b5be7435be32d, type: 3}
-      propertyPath: _echoToggleBtn
-      value: 
-      objectReference: {fileID: 6813203655251683988}
-    - target: {fileID: 4465587822722476261, guid: 117eea22f833ae64f95b5be7435be32d, type: 3}
-      propertyPath: _gainToggleBtn
-      value: 
-      objectReference: {fileID: 1053978948575908206}
-    - target: {fileID: 4465587822722476261, guid: 117eea22f833ae64f95b5be7435be32d, type: 3}
-      propertyPath: _noiseToggleBtn
-      value: 
-      objectReference: {fileID: 2946590008796669505}
     - target: {fileID: 4465587822722476261, guid: 117eea22f833ae64f95b5be7435be32d, type: 3}
       propertyPath: _joinCallIdInput
       value: 

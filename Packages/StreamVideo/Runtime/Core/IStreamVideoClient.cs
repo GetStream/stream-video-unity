@@ -206,9 +206,6 @@ namespace StreamVideo.Core
         Task<QueryCallsResult> QueryCallsAsync(IEnumerable<IFieldFilterRule> filters = null, CallSort sort = null,
             int limit = 25, string prev = null, string next = null, CancellationToken cancellationToken = default);
 
-#if STREAM_DEBUG_ENABLED
-        Task SendDebugLogs(string callId, string participantId);
-#endif
         void SetAudioProcessingModule(bool enabled, bool echoCancellationEnabled, bool autoGainEnabled, bool noiseSuppressionEnabled, int noiseSuppressionLevel);
         
         void GetAudioProcessingModuleConfig(out bool enabled, out bool echoCancellationEnabled, out bool autoGainEnabled, out bool noiseSuppressionEnabled, out int noiseSuppressionLevel);

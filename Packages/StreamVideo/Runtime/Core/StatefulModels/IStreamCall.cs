@@ -393,17 +393,20 @@ namespace StreamVideo.Core.StatefulModels
         /// <summary>
         /// Query members in this call. The result won't be stored in the call state. Returns an empty
         /// <see cref="QueryMembersResult"/> only for a successful query with no matches. Throws
-        /// <see cref="OperationCanceledException"/> if the client session ends, switches users, or is disposed
-        /// while the request is in flight, and <see cref="StreamVideo.Core.Exceptions.StreamApiException"/> on backend failures.
+        /// <see cref="OperationCanceledException"/> if <paramref name="cancellationToken"/> is canceled or if the
+        /// client session ends, switches users, or is disposed while the request is in flight, and
+        /// <see cref="StreamVideo.Core.Exceptions.StreamApiException"/> on backend failures.
         /// </summary>
         /// <param name="filters">[Optional] filters</param>
         /// <param name="sort">[Optional] sort</param>
         /// <param name="limit">how many records </param>
         /// <param name="prev">[Optional]</param>
         /// <param name="next">[Optional]</param>
+        /// <param name="cancellationToken">Optional token to cancel the request.</param>
         /// <returns></returns>
         Task<QueryMembersResult> QueryMembersAsync(IEnumerable<IFieldFilterRule> filters = null,
-            CallMemberSort sort = null, int limit = 25, string prev = null, string next = null);
+            CallMemberSort sort = null, int limit = 25, string prev = null, string next = null,
+            CancellationToken cancellationToken = default);
 
         Task SendReactionAsync(string type);
 

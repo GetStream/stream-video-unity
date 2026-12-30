@@ -2074,6 +2074,96 @@ namespace StreamVideo.Tests.Editor
                 "QueryMembersAsync superseded by Dispose must throw OperationCanceledException.");
         }
 
+        [UnityTest]
+        public IEnumerator When_query_members_canceled_by_caller_token_expect_operation_canceled()
+            => When_query_members_canceled_by_caller_token_expect_operation_canceled_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_query_members_canceled_by_caller_token_expect_operation_canceled_Async()
+        {
+            using var env = new ContractClientHarness("user-1");
+            await env.ConnectAsync("user-1");
+            var call = env.CreateCachedCall("default", "caller-cancel-members-call", createdById: "user-1",
+                withSession: false);
+
+            // 1. Pre-canceled CancellationToken throws OperationCanceledException without sending an HTTP request.
+            var requestCountBefore = env.HttpRequestCount;
+            using (var preCanceled = new CancellationTokenSource())
+            {
+                preCanceled.Cancel();
+                var preCancelEx = await CatchAsync<OperationCanceledException>(
+                    call.QueryMembersAsync(cancellationToken: preCanceled.Token));
+                Assert.That(preCancelEx, Is.Not.Null,
+                    "QueryMembersAsync with an already-canceled token must throw OperationCanceledException.");
+                Assert.That(preCancelEx.CancellationToken, Is.EqualTo(preCanceled.Token),
+                    "OperationCanceledException must carry the caller's canceled token.");
+                Assert.That(env.HttpRequestCount, Is.EqualTo(requestCountBefore),
+                    "QueryMembersAsync with an already-canceled token must not send an HTTP request.");
+            }
+
+            // 2. Caller token canceled while QueryMembersAsync is in flight and HTTP still resolves 200
+            // throws OperationCanceledException carrying the caller's token and does not populate the user cache.
+            using (var inFlightCts = new CancellationTokenSource())
+            {
+                var inFlightTcs = new TaskCompletionSource<HttpResponse>();
+                env.NextHttpResponseTask = inFlightTcs.Task;
+                var inFlightTask = call.QueryMembersAsync(cancellationToken: inFlightCts.Token);
+
+                inFlightCts.Cancel();
+                Assert.That(env.LastCancellationToken.IsCancellationRequested, Is.True,
+                    "Canceling the caller's token must cancel the linked token passed to IHttpClient.");
+
+                inFlightTcs.SetResult(new HttpResponse(true, 200, _serializer.Serialize(
+                    new QueryCallMembersResponseInternalDTO
+                    {
+                        Members = new List<MemberResponseInternalDTO>
+                        {
+                            new MemberResponseInternalDTO
+                            {
+                                UserId = "canceled-member-user",
+                                Role = "user",
+                                User = new UserResponseInternalDTO
+                                {
+                                    Id = "canceled-member-user",
+                                    Name = "Canceled Member",
+                                    Custom = new Dictionary<string, object>(),
+                                },
+                            },
+                        },
+                    })));
+
+                var inFlightEx = await CatchAsync<OperationCanceledException>(inFlightTask);
+                Assert.That(inFlightEx, Is.Not.Null,
+                    "Canceling the caller token while QueryMembersAsync is in flight must throw OperationCanceledException.");
+                Assert.That(inFlightEx.CancellationToken, Is.EqualTo(inFlightCts.Token),
+                    "OperationCanceledException must carry the caller's canceled token.");
+                Assert.That(env.Cache.Users.TryGet("canceled-member-user", out _), Is.False,
+                    "Canceled QueryMembersAsync must not populate the user cache.");
+            }
+
+            // 3. Caller token canceled while HTTP throws OperationCanceledException with the linked token
+            // rethrows OperationCanceledException carrying the caller's token.
+            using (var httpCancelCts = new CancellationTokenSource())
+            {
+                var httpCancelTcs = new TaskCompletionSource<HttpResponse>();
+                env.NextHttpResponseTask = httpCancelTcs.Task;
+                var httpCancelTask = call.QueryMembersAsync(cancellationToken: httpCancelCts.Token);
+                var linkedToken = env.LastCancellationToken;
+
+                httpCancelCts.Cancel();
+                Assert.That(linkedToken.IsCancellationRequested, Is.True,
+                    "Canceling the caller's token must cancel the linked token passed to IHttpClient.");
+
+                httpCancelTcs.SetException(new OperationCanceledException(linkedToken));
+
+                var httpCancelEx = await CatchAsync<OperationCanceledException>(httpCancelTask);
+                Assert.That(httpCancelEx, Is.Not.Null,
+                    "Canceled HTTP request during QueryMembersAsync must throw OperationCanceledException.");
+                Assert.That(httpCancelEx.CancellationToken, Is.EqualTo(httpCancelCts.Token),
+                    "OperationCanceledException must carry the caller's canceled token rather than the internal linked token.");
+            }
+        }
+
         private static async Task<TException> CatchAsync<TException>(Task task) where TException : Exception
         {
             try

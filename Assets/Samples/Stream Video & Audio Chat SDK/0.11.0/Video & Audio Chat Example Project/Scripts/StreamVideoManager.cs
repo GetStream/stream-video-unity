@@ -13,9 +13,6 @@ using StreamVideo.Libs;
 using StreamVideo.Libs.Auth;
 using StreamVideo.Libs.Utils;
 using UnityEngine;
-#if STREAM_DEBUG_ENABLED
-using System.Linq;
-#endif
 
 [assembly: InternalsVisibleTo("StreamVideo.Tests.Editor")]
 
@@ -600,39 +597,6 @@ namespace StreamVideo.ExampleProject
 
         private void OnCallLeft(IStreamCall call, CallLeaveReason reason)
         {
-#if STREAM_DEBUG_ENABLED
-            try
-            {
-                if (_activeCall == null)
-                {
-                    Debug.LogError("Active call was null when trying to end it. call is null " + (call == null));
-                    return;
-                }
-
-                if (_activeCall.Participants == null)
-                {
-                    Debug.LogError("Active call participants were null when trying to end it. call is null " +
-                                   (call == null));
-                    return;
-                }
-
-                var callId = _activeCall.Id;
-                var localParticipant = _activeCall.Participants.FirstOrDefault(p => p.IsLocalParticipant);
-                if (localParticipant != null)
-                {
-                    Client.SendDebugLogs(call.Id, localParticipant.SessionId);
-                }
-                else
-                {
-                    Debug.LogWarning("[Debug] Failed to find local participant in active call to send debug stats.");
-                }
-            }
-            catch (Exception e)
-            {
-                Debug.LogException(e);
-            }
-#endif
-
             _activeCall = null;
             Screen.sleepTimeout = SleepTimeout.SystemSetting;
 

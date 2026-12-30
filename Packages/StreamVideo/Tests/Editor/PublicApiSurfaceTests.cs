@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using NUnit.Framework;
 using StreamVideo.Core;
 using StreamVideo.Core.DeviceManagers;
@@ -174,6 +175,42 @@ namespace StreamVideo.Tests.Editor
             Assert.That(Enum.GetNames(typeof(VideoDeviceErrorKind)),
                 Is.EqualTo(new[] { nameof(VideoDeviceErrorKind.StartFailed), nameof(VideoDeviceErrorKind.StartTimedOut) }),
                 "VideoDeviceErrorKind must define StartFailed and StartTimedOut matching AudioDeviceErrorKind.");
+        }
+
+        [Test]
+        public void When_inspecting_client_public_api_expect_no_send_debug_logs_member()
+        {
+            const BindingFlags anyMember = BindingFlags.Instance | BindingFlags.Static |
+                                           BindingFlags.Public | BindingFlags.NonPublic;
+            Assert.That(typeof(IStreamVideoClient).GetMethod("SendDebugLogs", anyMember), Is.Null,
+                "IStreamVideoClient must not expose SendDebugLogs under any compilation symbol.");
+
+            Assert.That(typeof(StreamVideoClient).GetMethod("SendDebugLogs",
+                    BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public), Is.Null,
+                "StreamVideoClient must not expose SendDebugLogs as a public method.");
+        }
+
+        [Test]
+        public void When_inspecting_query_members_signature_expect_optional_cancellation_token_last()
+        {
+            var methods = typeof(IStreamCall)
+                .GetMethods(BindingFlags.Instance | BindingFlags.Public)
+                .Where(m => m.Name == nameof(IStreamCall.QueryMembersAsync))
+                .ToArray();
+            Assert.That(methods.Length, Is.EqualTo(1),
+                "IStreamCall.QueryMembersAsync must remain a single method rather than adding an overload.");
+
+            var parameters = methods[0].GetParameters();
+            Assert.That(parameters.Length, Is.EqualTo(6),
+                "IStreamCall.QueryMembersAsync must have 6 parameters (filters, sort, limit, prev, next, cancellationToken).");
+
+            var lastParam = parameters[parameters.Length - 1];
+            Assert.That(lastParam.ParameterType, Is.EqualTo(typeof(CancellationToken)),
+                "The final parameter of IStreamCall.QueryMembersAsync must be CancellationToken.");
+            Assert.That(lastParam.Name, Is.EqualTo("cancellationToken"),
+                "The final parameter of IStreamCall.QueryMembersAsync must be named cancellationToken.");
+            Assert.That(lastParam.IsOptional, Is.True,
+                "The final CancellationToken parameter of IStreamCall.QueryMembersAsync must be optional.");
         }
 
         private static readonly string[] ForbiddenNamespacePrefixes =

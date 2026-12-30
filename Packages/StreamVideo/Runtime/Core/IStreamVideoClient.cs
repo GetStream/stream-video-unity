@@ -209,22 +209,6 @@ namespace StreamVideo.Core
 #if STREAM_DEBUG_ENABLED
         Task SendDebugLogs(string callId, string participantId);
 #endif
-        /// <summary>
-        /// Reads the current native WebRTC audio processing module configuration.
-        /// Supported on mobile platforms using the native audio pipeline (Android and iOS players);
-        /// throws <see cref="NotSupportedException"/> on unsupported platforms.
-        /// </summary>
-        AudioProcessingConfig GetAudioProcessingConfig();
-
-        /// <summary>
-        /// Applies the given native WebRTC audio processing module configuration.
-        /// Throws <see cref="ArgumentNullException"/> if <paramref name="config"/> is <c>null</c>,
-        /// <see cref="ArgumentOutOfRangeException"/> if <see cref="AudioProcessingConfig.NoiseSuppressionLevel"/>
-        /// is not a defined <see cref="NoiseSuppressionLevel"/> value, and <see cref="NotSupportedException"/>
-        /// on platforms that do not use the native audio pipeline.
-        /// </summary>
-        void SetAudioProcessingConfig(AudioProcessingConfig config);
-
 
         /// <summary>
         /// Mutes native SDK audio playback (silences remote participants on the device's

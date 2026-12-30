@@ -17,7 +17,7 @@ namespace StreamVideo.Tests.Editor
 {
     /// <summary>
     /// Tests for <see cref="AudioProcessingConfig"/>, <see cref="NoiseSuppressionLevel"/>, and
-    /// <see cref="StreamVideoClient"/> audio processing configuration APIs.
+    /// <see cref="IInternalStreamVideoClient"/> audio processing configuration APIs.
     /// </summary>
     internal sealed class AudioProcessingConfigTests
     {
@@ -25,11 +25,13 @@ namespace StreamVideo.Tests.Editor
         public void SetUp()
         {
             _client = CreateClient();
+            _internalClient = _client;
         }
 
         [TearDown]
         public void TearDown()
         {
+            _internalClient = null;
             _client?.Dispose();
             _client = null;
         }
@@ -52,6 +54,36 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_config_cloned_expect_independent_copy_with_same_values()
+        {
+            var original = new AudioProcessingConfig
+            {
+                Enabled = false,
+                EchoCancellationEnabled = true,
+                AutoGainEnabled = false,
+                NoiseSuppressionEnabled = true,
+                NoiseSuppressionLevel = NoiseSuppressionLevel.Moderate,
+            };
+
+            var clone = original.Clone();
+            clone.Enabled = true;
+            clone.NoiseSuppressionLevel = NoiseSuppressionLevel.VeryHigh;
+
+            Assert.That(clone, Is.Not.SameAs(original),
+                "Clone must return a new AudioProcessingConfig instance.");
+            Assert.That(original.Enabled, Is.False,
+                "Mutating a cloned AudioProcessingConfig must not change original.Enabled.");
+            Assert.That(original.EchoCancellationEnabled, Is.True,
+                "Original EchoCancellationEnabled must be preserved.");
+            Assert.That(original.AutoGainEnabled, Is.False,
+                "Original AutoGainEnabled must be preserved.");
+            Assert.That(original.NoiseSuppressionEnabled, Is.True,
+                "Original NoiseSuppressionEnabled must be preserved.");
+            Assert.That(original.NoiseSuppressionLevel, Is.EqualTo(NoiseSuppressionLevel.Moderate),
+                "Mutating a cloned AudioProcessingConfig must not change original.NoiseSuppressionLevel.");
+        }
+
+        [Test]
         public void When_noise_suppression_level_members_expect_native_numeric_values()
         {
             Assert.That((int)NoiseSuppressionLevel.Low, Is.EqualTo(0),
@@ -66,10 +98,45 @@ namespace StreamVideo.Tests.Editor
                 "NoiseSuppressionLevel must define exactly the four native WebRTC levels (0..3).");
         }
 
+        [TestCase(0, NoiseSuppressionLevel.Low)]
+        [TestCase(1, NoiseSuppressionLevel.Moderate)]
+        [TestCase(2, NoiseSuppressionLevel.High)]
+        [TestCase(3, NoiseSuppressionLevel.VeryHigh)]
+        public void When_normalizing_defined_native_level_expect_matching_enum_value(
+            int rawLevel, NoiseSuppressionLevel expected)
+        {
+            var logs = Substitute.For<ILogs>();
+
+            var actual = StreamVideoClient.NormalizeNativeNoiseSuppressionLevel(rawLevel, logs);
+
+            Assert.That(actual, Is.EqualTo(expected),
+                $"Native level {rawLevel} must map directly to {expected}.");
+            logs.DidNotReceiveWithAnyArgs().Warning(default);
+        }
+
+        [TestCase(-1, NoiseSuppressionLevel.Low)]
+        [TestCase(int.MinValue, NoiseSuppressionLevel.Low)]
+        [TestCase(4, NoiseSuppressionLevel.VeryHigh)]
+        [TestCase(99, NoiseSuppressionLevel.VeryHigh)]
+        [TestCase(int.MaxValue, NoiseSuppressionLevel.VeryHigh)]
+        public void When_normalizing_out_of_range_native_level_expect_clamped_defined_enum_value(
+            int rawLevel, NoiseSuppressionLevel expected)
+        {
+            var logs = Substitute.For<ILogs>();
+
+            var actual = StreamVideoClient.NormalizeNativeNoiseSuppressionLevel(rawLevel, logs);
+
+            Assert.That(actual, Is.EqualTo(expected),
+                $"Out-of-range native level {rawLevel} must clamp to {expected}.");
+            Assert.That(Enum.IsDefined(typeof(NoiseSuppressionLevel), actual), Is.True,
+                $"Normalized native level for {rawLevel} must be accepted by SetAudioProcessingConfig.");
+            logs.Received(1).Warning(Arg.Is<string>(msg => msg.Contains(rawLevel.ToString())));
+        }
+
         [Test]
         public void When_set_config_null_expect_argument_null_exception()
         {
-            var ex = Assert.Throws<ArgumentNullException>(() => _client.SetAudioProcessingConfig(null),
+            var ex = Assert.Throws<ArgumentNullException>(() => _internalClient.SetAudioProcessingConfig(null),
                 "SetAudioProcessingConfig must throw ArgumentNullException when config is null.");
 
             Assert.That(ex.ParamName, Is.EqualTo("config"),
@@ -88,7 +155,7 @@ namespace StreamVideo.Tests.Editor
                 NoiseSuppressionLevel = (NoiseSuppressionLevel)rawLevel,
             };
 
-            var ex = Assert.Throws<ArgumentOutOfRangeException>(() => _client.SetAudioProcessingConfig(config),
+            var ex = Assert.Throws<ArgumentOutOfRangeException>(() => _internalClient.SetAudioProcessingConfig(config),
                 $"SetAudioProcessingConfig must throw ArgumentOutOfRangeException for undefined level {rawLevel}.");
 
             Assert.That(ex.ParamName, Is.EqualTo("config"),
@@ -109,62 +176,90 @@ namespace StreamVideo.Tests.Editor
                 NoiseSuppressionLevel = level,
             };
 
-            Assert.Throws<NotSupportedException>(() => _client.SetAudioProcessingConfig(config),
+            Assert.Throws<NotSupportedException>(() => _internalClient.SetAudioProcessingConfig(config),
                 $"Defined NoiseSuppressionLevel.{level} must pass validation and reach the non-mobile NotSupportedException guard in Editor.");
         }
 
         [Test]
         public void When_get_config_in_editor_expect_not_supported_exception()
         {
-            Assert.Throws<NotSupportedException>(() => _client.GetAudioProcessingConfig(),
+            Assert.Throws<NotSupportedException>(() => _internalClient.GetAudioProcessingConfig(),
                 "GetAudioProcessingConfig must throw NotSupportedException in Editor where native mobile audio is not compiled in.");
         }
 
         [Test]
-        public void When_inspecting_client_audio_processing_api_expect_config_methods_only()
+        public void When_inspecting_audio_processing_api_boundary_expect_internal_only()
         {
             const BindingFlags anyMember = BindingFlags.Instance | BindingFlags.Static |
                                            BindingFlags.Public | BindingFlags.NonPublic;
-            var clientInterface = typeof(IStreamVideoClient);
+            const BindingFlags publicMember = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public;
 
-            Assert.That(clientInterface.GetMethod("SetAudioProcessingModule", anyMember), Is.Null,
-                "IStreamVideoClient must not expose the removed SetAudioProcessingModule P/Invoke method.");
-            Assert.That(clientInterface.GetMethod("GetAudioProcessingModuleConfig", anyMember), Is.Null,
-                "IStreamVideoClient must not expose the removed GetAudioProcessingModuleConfig P/Invoke method.");
+            var publicClientInterface = typeof(IStreamVideoClient);
+            var concreteClient = typeof(StreamVideoClient);
+            var internalClientInterface = typeof(IInternalStreamVideoClient);
 
-            var getMethod = clientInterface.GetMethod(
-                nameof(IStreamVideoClient.GetAudioProcessingConfig),
-                BindingFlags.Instance | BindingFlags.Public);
-            Assert.That(getMethod, Is.Not.Null,
-                "IStreamVideoClient must expose GetAudioProcessingConfig.");
-            Assert.That(getMethod.ReturnType, Is.EqualTo(typeof(AudioProcessingConfig)),
-                "GetAudioProcessingConfig must return AudioProcessingConfig.");
-            Assert.That(getMethod.GetParameters(), Is.Empty,
-                "GetAudioProcessingConfig must take no parameters.");
-
-            var setMethod = clientInterface.GetMethod(
-                nameof(IStreamVideoClient.SetAudioProcessingConfig),
-                BindingFlags.Instance | BindingFlags.Public);
-            Assert.That(setMethod, Is.Not.Null,
-                "IStreamVideoClient must expose SetAudioProcessingConfig.");
-            Assert.That(setMethod.ReturnType, Is.EqualTo(typeof(void)),
-                "SetAudioProcessingConfig must return void.");
-            var setParameters = setMethod.GetParameters();
-            Assert.That(setParameters.Length, Is.EqualTo(1),
-                "SetAudioProcessingConfig must take a single AudioProcessingConfig parameter.");
-            Assert.That(setParameters[0].ParameterType, Is.EqualTo(typeof(AudioProcessingConfig)),
-                "SetAudioProcessingConfig parameter must be typed as AudioProcessingConfig.");
-
-            Assert.That(typeof(AudioProcessingConfig).IsPublic, Is.True,
-                "AudioProcessingConfig must be public.");
+            Assert.That(typeof(AudioProcessingConfig).IsPublic, Is.False,
+                "AudioProcessingConfig must not be publicly visible.");
+            Assert.That(typeof(AudioProcessingConfig).IsNotPublic, Is.True,
+                "AudioProcessingConfig must remain internal.");
             Assert.That(typeof(AudioProcessingConfig).IsSealed, Is.True,
                 "AudioProcessingConfig must be sealed.");
             Assert.That(typeof(AudioProcessingConfig).Namespace, Is.EqualTo("StreamVideo.Core"),
                 "AudioProcessingConfig must live in StreamVideo.Core.");
-            Assert.That(typeof(NoiseSuppressionLevel).IsPublic, Is.True,
-                "NoiseSuppressionLevel must be public.");
+
+            Assert.That(typeof(NoiseSuppressionLevel).IsPublic, Is.False,
+                "NoiseSuppressionLevel must not be publicly visible.");
+            Assert.That(typeof(NoiseSuppressionLevel).IsNotPublic, Is.True,
+                "NoiseSuppressionLevel must remain internal.");
             Assert.That(typeof(NoiseSuppressionLevel).Namespace, Is.EqualTo("StreamVideo.Core"),
                 "NoiseSuppressionLevel must live in StreamVideo.Core.");
+
+            var forbiddenPublicNames = new[]
+            {
+                "SetAudioProcessingModule",
+                "GetAudioProcessingModuleConfig",
+                "SetAudioProcessingConfig",
+                "GetAudioProcessingConfig",
+            };
+
+            foreach (var methodName in forbiddenPublicNames)
+            {
+                Assert.That(publicClientInterface.GetMethod(methodName, anyMember), Is.Null,
+                    $"IStreamVideoClient must not expose {methodName}.");
+                Assert.That(concreteClient.GetMethod(methodName, publicMember), Is.Null,
+                    $"StreamVideoClient must not expose public {methodName}.");
+            }
+
+            Assert.That(concreteClient.GetMethod("SetAudioProcessingModule", anyMember), Is.Null,
+                "StreamVideoClient must remove the old SetAudioProcessingModule wrapper.");
+            Assert.That(concreteClient.GetMethod("GetAudioProcessingModuleConfig", anyMember), Is.Null,
+                "StreamVideoClient must remove the old GetAudioProcessingModuleConfig wrapper.");
+
+            Assert.That(internalClientInterface.IsAssignableFrom(concreteClient), Is.True,
+                "StreamVideoClient must implement IInternalStreamVideoClient.");
+
+            var getMethod = internalClientInterface.GetMethod(
+                nameof(IInternalStreamVideoClient.GetAudioProcessingConfig),
+                BindingFlags.Instance | BindingFlags.Public);
+            Assert.That(getMethod, Is.Not.Null,
+                "IInternalStreamVideoClient must expose GetAudioProcessingConfig.");
+            Assert.That(getMethod.ReturnType, Is.EqualTo(typeof(AudioProcessingConfig)),
+                "IInternalStreamVideoClient.GetAudioProcessingConfig must return AudioProcessingConfig.");
+            Assert.That(getMethod.GetParameters(), Is.Empty,
+                "IInternalStreamVideoClient.GetAudioProcessingConfig must take no parameters.");
+
+            var setMethod = internalClientInterface.GetMethod(
+                nameof(IInternalStreamVideoClient.SetAudioProcessingConfig),
+                BindingFlags.Instance | BindingFlags.Public);
+            Assert.That(setMethod, Is.Not.Null,
+                "IInternalStreamVideoClient must expose SetAudioProcessingConfig.");
+            Assert.That(setMethod.ReturnType, Is.EqualTo(typeof(void)),
+                "IInternalStreamVideoClient.SetAudioProcessingConfig must return void.");
+            var setParameters = setMethod.GetParameters();
+            Assert.That(setParameters.Length, Is.EqualTo(1),
+                "IInternalStreamVideoClient.SetAudioProcessingConfig must take a single AudioProcessingConfig parameter.");
+            Assert.That(setParameters[0].ParameterType, Is.EqualTo(typeof(AudioProcessingConfig)),
+                "IInternalStreamVideoClient.SetAudioProcessingConfig parameter must be typed as AudioProcessingConfig.");
         }
 
         private static StreamVideoClient CreateClient()
@@ -189,6 +284,7 @@ namespace StreamVideo.Tests.Editor
         }
 
         private StreamVideoClient _client;
+        private IInternalStreamVideoClient _internalClient;
     }
 }
 #endif

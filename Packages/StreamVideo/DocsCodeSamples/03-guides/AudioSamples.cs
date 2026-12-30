@@ -59,22 +59,6 @@ namespace StreamVideoDocsCodeSamples._03_guides
             }
         }
 
-        public void ConfigureAudioProcessingModule()
-        {
-            _client.SetAudioProcessingConfig(new AudioProcessingConfig
-            {
-                Enabled = true,
-                EchoCancellationEnabled = true,
-                AutoGainEnabled = true,
-                NoiseSuppressionEnabled = true,
-                NoiseSuppressionLevel = NoiseSuppressionLevel.High,
-            });
-
-            var config = _client.GetAudioProcessingConfig();
-            Debug.Log(
-                $"{config.Enabled} {config.EchoCancellationEnabled} {config.AutoGainEnabled} {config.NoiseSuppressionEnabled} {config.NoiseSuppressionLevel}");
-        }
-
         private IStreamVideoClient _client;
     }
 }

@@ -84,6 +84,7 @@ namespace StreamVideo.Core.Models
             // }
 
             _participantsCountByRole.TryReplaceValuesFromDto(dto.ParticipantsCountByRole);
+            SyncCountedRolesWithSnapshot();
             _rejectedBy.TryReplaceValuesFromDto(dto.RejectedBy);
             StartedAt = dto.StartedAt;
             LiveEndedAt = dto.LiveEndedAt;
@@ -286,6 +287,7 @@ namespace StreamVideo.Core.Models
             LowLevelClient.CallingState callingState)
         {
             _participantsCountByRole.TryReplaceValuesFromDto(participantCountsUpdated.ParticipantsCountByRole);
+            SyncCountedRolesWithSnapshot();
             UpdateParticipantCountFromCoordinator(participantCountsUpdated.AnonymousParticipantCount,
                 participantCountsUpdated.ParticipantsCountByRole, callingState);
         }
@@ -322,15 +324,29 @@ namespace StreamVideo.Core.Models
             }
 
             var role = !string.IsNullOrEmpty(participantDto.Role) ? participantDto.Role : participant.Role;
-            if (!string.IsNullOrEmpty(role))
+            if (_countedRoleBySessionId.TryGetValue(sessionId, out var previousCountedRole))
             {
-                if (_participantsCountByRole.ContainsKey(role))
+                if (!string.IsNullOrEmpty(role) && !string.Equals(previousCountedRole, role, StringComparison.Ordinal))
                 {
-                    _participantsCountByRole[role]++;
+                    if (!string.IsNullOrEmpty(previousCountedRole))
+                    {
+                        DecrementRoleCount(previousCountedRole);
+                    }
+
+                    IncrementRoleCount(role);
+                    _countedRoleBySessionId[sessionId] = role;
+                }
+            }
+            else
+            {
+                if (!string.IsNullOrEmpty(role))
+                {
+                    IncrementRoleCount(role);
+                    _countedRoleBySessionId[sessionId] = role;
                 }
                 else
                 {
-                    _participantsCountByRole[role] = 1;
+                    _countedRoleBySessionId[sessionId] = null;
                 }
             }
 
@@ -357,6 +373,7 @@ namespace StreamVideo.Core.Models
                 return;
             }
 
+            var sessionId = participantDto.UserSessionId;
             var participant = cache.TryCreateOrUpdate(participantDto);
             if (participant == null)
             {
@@ -365,15 +382,21 @@ namespace StreamVideo.Core.Models
 
             var wasRemoved = _participants.Remove(participant);
 
-            var role = !string.IsNullOrEmpty(participantDto.Role) ? participantDto.Role : participant.Role;
-            if (!string.IsNullOrEmpty(role) && _participantsCountByRole.ContainsKey(role))
+            string roleToDecrement;
+            if (_countedRoleBySessionId.TryGetValue(sessionId, out var countedRole))
             {
-                _participantsCountByRole[role] = Math.Max(0, _participantsCountByRole[role] - 1);
+                roleToDecrement = countedRole;
+            }
+            else
+            {
+                roleToDecrement = !string.IsNullOrEmpty(participantDto.Role) ? participantDto.Role : participant.Role;
+            }
 
-                if (_participantsCountByRole[role] == 0)
-                {
-                    _participantsCountByRole.Remove(role);
-                }
+            _countedRoleBySessionId[sessionId] = null;
+
+            if (!string.IsNullOrEmpty(roleToDecrement))
+            {
+                DecrementRoleCount(roleToDecrement);
             }
 
             var anonymousCount = ParticipantCount != null ? (int)ParticipantCount.Anonymous : 0;
@@ -386,9 +409,81 @@ namespace StreamVideo.Core.Models
         }
 
         private readonly Dictionary<string, DateTimeOffset> _acceptedBy = new Dictionary<string, DateTimeOffset>();
+        private readonly Dictionary<string, string> _countedRoleBySessionId = new Dictionary<string, string>();
         private readonly List<StreamVideoCallParticipant> _participants = new List<StreamVideoCallParticipant>();
         private readonly Dictionary<string, int> _participantsCountByRole = new Dictionary<string, int>();
         private readonly Dictionary<string, DateTimeOffset> _rejectedBy = new Dictionary<string, DateTimeOffset>();
+
+        private void IncrementRoleCount(string role)
+        {
+            if (_participantsCountByRole.TryGetValue(role, out var currentCount))
+            {
+                _participantsCountByRole[role] = currentCount + 1;
+            }
+            else
+            {
+                _participantsCountByRole[role] = 1;
+            }
+        }
+
+        private void DecrementRoleCount(string role)
+        {
+            if (!_participantsCountByRole.TryGetValue(role, out var currentCount))
+            {
+                return;
+            }
+
+            var nextCount = Math.Max(0, currentCount - 1);
+            if (nextCount == 0)
+            {
+                _participantsCountByRole.Remove(role);
+            }
+            else
+            {
+                _participantsCountByRole[role] = nextCount;
+            }
+        }
+
+        private void SyncCountedRolesWithSnapshot()
+        {
+            if (_countedRoleBySessionId.Count == 0)
+            {
+                return;
+            }
+
+            using (new ListPoolScope<string>(out var keysToRemove))
+            {
+                foreach (var entry in _countedRoleBySessionId)
+                {
+                    var countedRole = entry.Value;
+                    if (string.IsNullOrEmpty(countedRole) ||
+                        !_participantsCountByRole.TryGetValue(countedRole, out var roleCount) ||
+                        roleCount <= 0 ||
+                        !HasParticipant(entry.Key))
+                    {
+                        keysToRemove.Add(entry.Key);
+                    }
+                }
+
+                for (var i = 0; i < keysToRemove.Count; i++)
+                {
+                    _countedRoleBySessionId.Remove(keysToRemove[i]);
+                }
+            }
+        }
+
+        private bool HasParticipant(string sessionId)
+        {
+            for (var i = 0; i < _participants.Count; i++)
+            {
+                if (string.Equals(_participants[i].SessionId, sessionId, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
 
         /// <summary>
         /// Updates the ParticipantCount based on session data (used when NOT connected to SFU)

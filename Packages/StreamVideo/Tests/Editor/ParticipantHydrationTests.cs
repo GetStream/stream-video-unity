@@ -951,6 +951,287 @@ namespace StreamVideo.Tests.Editor
                 "ParticipantLeft must still fire for both participants when Role is omitted.");
         }
 
+        [Test]
+        public void When_coordinator_participant_joined_repeats_with_omitted_role_expect_role_count_not_double_counted()
+        {
+            var call = CreateJoinedCall();
+            var joinedCount = 0;
+            call.ParticipantJoined += _ => joinedCount++;
+
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-repeat-host",
+                    Role = "host",
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "u-repeat-host",
+                        Name = "Host",
+                    },
+                },
+            }, _cache);
+
+            // Repeated Coordinator Joined with omitted, empty, and identical Role must not double-count.
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-repeat-host",
+                    Role = null,
+                },
+            }, _cache);
+
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-repeat-host",
+                    Role = string.Empty,
+                },
+            }, _cache);
+
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-repeat-host",
+                    Role = "host",
+                },
+            }, _cache);
+
+            Assert.That(joinedCount, Is.EqualTo(1),
+                "Repeated Coordinator ParticipantJoined for the same session must not re-fire ParticipantJoined.");
+            Assert.That(call.Session.ParticipantsCountByRole.TryGetValue("host", out var hostCountAfterRepeats),
+                Is.True, "Host role must remain tracked after repeated joins.");
+            Assert.That(hostCountAfterRepeats, Is.EqualTo(1),
+                "Repeated Coordinator ParticipantJoined with omitted or identical Role must not double-count the role.");
+            Assert.That(call.Session.ParticipantCount.Total, Is.EqualTo(1u),
+                "ParticipantCount.Total must not be inflated by repeated Coordinator ParticipantJoined events.");
+
+            // Server count snapshot must preserve tracking for active participants so a subsequent duplicate still does not double-count.
+            call.UpdateFromCoordinator(new CallSessionParticipantCountsUpdatedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                AnonymousParticipantCount = 0,
+                ParticipantsCountByRole = new Dictionary<string, int>
+                {
+                    ["host"] = 1,
+                },
+            });
+
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-repeat-host",
+                    Role = null,
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole["host"], Is.EqualTo(1),
+                "Repeated Coordinator ParticipantJoined with omitted Role after ParticipantCountsUpdated must not double-count.");
+            Assert.That(call.Session.ParticipantCount.Total, Is.EqualTo(1u),
+                "ParticipantCount.Total must stay 1 after repeated Coordinator ParticipantJoined following ParticipantCountsUpdated.");
+
+            // A single Coordinator Left with omitted Role must decrement host to 0 and remove the key cleanly.
+            call.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-repeat-host",
+                    Role = null,
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole.ContainsKey("host"), Is.False,
+                "Single Coordinator ParticipantLeft must remove the host role key without leaving a phantom count.");
+            Assert.That(call.Participants, Is.Empty,
+                "Participant must be removed from Call.Participants on Coordinator ParticipantLeft.");
+            Assert.That(call.Session.ParticipantCount.Total, Is.EqualTo(0u),
+                "ParticipantCount.Total must drop to 0 after the sole participant leaves.");
+        }
+
+        [Test]
+        public void When_coordinator_participant_without_counted_role_or_duplicate_leave_arrives_expect_other_role_counts_preserved()
+        {
+            var call = CreateJoinedCall();
+
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-host-1",
+                    Role = "host",
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "u-host-1",
+                        Name = "Host 1",
+                    },
+                },
+            }, _cache);
+
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-host-2",
+                    Role = "host",
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "u-host-2",
+                        Name = "Host 2",
+                    },
+                },
+            }, _cache);
+
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-uncounted",
+                    Role = null,
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "u-uncounted",
+                        Name = "Uncounted",
+                    },
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole["host"], Is.EqualTo(2),
+                "Precondition: two hosts must be counted.");
+
+            // Uncounted participant leaving with Role="host" must NOT decrement the active hosts' count.
+            call.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-uncounted",
+                    Role = "host",
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole["host"], Is.EqualTo(2),
+                "Participant that was never counted under a role must not decrement another participant's role count on leave.");
+
+            // Duplicate Coordinator Left for s-host-2 must only decrement host once.
+            call.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-host-2",
+                    Role = "host",
+                },
+            }, _cache);
+
+            call.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-host-2",
+                    Role = "host",
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole["host"], Is.EqualTo(1),
+                "Duplicate Coordinator ParticipantLeft must not decrement the remaining host's role count.");
+            Assert.That(call.Session.ParticipantCount.Total, Is.EqualTo(1u),
+                "ParticipantCount.Total must still reflect the remaining host.");
+        }
+
+        [Test]
+        public void When_coordinator_participant_joined_follows_sfu_join_and_changes_role_expect_role_counts_stay_accurate()
+        {
+            var call = CreateJoinedCall(
+                new SfuParticipant
+                {
+                    SessionId = "s-sfu-first",
+                    UserId = "u-sfu-first",
+                    Name = "SfuFirst",
+                });
+
+            Assert.That(call.Session.ParticipantsCountByRole, Is.Empty,
+                "Precondition: SFU snapshot alone does not populate ParticipantsCountByRole.");
+
+            // Coordinator join arrives after SFU already added the participant to the roster.
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-sfu-first",
+                    Role = "user",
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "u-sfu-first",
+                        Name = "SfuFirst",
+                    },
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole.TryGetValue("user", out var userCount) && userCount == 1,
+                Is.True, "Coordinator join arriving after SFU join must still count the participant's role once.");
+
+            // Repeated Coordinator join with omitted role must not double-count.
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-sfu-first",
+                    Role = null,
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole["user"], Is.EqualTo(1),
+                "Repeated Coordinator join with omitted role must not double-count after SFU-first join.");
+
+            // Coordinator join updating the participant's role must move the count from user to host.
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-sfu-first",
+                    Role = "host",
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole.ContainsKey("user"), Is.False,
+                "Previous role count must be decremented when a participant's role changes.");
+            Assert.That(call.Session.ParticipantsCountByRole["host"], Is.EqualTo(1),
+                "New role count must be incremented when a participant's role changes.");
+
+            // Leave with stale role must still decrement the counted role ("host").
+            call.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-sfu-first",
+                    Role = "user",
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole, Is.Empty,
+                "Coordinator ParticipantLeft must decrement the role that was counted even if the leave payload carries a stale role.");
+            Assert.That(call.Session.ParticipantCount.Total, Is.EqualTo(0u),
+                "ParticipantCount.Total must drop to 0 after the participant leaves.");
+        }
+
         private StreamCall CreateJoinedCall(params SfuParticipant[] snapshots)
         {
             var call = new StreamCall("default:hydration-test",

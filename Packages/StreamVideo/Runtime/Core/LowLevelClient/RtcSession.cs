@@ -4779,25 +4779,23 @@ namespace StreamVideo.Core.LowLevelClient
         {
             _sfuTracer?.Trace("participantUpdated", participantUpdated);
 
-            if (participantUpdated.Participant == null)
+            if (participantUpdated?.Participant == null ||
+                string.IsNullOrEmpty(participantUpdated.Participant.SessionId) ||
+                _cache?.CallParticipants == null)
             {
                 return;
             }
 
             var dto = participantUpdated.Participant;
-            StreamVideoCallParticipant participant;
-            var publishedMediaChanged = false;
-            var joinedAtChanged = false;
-            if (_cache.CallParticipants.TryGet(dto.SessionId, out participant))
+            if (!_cache.CallParticipants.TryGet(dto.SessionId, out var participant))
             {
-                var previousJoinedAt = participant.JoinedAt;
-                publishedMediaChanged = participant.UpdateIdentityFromSfu(dto);
-                joinedAtChanged = participant.JoinedAt != previousJoinedAt;
+                _logs.WarningIfDebug($"ParticipantUpdated received for unknown session: {dto.SessionId}");
+                return;
             }
-            else
-            {
-                participant = _cache.TryCreateOrUpdate(dto);
-            }
+
+            var previousJoinedAt = participant.JoinedAt;
+            var publishedMediaChanged = participant.UpdateIdentityFromSfu(dto);
+            var joinedAtChanged = participant.JoinedAt != previousJoinedAt;
 
             if (publishedMediaChanged || joinedAtChanged)
             {
@@ -4811,7 +4809,7 @@ namespace StreamVideo.Core.LowLevelClient
                 QueueTracksSubscriptionRequest();
             }
 
-            TryAssignPendingTracks(participant?.TrackLookupPrefix);
+            TryAssignPendingTracks(participant.TrackLookupPrefix);
         }
 
         private void OnSfuWebSocketOnCallEnded(StreamVideo.v1.Sfu.Events.CallEnded callEndedEvent)

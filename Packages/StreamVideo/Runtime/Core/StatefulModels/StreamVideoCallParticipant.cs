@@ -292,7 +292,7 @@ namespace StreamVideo.Core.StatefulModels
         void IUpdateableFrom<CallParticipantResponseInternalDTO, StreamVideoCallParticipant>.UpdateFromDto(
             CallParticipantResponseInternalDTO dto, ICache cache)
         {
-            if (dto.JoinedAt != default)
+            if (!JoinedAt.HasValue && dto.JoinedAt != default)
             {
                 JoinedAt = dto.JoinedAt;
             }
@@ -302,7 +302,8 @@ namespace StreamVideo.Core.StatefulModels
                 Role = dto.Role;
             }
 
-            if (dto.User != null && !string.IsNullOrEmpty(dto.User.Id))
+            var hasValidIncomingUser = dto.User != null && !string.IsNullOrEmpty(dto.User.Id);
+            if (hasValidIncomingUser)
             {
                 var user = cache?.TryCreateOrUpdate(dto.User);
                 if (user != null)
@@ -321,12 +322,20 @@ namespace StreamVideo.Core.StatefulModels
                 UserId = User.Id;
             }
 
-            if (string.IsNullOrEmpty(Name) && !string.IsNullOrEmpty(User?.Name))
+            if (hasValidIncomingUser && !string.IsNullOrEmpty(dto.User.Name))
+            {
+                Name = dto.User.Name;
+            }
+            else if (string.IsNullOrEmpty(Name) && !string.IsNullOrEmpty(User?.Name))
             {
                 Name = User.Name;
             }
 
-            if (string.IsNullOrEmpty(Image) && !string.IsNullOrEmpty(User?.Image))
+            if (hasValidIncomingUser && !string.IsNullOrEmpty(dto.User.Image))
+            {
+                Image = dto.User.Image;
+            }
+            else if (string.IsNullOrEmpty(Image) && !string.IsNullOrEmpty(User?.Image))
             {
                 Image = User.Image;
             }
@@ -482,13 +491,16 @@ namespace StreamVideo.Core.StatefulModels
                 SessionId = dto.SessionId;
             }
 
-            if (dto.JoinedAt != null)
+            if (!JoinedAt.HasValue && dto.JoinedAt != null)
             {
                 JoinedAt = dto.JoinedAt.ToDateTimeOffset();
             }
 
             _publishedTracks.TryReplaceEnumsFromDtoCollection(dto.PublishedTracks, TrackTypeExt.ToPublicEnum);
-            TrackLookupPrefix = dto.TrackLookupPrefix;
+            if (!string.IsNullOrEmpty(dto.TrackLookupPrefix))
+            {
+                TrackLookupPrefix = dto.TrackLookupPrefix;
+            }
 
             if (includeRealtimeMediaState)
             {

@@ -1,6 +1,5 @@
 using System;
 using StreamVideo.Core.DeviceManagers;
-using StreamVideo.Core.Models;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.StatefulModels.Tracks;
 using StreamVideo.Libs.Logs;
@@ -206,27 +205,6 @@ namespace StreamVideo.Core.Utils
                 try
                 {
                     ((DominantSpeakerChangedHandler)subscriber).Invoke(currentDominantSpeaker, previousDominantSpeaker);
-                }
-                catch (Exception e)
-                {
-                    LogHandlerException(logs, e);
-                }
-            }
-        }
-
-        public static void SafeInvoke(this CallReactionAddedHandler handler, Reaction reaction,
-            IStreamVideoCallParticipant participant, ILogs logs)
-        {
-            if (handler == null)
-            {
-                return;
-            }
-
-            foreach (var subscriber in handler.GetInvocationList())
-            {
-                try
-                {
-                    ((CallReactionAddedHandler)subscriber).Invoke(reaction, participant);
                 }
                 catch (Exception e)
                 {

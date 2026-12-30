@@ -39,10 +39,9 @@ namespace StreamVideo.Core.StatefulModels
 
         /// <summary>
         /// Notifies that a user added a reaction to this call.
-        /// Check <see cref="Reaction.User"/> for the sender; the <c>participant</c> argument may be <c>null</c>
-        /// if the sender is not currently in <see cref="Participants"/> (for example on a watched call or truncated roster).
+        /// The sender is <see cref="Reaction.User"/>; reaction events are user-scoped and do not carry a <c>session_id</c>.
         /// </summary>
-        event CallReactionAddedHandler ReactionAdded;
+        event Action<Reaction> ReactionAdded;
         
         /// <summary>
         /// Notifies that the <see cref="PinnedParticipants"/> collection was updated

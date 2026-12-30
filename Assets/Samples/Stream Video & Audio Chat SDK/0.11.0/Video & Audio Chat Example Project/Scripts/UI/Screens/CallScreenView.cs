@@ -82,7 +82,7 @@ namespace StreamVideo.ExampleProject.UI.Screens
 
         private IStreamCall _activeCall;
         private ParticipantView _currentDominantSpeakerView;
-        private AudioProcessingConfig _audioProcessingConfig;
+        private SampleAudioProcessingUi _audioProcessingUi;
 
         protected override void OnInit()
         {
@@ -116,10 +116,10 @@ namespace StreamVideo.ExampleProject.UI.Screens
             }
 
 #if AUDIO_PROCESSING_ENABLED
-            if (_audioProcessingConfig != null)
+            if (_audioProcessingUi != null)
             {
-                _audioProcessingConfig.Updated -= AudioProcessingConfigUpdated;
-                _audioProcessingConfig = null;
+                _audioProcessingUi.Updated -= AudioProcessingConfigUpdated;
+                _audioProcessingUi = null;
             }
 #endif
         }
@@ -296,71 +296,72 @@ namespace StreamVideo.ExampleProject.UI.Screens
 #if AUDIO_PROCESSING_ENABLED
         private void BindAudioProcessingConfig(IStreamVideoClient client)
         {
-            if (_audioProcessingConfig != null)
+            if (_audioProcessingUi != null)
             {
-                _audioProcessingConfig.Updated -= AudioProcessingConfigUpdated;
+                _audioProcessingUi.Updated -= AudioProcessingConfigUpdated;
             }
 
-            _audioProcessingConfig = new AudioProcessingConfig(client);
-            _audioProcessingConfig.Updated += AudioProcessingConfigUpdated;
-            _audioProcessingConfig.LoadCurrentConfig();
+            _audioProcessingUi = new SampleAudioProcessingUi(client);
+            _audioProcessingUi.Updated += AudioProcessingConfigUpdated;
+            _audioProcessingUi.LoadCurrentConfig();
         }
 
         private void OnNoiseLvlClicked()
         {
-            _audioProcessingConfig.NoiseLvl++;
-            _audioProcessingConfig.Apply();
-            _audioProcessingConfig.LoadCurrentConfig();
+            _audioProcessingUi.NoiseSuppressionLevel =
+                (NoiseSuppressionLevel)((int)_audioProcessingUi.NoiseSuppressionLevel + 1);
+            _audioProcessingUi.Apply();
+            _audioProcessingUi.LoadCurrentConfig();
         }
 
         private void OnNoiseToggleClicked()
         {
-            _audioProcessingConfig.NoiseEnabled = !_audioProcessingConfig.NoiseEnabled;
-            _audioProcessingConfig.Apply();
-            _audioProcessingConfig.LoadCurrentConfig();
+            _audioProcessingUi.NoiseEnabled = !_audioProcessingUi.NoiseEnabled;
+            _audioProcessingUi.Apply();
+            _audioProcessingUi.LoadCurrentConfig();
         }
 
         private void OnGainToggleClicked()
         {
-            _audioProcessingConfig.AutoGainEnabled = !_audioProcessingConfig.AutoGainEnabled;
-            _audioProcessingConfig.Apply();
-            _audioProcessingConfig.LoadCurrentConfig();
+            _audioProcessingUi.AutoGainEnabled = !_audioProcessingUi.AutoGainEnabled;
+            _audioProcessingUi.Apply();
+            _audioProcessingUi.LoadCurrentConfig();
         }
 
         private void OnEchoToggleClicked()
         {
-            _audioProcessingConfig.EchoEnabled = !_audioProcessingConfig.EchoEnabled;
-            _audioProcessingConfig.Apply();
-            _audioProcessingConfig.LoadCurrentConfig();
+            _audioProcessingUi.EchoEnabled = !_audioProcessingUi.EchoEnabled;
+            _audioProcessingUi.Apply();
+            _audioProcessingUi.LoadCurrentConfig();
         }
 
         private void OnApmToggleClicked()
         {
-            _audioProcessingConfig.Enabled = !_audioProcessingConfig.Enabled;
-            _audioProcessingConfig.Apply();
-            _audioProcessingConfig.LoadCurrentConfig();
+            _audioProcessingUi.Enabled = !_audioProcessingUi.Enabled;
+            _audioProcessingUi.Apply();
+            _audioProcessingUi.LoadCurrentConfig();
         }
         
         void AudioProcessingConfigUpdated()
         {
-            var apmOn = _audioProcessingConfig.Enabled;
+            var apmOn = _audioProcessingUi.Enabled;
 
             try
             {
                 _apmToggleBtn.gameObject.GetComponentInChildren<TMP_Text>().text = apmOn ? "APM: ON" : "APM: OFF";
                 _apmToggleBtn.gameObject.GetComponent<Image>().color = apmOn ? Color.green : Color.red;
             
-                _echoToggleBtn.gameObject.GetComponentInChildren<TMP_Text>().text = _audioProcessingConfig.EchoEnabled ? "Echo: ON" : "Echo: OFF";
-                _echoToggleBtn.gameObject.GetComponent<Image>().color = _audioProcessingConfig.EchoEnabled ? Color.green : Color.red;
+                _echoToggleBtn.gameObject.GetComponentInChildren<TMP_Text>().text = _audioProcessingUi.EchoEnabled ? "Echo: ON" : "Echo: OFF";
+                _echoToggleBtn.gameObject.GetComponent<Image>().color = _audioProcessingUi.EchoEnabled ? Color.green : Color.red;
             
             
-                _noiseToggleBtn.gameObject.GetComponentInChildren<TMP_Text>().text = _audioProcessingConfig.NoiseEnabled ? "Noise - ON" : "Noise - OFF";
-                _noiseToggleBtn.gameObject.GetComponent<Image>().color = _audioProcessingConfig.NoiseEnabled ? Color.green : Color.red;
+                _noiseToggleBtn.gameObject.GetComponentInChildren<TMP_Text>().text = _audioProcessingUi.NoiseEnabled ? "Noise - ON" : "Noise - OFF";
+                _noiseToggleBtn.gameObject.GetComponent<Image>().color = _audioProcessingUi.NoiseEnabled ? Color.green : Color.red;
             
-                _gainToggleBtn.gameObject.GetComponentInChildren<TMP_Text>().text = _audioProcessingConfig.AutoGainEnabled ? "Auto Gain: ON" : "Auto Gain: OFF";
-                _gainToggleBtn.gameObject.GetComponent<Image>().color = _audioProcessingConfig.AutoGainEnabled ? Color.green : Color.red;
+                _gainToggleBtn.gameObject.GetComponentInChildren<TMP_Text>().text = _audioProcessingUi.AutoGainEnabled ? "Auto Gain: ON" : "Auto Gain: OFF";
+                _gainToggleBtn.gameObject.GetComponent<Image>().color = _audioProcessingUi.AutoGainEnabled ? Color.green : Color.red;
             
-                _noiseLvlBtn.gameObject.GetComponentInChildren<TMP_Text>().text = "Noise Lvl: " + _audioProcessingConfig.NoiseLvl;
+                _noiseLvlBtn.gameObject.GetComponentInChildren<TMP_Text>().text = "Noise Lvl: " + _audioProcessingUi.NoiseSuppressionLevel;
             }
             catch (Exception e)
             {

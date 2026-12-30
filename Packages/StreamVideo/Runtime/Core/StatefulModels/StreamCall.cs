@@ -33,8 +33,6 @@ namespace StreamVideo.Core.StatefulModels
     public delegate void DominantSpeakerChangedHandler(IStreamVideoCallParticipant currentDominantSpeaker,
         IStreamVideoCallParticipant previousDominantSpeaker);
 
-    public delegate void CallReactionAddedHandler(Reaction reaction, IStreamVideoCallParticipant participant);
-
     /// <summary>
     /// Represents a call during which participants can share: audio, video, screen
     /// </summary>
@@ -57,7 +55,7 @@ namespace StreamVideo.Core.StatefulModels
 
         public event Action SortedParticipantsUpdated;
 
-        public event CallReactionAddedHandler ReactionAdded;
+        public event Action<Reaction> ReactionAdded;
 
         public event Action<CallRecordingEvent> RecordingStarted;
         public event Action<CallRecordingEvent> RecordingStopped;
@@ -1331,22 +1329,7 @@ namespace StreamVideo.Core.StatefulModels
             var reaction = new Reaction();
             reaction.LoadFromEvent(callReactionEvent, Cache);
 
-            IStreamVideoCallParticipant participant = null;
-            var senderUserId = reaction.User?.Id;
-            if (!string.IsNullOrEmpty(senderUserId))
-            {
-                var participants = Participants;
-                for (var i = 0; i < participants.Count; i++)
-                {
-                    if (participants[i].UserId == senderUserId)
-                    {
-                        participant = participants[i];
-                        break;
-                    }
-                }
-            }
-
-            ReactionAdded.SafeInvoke(reaction, participant, Logs);
+            ReactionAdded.SafeInvoke(reaction, Logs);
         }
 
         internal void InternalHandleCallRecordingStartedEvent(

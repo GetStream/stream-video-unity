@@ -1458,7 +1458,7 @@ namespace StreamVideo.Core.LowLevelClient
             => StopAsync(reason, FinalStatsOnLeaveTimeoutMs, leaveReason);
 
         /// <param name="finalStatsTimeoutMs">How long sending final stats may delay the leave request.</param>
-        internal Task StopAsync(string reason, int finalStatsTimeoutMs,
+        internal virtual Task StopAsync(string reason, int finalStatsTimeoutMs,
             CallLeaveReason leaveReason = CallLeaveReason.Unknown)
         {
             StopScreenShareCapture(notifySfu: false);

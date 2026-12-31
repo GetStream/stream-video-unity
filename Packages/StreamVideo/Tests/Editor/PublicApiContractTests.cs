@@ -871,11 +871,13 @@ namespace StreamVideo.Tests.Editor
 
         private async Task When_competing_teardown_causes_race_expect_first_reason_wins_and_call_left_fires_once_Async()
         {
-            // (a) User LeaveAsync starts first, then SFU LiveEnded arrives during teardown.
+            // (a) User LeaveAsync starts first, then SFU LiveEnded arrives while Leaving before SFU unsubscribe.
             using (var harness = new RtcSessionRecoveryHarness())
             {
                 var call = await harness.ConnectAndJoinAsync("call-race-user-first");
-                var disconnectGate = harness.Sfu.BlockNextDisconnect();
+                var statsGate = new TaskCompletionSource<bool>();
+                harness.PeerConnections.CurrentPublisher.GetStatsReportGate = statsGate;
+                harness.Session.OverrideFinalStatsTimeoutMs = 10_000;
 
                 var leavingCount = 0;
                 var leftReasons = new List<CallLeaveReason>();
@@ -893,34 +895,57 @@ namespace StreamVideo.Tests.Editor
                     leftReasons.Add(r);
                 };
 
-                var leaveTask = call.LeaveAsync();
-                Assert.That(leavingCount, Is.EqualTo(1),
-                    "CallLeaving must fire when user LeaveAsync starts teardown.");
-                Assert.That(leftReasons.Count, Is.EqualTo(0),
-                    "CallLeft must wait until teardown finishes.");
+                try
+                {
+                    var leaveTask = call.LeaveAsync();
+                    Assert.That(leavingCount, Is.EqualTo(1),
+                        "CallLeaving must fire when user LeaveAsync starts teardown.");
+                    Assert.That(leftReasons.Count, Is.EqualTo(0),
+                        "CallLeft must wait until teardown finishes.");
+                    Assert.That(harness.Session.CallState, Is.EqualTo(CallingState.Leaving),
+                        "Session must be in Leaving while final stats are in flight.");
+                    Assert.That(harness.Sfu.CurrentSocket.WasCleanlyDisconnected, Is.False,
+                        "SFU socket must still be connected and subscribed before ClearSessionAsync runs.");
 
-                harness.Sfu.SendCallEnded(CallEndedReason.LiveEnded);
-                await harness.SettleAsync();
+                    harness.Sfu.SendCallEnded(CallEndedReason.LiveEnded);
+                    await harness.SettleAsync();
 
-                disconnectGate.TrySetResult(true);
-                await leaveTask;
-                await harness.SettleAsync();
+                    Assert.That(harness.Sfu.CurrentSocket.WasCleanlyDisconnected, Is.False,
+                        "SFU CallEnded must be processed before ClearSessionAsync unsubscribes and disconnects.");
+                    Assert.That(harness.Sfu.CurrentSocket.ReceiveQueueCount, Is.EqualTo(0),
+                        "Competing SFU CallEnded must have been dequeued and delivered to OnSfuWebSocketOnCallEnded.");
+                    Assert.That(harness.Session.CallState, Is.EqualTo(CallingState.Leaving),
+                        "Session must remain in Leaving until final stats finish.");
+                    Assert.That(harness.Session.StopCalls,
+                        Is.EqualTo(new[] { ("User is leaving the call", CallLeaveReason.UserLeft) }),
+                        "OnSfuWebSocketOnCallEnded Leaving guard must ignore competing SFU LiveEnded without re-entering StopAsync.");
 
-                Assert.That(leavingCount, Is.EqualTo(1),
-                    "Competing SFU LiveEnded during user leave must not fire CallLeaving twice.");
-                Assert.That(activeDuringLeaving, Is.SameAs(call),
-                    "ActiveCall must remain accessible during CallLeaving.");
-                Assert.That(activeDuringLeft, Is.Null,
-                    "ActiveCall must be cleared before CallLeft fires.");
-                Assert.That(leftReasons, Is.EqualTo(new[] { CallLeaveReason.UserLeft }),
-                    "User-initiated LeaveAsync reason must not be overwritten by a racing SFU LiveEnded.");
+                    statsGate.TrySetResult(true);
+                    await leaveTask;
+                    await harness.SettleAsync();
+
+                    Assert.That(leavingCount, Is.EqualTo(1),
+                        "Competing SFU LiveEnded during user leave must not fire CallLeaving twice.");
+                    Assert.That(activeDuringLeaving, Is.SameAs(call),
+                        "ActiveCall must remain accessible during CallLeaving.");
+                    Assert.That(activeDuringLeft, Is.Null,
+                        "ActiveCall must be cleared before CallLeft fires.");
+                    Assert.That(leftReasons, Is.EqualTo(new[] { CallLeaveReason.UserLeft }),
+                        "User-initiated LeaveAsync reason must not be overwritten by a racing SFU LiveEnded.");
+                }
+                finally
+                {
+                    statsGate.TrySetResult(true);
+                }
             }
 
             // (b) SFU LiveEnded starts first, then backstage call.updated and LeaveAsync arrive during teardown.
             using (var harness = new RtcSessionRecoveryHarness())
             {
                 var call = await harness.ConnectAndJoinAsync("call-race-sfu-first");
-                var disconnectGate = harness.Sfu.BlockNextDisconnect();
+                var statsGate = new TaskCompletionSource<bool>();
+                harness.PeerConnections.CurrentPublisher.GetStatsReportGate = statsGate;
+                harness.Session.OverrideFinalStatsTimeoutMs = 10_000;
 
                 var leavingCount = 0;
                 var leftReasons = new List<CallLeaveReason>();
@@ -938,37 +963,48 @@ namespace StreamVideo.Tests.Editor
                     leftReasons.Add(r);
                 };
 
-                harness.Sfu.SendCallEnded(CallEndedReason.LiveEnded);
-                await harness.SettleAsync();
+                try
+                {
+                    harness.Sfu.SendCallEnded(CallEndedReason.LiveEnded);
+                    await harness.SettleAsync();
 
-                Assert.That(leavingCount, Is.EqualTo(1),
-                    "CallLeaving must fire when SFU LiveEnded starts teardown.");
-                Assert.That(leftReasons.Count, Is.EqualTo(0),
-                    "CallLeft must wait until teardown finishes.");
+                    Assert.That(leavingCount, Is.EqualTo(1),
+                        "CallLeaving must fire when SFU LiveEnded starts teardown.");
+                    Assert.That(leftReasons.Count, Is.EqualTo(0),
+                        "CallLeft must wait until teardown finishes.");
+                    Assert.That(harness.Session.CallState, Is.EqualTo(CallingState.Leaving),
+                        "Session must be in Leaving while final stats are in flight.");
 
-                harness.Coordinator.SendCallUpdatedEvent(call.Cid, backstage: true);
-                var competingLeaveTask = call.LeaveAsync();
-                await harness.SettleAsync();
+                    harness.Coordinator.SendCallUpdatedEvent(call.Cid, backstage: true);
+                    var competingLeaveTask = call.LeaveAsync();
+                    await harness.SettleAsync();
 
-                disconnectGate.TrySetResult(true);
-                await competingLeaveTask;
-                await harness.SettleAsync();
+                    statsGate.TrySetResult(true);
+                    await competingLeaveTask;
+                    await harness.SettleAsync();
 
-                Assert.That(leavingCount, Is.EqualTo(1),
-                    "Competing backstage update and LeaveAsync must not fire CallLeaving twice.");
-                Assert.That(activeDuringLeaving, Is.SameAs(call),
-                    "ActiveCall must remain accessible during CallLeaving.");
-                Assert.That(activeDuringLeft, Is.Null,
-                    "ActiveCall must be cleared before CallLeft fires.");
-                Assert.That(leftReasons, Is.EqualTo(new[] { CallLeaveReason.LiveEnded }),
-                    "First accepted SFU LiveEnded reason must win and emit CallLeft exactly once.");
+                    Assert.That(leavingCount, Is.EqualTo(1),
+                        "Competing backstage update and LeaveAsync must not fire CallLeaving twice.");
+                    Assert.That(activeDuringLeaving, Is.SameAs(call),
+                        "ActiveCall must remain accessible during CallLeaving.");
+                    Assert.That(activeDuringLeft, Is.Null,
+                        "ActiveCall must be cleared before CallLeft fires.");
+                    Assert.That(leftReasons, Is.EqualTo(new[] { CallLeaveReason.LiveEnded }),
+                        "First accepted SFU LiveEnded reason must win and emit CallLeft exactly once.");
+                }
+                finally
+                {
+                    statsGate.TrySetResult(true);
+                }
             }
 
-            // (c) Backstage call.updated starts first, then SFU LiveEnded arrives during teardown.
+            // (c) Backstage call.updated starts first, then SFU LiveEnded arrives while Leaving before SFU unsubscribe.
             using (var harness = new RtcSessionRecoveryHarness())
             {
                 var call = await harness.ConnectAndJoinAsync("call-race-backstage-first");
-                var disconnectGate = harness.Sfu.BlockNextDisconnect();
+                var statsGate = new TaskCompletionSource<bool>();
+                harness.PeerConnections.CurrentPublisher.GetStatsReportGate = statsGate;
+                harness.Session.OverrideFinalStatsTimeoutMs = 10_000;
 
                 var leavingCount = 0;
                 var endedRaised = false;
@@ -988,34 +1024,53 @@ namespace StreamVideo.Tests.Editor
                     leftReasons.Add(r);
                 };
 
-                harness.Coordinator.SendCallUpdatedEvent(call.Cid, backstage: true);
-                await harness.SettleAsync();
+                try
+                {
+                    harness.Coordinator.SendCallUpdatedEvent(call.Cid, backstage: true);
+                    await harness.SettleAsync();
 
-                Assert.That(leavingCount, Is.EqualTo(1),
-                    "CallLeaving must fire when backstage ejection starts teardown.");
-                Assert.That(leftReasons.Count, Is.EqualTo(0),
-                    "CallLeft must wait until teardown finishes.");
+                    Assert.That(leavingCount, Is.EqualTo(1),
+                        "CallLeaving must fire when backstage ejection starts teardown.");
+                    Assert.That(leftReasons.Count, Is.EqualTo(0),
+                        "CallLeft must wait until teardown finishes.");
+                    Assert.That(harness.Session.CallState, Is.EqualTo(CallingState.Leaving),
+                        "Session must be in Leaving while final stats are in flight.");
+                    Assert.That(harness.Sfu.CurrentSocket.WasCleanlyDisconnected, Is.False,
+                        "SFU socket must still be connected and subscribed before ClearSessionAsync runs.");
 
-                harness.Sfu.SendCallEnded(CallEndedReason.LiveEnded);
-                await harness.SettleAsync();
+                    harness.Sfu.SendCallEnded(CallEndedReason.LiveEnded);
+                    await harness.SettleAsync();
 
-                disconnectGate.TrySetResult(true);
-                await harness.SettleAsync();
+                    Assert.That(harness.Sfu.CurrentSocket.WasCleanlyDisconnected, Is.False,
+                        "SFU CallEnded must be processed before ClearSessionAsync unsubscribes and disconnects.");
+                    Assert.That(harness.Sfu.CurrentSocket.ReceiveQueueCount, Is.EqualTo(0),
+                        "Competing SFU CallEnded must have been dequeued and delivered to OnSfuWebSocketOnCallEnded.");
+                    Assert.That(harness.Session.CallState, Is.EqualTo(CallingState.Leaving),
+                        "Session must remain in Leaving until final stats finish.");
+                    Assert.That(harness.Session.StopCalls,
+                        Is.EqualTo(new[] { ("User lost backstage access", CallLeaveReason.BackstageAccessLost) }),
+                        "Backstage leave must pass its dedicated stop-reason string to StopAsync, and the Leaving guard must ignore competing SFU LiveEnded.");
 
-                Assert.That(leavingCount, Is.EqualTo(1),
-                    "Competing SFU LiveEnded after backstage ejection must not fire CallLeaving twice.");
-                Assert.That(activeDuringLeaving, Is.SameAs(call),
-                    "ActiveCall must remain accessible during CallLeaving.");
-                Assert.That(activeDuringLeft, Is.Null,
-                    "ActiveCall must be cleared before CallLeft fires.");
-                Assert.That(leftReasons, Is.EqualTo(new[] { CallLeaveReason.BackstageAccessLost }),
-                    "First accepted BackstageAccessLost reason must win and emit CallLeft exactly once.");
-                Assert.That(harness.Sfu.CurrentSocket.LastCloseReason, Is.EqualTo("User lost backstage access"),
-                    "Backstage leave must pass its dedicated stop-reason string rather than user-leave text.");
-                Assert.That(call.EndedAt, Is.Null,
-                    "Backstage ejection must not set EndedAt on the durable call.");
-                Assert.That(endedRaised, Is.False,
-                    "Backstage ejection must not synthesize IStreamCall.Ended.");
+                    statsGate.TrySetResult(true);
+                    await harness.SettleAsync();
+
+                    Assert.That(leavingCount, Is.EqualTo(1),
+                        "Competing SFU LiveEnded after backstage ejection must not fire CallLeaving twice.");
+                    Assert.That(activeDuringLeaving, Is.SameAs(call),
+                        "ActiveCall must remain accessible during CallLeaving.");
+                    Assert.That(activeDuringLeft, Is.Null,
+                        "ActiveCall must be cleared before CallLeft fires.");
+                    Assert.That(leftReasons, Is.EqualTo(new[] { CallLeaveReason.BackstageAccessLost }),
+                        "First accepted BackstageAccessLost reason must win and emit CallLeft exactly once.");
+                    Assert.That(call.EndedAt, Is.Null,
+                        "Backstage ejection must not set EndedAt on the durable call.");
+                    Assert.That(endedRaised, Is.False,
+                        "Backstage ejection must not synthesize IStreamCall.Ended.");
+                }
+                finally
+                {
+                    statsGate.TrySetResult(true);
+                }
             }
         }
 

@@ -3924,6 +3924,9 @@ namespace StreamVideo.Tests.Editor
                 _wsMessages.Enqueue(Encoding.UTF8.GetBytes(_serializer.Serialize(dto)));
             }
 
+            private static readonly DateTimeOffset DefaultSessionEndedTimestamp =
+                new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+
             public void EnqueueCallSessionEndedEvent(string callType, string callId, bool backstage,
                 DateTimeOffset? callEndedAt = null, DateTimeOffset? sessionEndedAt = null)
             {
@@ -3938,7 +3941,7 @@ namespace StreamVideo.Tests.Editor
                     Type = CoordinatorEventType.CallSessionEnded,
                     CallCid = $"{callType}:{callId}",
                     SessionId = callDto.Session?.Id ?? $"session-{callId}",
-                    CreatedAt = sessionEndedAt ?? DateTimeOffset.UtcNow,
+                    CreatedAt = sessionEndedAt ?? DefaultSessionEndedTimestamp,
                     Call = callDto
                 };
                 _wsMessages.Enqueue(Encoding.UTF8.GetBytes(_serializer.Serialize(dto)));

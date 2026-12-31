@@ -429,12 +429,6 @@ namespace StreamVideo.Tests.Editor
             });
         }
 
-        public TaskCompletionSource<bool> BlockNextDisconnect()
-        {
-            _blockedDisconnectGate = new TaskCompletionSource<bool>();
-            return _blockedDisconnectGate;
-        }
-
         /// <param name="socket">Socket that receives the event. Defaults to <see cref="CurrentSocket"/>.</param>
         public void EnqueueEvent(SfuEvent sfuEvent, FakeSfuSocketClient socket = null)
         {
@@ -547,7 +541,6 @@ namespace StreamVideo.Tests.Editor
         private int _stalledUpdateMuteStatesLeft;
         private int _stalledSetPublisherLeft;
         private bool _respondNextWithReconnectedFalse;
-        private TaskCompletionSource<bool> _blockedDisconnectGate;
 
         private bool IsBrokenEdge(Uri uri)
         {
@@ -639,21 +632,8 @@ namespace StreamVideo.Tests.Editor
                 _connectionTokenRegistration.Dispose();
                 WasCleanlyDisconnected = true;
                 LastCloseReason = closeMessage;
-                var gate = _owner._blockedDisconnectGate;
-                if (gate != null)
-                {
-                    _owner._blockedDisconnectGate = null;
-                    return CompleteDisconnectAfterGateAsync(gate);
-                }
-
                 IsConnected = false;
                 return Task.CompletedTask;
-            }
-
-            private async Task CompleteDisconnectAfterGateAsync(TaskCompletionSource<bool> gate)
-            {
-                await gate.Task;
-                IsConnected = false;
             }
 
             public void Send(byte[] data) => _owner.HandleClientPayload(this, data);
@@ -1310,6 +1290,7 @@ namespace StreamVideo.Tests.Editor
         public Action CreateOfferHook { get; set; }
         public Action InitTracksHook { get; set; }
         public Func<ISfuClient, Task> InitTracksAsyncHook { get; set; }
+        public TaskCompletionSource<bool> GetStatsReportGate { get; set; }
         public List<RTCIceCandidateInit> AddedIceCandidates { get; } = new List<RTCIceCandidateInit>();
         public List<TrackInfo> AnnouncedTracks { get; } = new List<TrackInfo>
         {
@@ -1383,6 +1364,19 @@ namespace StreamVideo.Tests.Editor
             }
 
             return RestartIceTask;
+        }
+
+        public override async Task<RTCStatsReport> GetStatsReportAsync(CancellationToken cancellationToken)
+        {
+            var gate = GetStatsReportGate;
+            if (gate != null)
+            {
+                GetStatsReportGate = null;
+                using var registration = cancellationToken.Register(() => gate.TrySetCanceled(cancellationToken));
+                await gate.Task;
+            }
+
+            return await base.GetStatsReportAsync(cancellationToken);
         }
 
         public override void AddIceCandidate(RTCIceCandidateInit iceCandidateInit)
@@ -1512,12 +1506,22 @@ namespace StreamVideo.Tests.Editor
     internal sealed class RecordingRecoverySession : RtcSession
     {
         public int PeakConcurrentAttempts { get; private set; }
+        public int? OverrideFinalStatsTimeoutMs { get; set; }
+        public List<(string reason, CallLeaveReason leaveReason)> StopCalls { get; }
+            = new List<(string reason, CallLeaveReason leaveReason)>();
 
         public RecordingRecoverySession(ISfuWebSocketFactory factory, Func<IStreamCall, HttpClient> httpClientFactory,
             ILogs logs, ISerializer serializer, ITimeService clock, StreamVideoLowLevelClient client,
             StreamClientConfig config, INetworkMonitor network)
             : base(factory, httpClientFactory, logs, serializer, clock, client, config, network)
         {
+        }
+
+        internal override Task StopAsync(string reason, int finalStatsTimeoutMs,
+            CallLeaveReason leaveReason = CallLeaveReason.Unknown)
+        {
+            StopCalls.Add((reason, leaveReason));
+            return base.StopAsync(reason, OverrideFinalStatsTimeoutMs ?? finalStatsTimeoutMs, leaveReason);
         }
 
         protected override Task ReconnectFast() => CountAttemptAsync(base.ReconnectFast);

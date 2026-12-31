@@ -1486,6 +1486,7 @@ namespace StreamVideo.Core.LowLevelClient
 #endif
             }
 
+            ResetIosAudioSessionOwnership();
             _stopRequestedDuringJoin = true;
             ResetNativeAudioCaptureState();
             _fastSubscriber?.Dispose();
@@ -2510,6 +2511,17 @@ namespace StreamVideo.Core.LowLevelClient
         /// </summary>
         internal Action<bool> NativeAudioCaptureHandlerForTests { get; set; }
 
+        /// <summary>
+        /// Editor tests hook iOS audio mixing policy handoff here because
+        /// <see cref="Libs.iOSAudioManagers.IOSAudioManager.IsSupported"/> is false in the Editor.
+        /// Invoked with the snapshotted <see cref="StreamAudioConfig.IosMixWithOthers"/> value when a
+        /// call takes iOS audio ownership, and with <c>null</c> when ownership is released on teardown.
+        /// </summary>
+        internal Action<bool?> IosAudioOwnershipHandlerForTests { get; set; }
+
+        private bool _iosAudioOwnershipActive;
+        private bool _iosMixWithOthersSnapshot;
+
         private bool IsNativeAudioCaptureActive => UseNativeAudioBindings || NativeAudioCaptureHandlerForTests != null;
 
         private AudioSource _audioInput;
@@ -3423,12 +3435,50 @@ namespace StreamVideo.Core.LowLevelClient
         }
 
         /// <summary>
+        /// Snapshots <see cref="StreamAudioConfig.IosMixWithOthers"/> once when a call takes iOS
+        /// audio ownership and passes it to the native session owner before the first activation.
+        /// </summary>
+        internal void AcquireIosAudioSessionOwnershipIfNeeded()
+        {
+            if (_iosAudioOwnershipActive)
+            {
+                return;
+            }
+
+            _iosAudioOwnershipActive = true;
+            _iosMixWithOthersSnapshot = _config.Audio.IosMixWithOthers;
+
+            if (IosAudioOwnershipHandlerForTests != null)
+            {
+                IosAudioOwnershipHandlerForTests(_iosMixWithOthersSnapshot);
+                return;
+            }
+
+#if UNITY_IOS && !UNITY_EDITOR
+            Libs.iOSAudioManagers.IOSAudioManager.SetMixWithOthers(_iosMixWithOthersSnapshot);
+#endif
+        }
+
+        private void ResetIosAudioSessionOwnership()
+        {
+            if (!_iosAudioOwnershipActive)
+            {
+                return;
+            }
+
+            _iosAudioOwnershipActive = false;
+            _iosMixWithOthersSnapshot = false;
+            IosAudioOwnershipHandlerForTests?.Invoke(null);
+        }
+
+        /// <summary>
         /// Configure the iOS AVAudioSession for VPIO (PlayAndRecord + VideoChat) before
         /// opening the duplex audio unit. Verifies the result and retries once to catch
         /// races with other components reasserting the session. No-op on non-iOS targets.
         /// </summary>
         private void EnsureIOSAudioSessionReadyForVPIO(string callerContext)
         {
+            AcquireIosAudioSessionOwnershipIfNeeded();
 #if UNITY_IOS && !UNITY_EDITOR
             var configureOk = Libs.iOSAudioManagers.IOSAudioManager.ConfigureForWebRTC();
             if (configureOk && Libs.iOSAudioManagers.IOSAudioManager.IsHardwareNoiseCancellationActive)

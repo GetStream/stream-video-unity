@@ -1,7 +1,11 @@
+#ifndef STREAM_IOS_AUDIO_UNIT_TEST
 #import <AVFoundation/AVFoundation.h>
+#endif
+#import <stdint.h>
 #import <stdlib.h>
 #import <string.h>
 #import <sys/sysctl.h>
+#import <time.h>
 
 // Single source of truth for AVAudioSession. The native WebRTC plugin (miniaudio)
 // is told not to touch the session. Configures PlayAndRecord + VideoChat (-> VPIO
@@ -10,6 +14,18 @@
 // to reapply the session while a call is still in progress.
 
 static BOOL s_streamSessionConfigured = NO;
+
+// Monotonic owner generation incremented when a call takes or releases audio ownership.
+static uint64_t s_streamOwnerGeneration = 0;
+static uint64_t s_streamSessionStartMonotonicNs = 0;
+
+// Mixing policy snapshotted from StreamAudioConfig.IosMixWithOthers before first activation
+// and reset on teardown. When mixed setCategory fails (or iOS strips MixWithOthers on a route),
+// s_streamMixWithOthersDegraded records the one-shot fallback so health checks do not loop
+// restarts on that route; genuine route changes or a new call retry the preferred policy.
+static BOOL s_streamMixWithOthersRequested = NO;
+static BOOL s_streamMixWithOthersDegraded = NO;
+static BOOL s_streamMixWithOthersEffective = NO;
 
 // miniaudio stops the shared duplex audio unit when an interruption begins and does
 // not start it again. Set on the main queue, consumed by C# on the main thread.
@@ -263,38 +279,124 @@ static void StreamApplyStoredOutputRoute() {
     }
 }
 
+static uint64_t StreamMonotonicNowNs() {
+#if defined(CLOCK_UPTIME_RAW)
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+#endif
+}
+
+static unsigned long long StreamElapsedMs() {
+    if (s_streamSessionStartMonotonicNs == 0) {
+        return 0ULL;
+    }
+    uint64_t now = StreamMonotonicNowNs();
+    return now > s_streamSessionStartMonotonicNs
+        ? (unsigned long long)((now - s_streamSessionStartMonotonicNs) / 1000000ULL)
+        : 0ULL;
+}
+
+static BOOL StreamEffectiveMixWithOthers(AVAudioSession *audioSession) {
+    return (audioSession.categoryOptions & AVAudioSessionCategoryOptionMixWithOthers) != 0;
+}
+
+static void StreamSyncEffectiveMixingAfterApply(AVAudioSession *audioSession) {
+    BOOL effectiveMix = StreamEffectiveMixWithOthers(audioSession);
+    s_streamMixWithOthersEffective = effectiveMix;
+    if (s_streamMixWithOthersRequested && !s_streamMixWithOthersDegraded && !effectiveMix) {
+        // iOS accepted the category without error but stripped MixWithOthers on this route.
+        // Mark degraded for this route so readiness checks do not restart a healthy call forever.
+        s_streamMixWithOthersDegraded = YES;
+        NSLog(@"[StreamVideo iOS Audio] MixWithOthers dropped by OS on current route "
+              "(elapsedMs=%llu gen=%llu category=%@ mode=%@ input=%@ output=%@); "
+              "marking mixing degraded until route change or new call",
+              StreamElapsedMs(),
+              (unsigned long long)s_streamOwnerGeneration,
+              audioSession.category,
+              audioSession.mode,
+              audioSession.currentRoute.inputs.firstObject.portType,
+              audioSession.currentRoute.outputs.firstObject.portType);
+    }
+}
+
 static BOOL StreamApplyVideoChatCategory() {
     AVAudioSession *audioSession = [AVAudioSession sharedInstance];
     NSError *error = nil;
 
     AVAudioSessionMode mode;
-    AVAudioSessionCategoryOptions options;
+    AVAudioSessionCategoryOptions baseOptions;
     if (s_streamOutputRoute == kStreamOutputRouteEarpiece) {
         // VoiceChat engages VPIO (HW AEC/NS/AGC) without VideoChat's implicit
         // DefaultToSpeaker. Keep AllowBluetooth so Bluetooth HFP headsets stay
         // listed in availableInputs, while omitting AllowBluetoothA2DP and AllowAirPlay
         // so iOS cannot split-route playback to AirPods when input is BuiltInMic.
         mode = AVAudioSessionModeVoiceChat;
-        options = AVAudioSessionCategoryOptionAllowBluetooth;
+        baseOptions = AVAudioSessionCategoryOptionAllowBluetooth;
     } else if (s_streamOutputRoute == kStreamOutputRouteHeadset) {
         mode = AVAudioSessionModeVoiceChat;
-        options = AVAudioSessionCategoryOptionAllowBluetooth |
-                  AVAudioSessionCategoryOptionAllowBluetoothA2DP |
-                  AVAudioSessionCategoryOptionAllowAirPlay;
+        baseOptions = AVAudioSessionCategoryOptionAllowBluetooth |
+                      AVAudioSessionCategoryOptionAllowBluetoothA2DP |
+                      AVAudioSessionCategoryOptionAllowAirPlay;
     } else {
         mode = AVAudioSessionModeVideoChat;
-        options = AVAudioSessionCategoryOptionAllowBluetooth |
-                  AVAudioSessionCategoryOptionAllowBluetoothA2DP |
-                  AVAudioSessionCategoryOptionAllowAirPlay |
-                  AVAudioSessionCategoryOptionDefaultToSpeaker;
+        baseOptions = AVAudioSessionCategoryOptionAllowBluetooth |
+                      AVAudioSessionCategoryOptionAllowBluetoothA2DP |
+                      AVAudioSessionCategoryOptionAllowAirPlay |
+                      AVAudioSessionCategoryOptionDefaultToSpeaker;
     }
+
+    BOOL tryMix = s_streamMixWithOthersRequested && !s_streamMixWithOthersDegraded;
+    AVAudioSessionCategoryOptions options = tryMix
+        ? (baseOptions | AVAudioSessionCategoryOptionMixWithOthers)
+        : baseOptions;
 
     BOOL ok = [audioSession setCategory:AVAudioSessionCategoryPlayAndRecord
                                    mode:mode
                                 options:options
                                   error:&error];
+    if ((!ok || error) && tryMix) {
+        NSLog(@"[StreamVideo iOS Audio] Mixed setCategory failed "
+              "(elapsedMs=%llu gen=%llu route=%d mode=%@ domain=%@ code=%ld); "
+              "falling back once to unmixed route options",
+              StreamElapsedMs(),
+              (unsigned long long)s_streamOwnerGeneration,
+              s_streamOutputRoute,
+              mode,
+              error.domain,
+              (long)error.code);
+        s_streamMixWithOthersDegraded = YES;
+
+        NSError *fallbackError = nil;
+        BOOL fallbackOk = [audioSession setCategory:AVAudioSessionCategoryPlayAndRecord
+                                               mode:mode
+                                            options:baseOptions
+                                              error:&fallbackError];
+        if (!fallbackOk || fallbackError) {
+            NSLog(@"[StreamVideo iOS Audio] Fallback setCategory failed "
+                  "(elapsedMs=%llu gen=%llu route=%d mode=%@ domain=%@ code=%ld)",
+                  StreamElapsedMs(),
+                  (unsigned long long)s_streamOwnerGeneration,
+                  s_streamOutputRoute,
+                  mode,
+                  fallbackError.domain,
+                  (long)fallbackError.code);
+            return NO;
+        }
+        return YES;
+    }
+
     if (!ok || error) {
-        NSLog(@"[StreamVideo iOS Audio] Failed to set PlayAndRecord/%@: %@", mode, error);
+        NSLog(@"[StreamVideo iOS Audio] Failed to set PlayAndRecord/%@ "
+              "(elapsedMs=%llu gen=%llu route=%d domain=%@ code=%ld)",
+              mode,
+              StreamElapsedMs(),
+              (unsigned long long)s_streamOwnerGeneration,
+              s_streamOutputRoute,
+              error.domain,
+              (long)error.code);
         return NO;
     }
     return YES;
@@ -304,10 +406,17 @@ static BOOL StreamActivateAudioSession() {
     AVAudioSession *audioSession = [AVAudioSession sharedInstance];
     NSError *error = nil;
     BOOL ok = [audioSession setActive:YES error:&error];
-    if (!ok) {
-        NSLog(@"[StreamVideo iOS Audio] Failed to activate audio session: %@", error);
+    if (!ok || error) {
+        NSLog(@"[StreamVideo iOS Audio] Failed to activate audio session "
+              "(elapsedMs=%llu gen=%llu ok=%d domain=%@ code=%ld)",
+              StreamElapsedMs(),
+              (unsigned long long)s_streamOwnerGeneration,
+              ok ? 1 : 0,
+              error.domain,
+              (long)error.code);
+        return NO;
     }
-    return ok;
+    return YES;
 }
 
 // VPIO HW AEC needs ~5-10 ms IO buffers to converge. iOS may snap to a larger
@@ -342,7 +451,8 @@ static void StreamRestorePreferredIOParamsIfDrifted(AVAudioSession *audioSession
     }
 }
 
-// Returns YES iff the session ended up VPIO-compatible (PlayAndRecord + VideoChat/VoiceChat).
+// Returns YES iff the session ended up VPIO-compatible (PlayAndRecord + VideoChat/VoiceChat)
+// and active. Reads back category, mode, and effective MixWithOthers after activation.
 static BOOL StreamReapplySession() {
     BOOL categoryOk = StreamApplyVideoChatCategory();
     BOOL activateOk = StreamActivateAudioSession();
@@ -359,7 +469,27 @@ static BOOL StreamReapplySession() {
     if (ok) {
         s_streamConfiguredIOBufferDuration = audioSession.IOBufferDuration;
         s_streamConfiguredSampleRate = audioSession.sampleRate;
+        StreamSyncEffectiveMixingAfterApply(audioSession);
+    } else {
+        s_streamMixWithOthersEffective = StreamEffectiveMixWithOthers(audioSession);
     }
+    NSLog(@"[StreamVideo iOS Audio] ReapplySession: elapsedMs=%llu gen=%llu ok=%d "
+          "categoryOk=%d activateOk=%d reqMix=%d effMix=%d degMix=%d "
+          "category=%@ mode=%@ sampleRate=%.0f IOBuffer=%.1fms input=%@ output=%@",
+          StreamElapsedMs(),
+          (unsigned long long)s_streamOwnerGeneration,
+          ok ? 1 : 0,
+          categoryOk ? 1 : 0,
+          activateOk ? 1 : 0,
+          s_streamMixWithOthersRequested ? 1 : 0,
+          s_streamMixWithOthersEffective ? 1 : 0,
+          s_streamMixWithOthersDegraded ? 1 : 0,
+          audioSession.category,
+          audioSession.mode,
+          audioSession.sampleRate,
+          audioSession.IOBufferDuration * 1000.0,
+          audioSession.currentRoute.inputs.firstObject.portType,
+          audioSession.currentRoute.outputs.firstObject.portType);
     return ok;
 }
 
@@ -475,8 +605,15 @@ static void StreamEnsureNotificationObserversInstalled() {
                 !StreamIsHeadsetAttached()) {
                 s_streamOutputRoute = kStreamOutputRouteSpeaker;
                 s_streamOutputRouteExplicit = NO;
-                StreamApplyVideoChatCategory();
-                StreamApplyStoredOutputRoute();
+                // Genuine route transition: retry preferred mixing policy on the new route.
+                s_streamMixWithOthersDegraded = NO;
+                if (StreamApplyVideoChatCategory()) {
+                    StreamApplyStoredOutputRoute();
+                    StreamRestorePreferredIOParamsIfDrifted(audioSession);
+                    StreamSyncEffectiveMixingAfterApply(audioSession);
+                } else {
+                    StreamApplyStoredOutputRoute();
+                }
                 StreamRecordObservedOutputRoute(kStreamOutputRouteSpeaker);
                 return;
             }
@@ -485,6 +622,16 @@ static void StreamEnsureNotificationObserversInstalled() {
                 s_streamOutputRoute = liveRoute;
                 s_streamOutputRouteExplicit = NO;
                 StreamRecordObservedOutputRoute(liveRoute);
+            }
+
+            if (s_streamMixWithOthersRequested && s_streamMixWithOthersDegraded) {
+                // Retry preferred mixing policy on a genuine hardware/override route change.
+                s_streamMixWithOthersDegraded = NO;
+                if (StreamApplyVideoChatCategory()) {
+                    StreamApplyStoredOutputRoute();
+                    StreamRestorePreferredIOParamsIfDrifted(audioSession);
+                    StreamSyncEffectiveMixingAfterApply(audioSession);
+                }
             }
         }];
     });
@@ -495,6 +642,11 @@ int _StreamConfigureAudioSessionForWebRTC() {
     AVAudioSession *audioSession = [AVAudioSession sharedInstance];
 
     StreamEnsureNotificationObserversInstalled();
+
+    if (!s_streamSessionConfigured) {
+        s_streamOwnerGeneration++;
+        s_streamSessionStartMonotonicNs = StreamMonotonicNowNs();
+    }
 
     // Mark intent BEFORE applying so observers triggered by a concurrent system
     // event reapply rather than skip.
@@ -516,7 +668,15 @@ int _StreamConfigureAudioSessionForWebRTC() {
     double preferredIoBufferMs = kStreamPreferredIOBufferDuration * 1000.0;
     BOOL ioBufferOk = ioBufferMs <= preferredIoBufferMs * 2.0;
 
-    NSLog(@"[StreamVideo iOS Audio] Configured: category=%@ mode=%@ sampleRate=%.0f IOBuffer=%.1fms (preferred %.1fms) input=%@ output=%@ %@",
+    NSLog(@"[StreamVideo iOS Audio] Configured: elapsedMs=%llu gen=%llu ok=%d "
+          "reqMix=%d effMix=%d degMix=%d category=%@ mode=%@ sampleRate=%.0f "
+          "IOBuffer=%.1fms (preferred %.1fms) input=%@ output=%@ %@",
+          StreamElapsedMs(),
+          (unsigned long long)s_streamOwnerGeneration,
+          ok ? 1 : 0,
+          s_streamMixWithOthersRequested ? 1 : 0,
+          s_streamMixWithOthersEffective ? 1 : 0,
+          s_streamMixWithOthersDegraded ? 1 : 0,
           audioSession.category, audioSession.mode,
           audioSession.sampleRate,
           ioBufferMs, preferredIoBufferMs,
@@ -551,6 +711,11 @@ void _StreamDeconfigureAudioSession() {
 
     // Clear intent first so observers don't reapply during teardown.
     s_streamSessionConfigured = NO;
+    s_streamOwnerGeneration++;
+    s_streamSessionStartMonotonicNs = 0;
+    s_streamMixWithOthersRequested = NO;
+    s_streamMixWithOthersDegraded = NO;
+    s_streamMixWithOthersEffective = NO;
     s_streamAudioDeviceRestartRequested = NO;
     s_streamAudioInterrupted = NO;
     s_streamConfiguredIOBufferDuration = 0.0;
@@ -598,14 +763,28 @@ void _StreamSetOutputRoute(int route) {
     s_streamOutputRouteExplicit = YES;
     s_streamActiveOutputRouteChanged = NO;
     s_streamObservedOutputRoute = -1;
+    // Genuine route selection retries preferred mixing policy on the new route.
+    s_streamMixWithOthersDegraded = NO;
     if (s_streamSessionConfigured) {
         // Category options/mode depend on the stored route, and setCategory clears the port override.
-        StreamApplyVideoChatCategory();
+        BOOL categoryOk = StreamApplyVideoChatCategory();
         StreamApplyStoredOutputRoute();
         AVAudioSession *audioSession = [AVAudioSession sharedInstance];
         StreamRestorePreferredIOParamsIfDrifted(audioSession);
-        NSLog(@"[StreamVideo iOS Audio] SetOutputRoute(%d): mode=%@ sampleRate=%.0f IOBuffer=%.1fms input=%@ output=%@ preferredInput=%@",
+        if (categoryOk) {
+            StreamSyncEffectiveMixingAfterApply(audioSession);
+        } else {
+            s_streamMixWithOthersEffective = StreamEffectiveMixWithOthers(audioSession);
+        }
+        NSLog(@"[StreamVideo iOS Audio] SetOutputRoute(%d): elapsedMs=%llu gen=%llu "
+              "reqMix=%d effMix=%d degMix=%d mode=%@ sampleRate=%.0f IOBuffer=%.1fms "
+              "input=%@ output=%@ preferredInput=%@",
               route,
+              StreamElapsedMs(),
+              (unsigned long long)s_streamOwnerGeneration,
+              s_streamMixWithOthersRequested ? 1 : 0,
+              s_streamMixWithOthersEffective ? 1 : 0,
+              s_streamMixWithOthersDegraded ? 1 : 0,
               audioSession.mode,
               audioSession.sampleRate,
               audioSession.IOBufferDuration * 1000.0,
@@ -642,11 +821,35 @@ void _StreamResetOutputRoute() {
     s_streamOutputRouteExplicit = NO;
     s_streamObservedOutputRoute = -1;
     s_streamActiveOutputRouteChanged = NO;
+    s_streamMixWithOthersDegraded = NO;
     if (s_streamSessionConfigured) {
-        StreamApplyVideoChatCategory();
+        BOOL categoryOk = StreamApplyVideoChatCategory();
         StreamApplyStoredOutputRoute();
-        StreamRestorePreferredIOParamsIfDrifted([AVAudioSession sharedInstance]);
+        AVAudioSession *audioSession = [AVAudioSession sharedInstance];
+        StreamRestorePreferredIOParamsIfDrifted(audioSession);
+        if (categoryOk) {
+            StreamSyncEffectiveMixingAfterApply(audioSession);
+        } else {
+            s_streamMixWithOthersEffective = StreamEffectiveMixWithOthers(audioSession);
+        }
     }
+}
+
+void _StreamSetMixWithOthers(int enabled) {
+    s_streamMixWithOthersRequested = (enabled != 0);
+    s_streamMixWithOthersDegraded = NO;
+    s_streamMixWithOthersEffective = NO;
+    if (!s_streamSessionConfigured) {
+        s_streamOwnerGeneration++;
+    }
+}
+
+int _StreamIsMixWithOthersEffective() {
+    return s_streamMixWithOthersEffective ? 1 : 0;
+}
+
+int _StreamIsMixWithOthersDegraded() {
+    return s_streamMixWithOthersDegraded ? 1 : 0;
 }
 
 // Returns 1 if the session is configured for VoiceProcessingIO
@@ -661,7 +864,8 @@ int _StreamIsHardwareNoiseCancellationActive() {
 }
 
 // Returns 1 if AVAudioSession is currently healthy for VoiceProcessingIO WebRTC calls:
-// PlayAndRecord + VideoChat/VoiceChat, plus no regression of IOBufferDuration (> 20 ms)
+// PlayAndRecord + VideoChat/VoiceChat, requested MixWithOthers intact (unless degraded by
+// an OS fallback for the current route), plus no regression of IOBufferDuration (> 20 ms)
 // or sampleRate (< 44.1 kHz) relative to what Configure achieved on non-Bluetooth-voice
 // routes (catching Unity FMOD's AmbientSound / 24 kHz / 43 ms clobber on foreground
 // resume without false-positiving on Bluetooth HFP headsets or projects where Unity
@@ -680,14 +884,23 @@ int _StreamIsAudioSessionReadyForWebRTC() {
     BOOL sampleRateRegressed = !isBluetoothVoice &&
                                s_streamConfiguredSampleRate >= kStreamMinBuiltInSampleRate &&
                                audioSession.sampleRate < kStreamMinBuiltInSampleRate;
+    BOOL effectiveMix = StreamEffectiveMixWithOthers(audioSession);
+    BOOL mixingLost = s_streamMixWithOthersRequested && !s_streamMixWithOthersDegraded && !effectiveMix;
 
-    BOOL ready = playAndRecord && voiceProcessing && !ioBufferRegressed && !sampleRateRegressed;
+    BOOL ready = playAndRecord && voiceProcessing && !ioBufferRegressed && !sampleRateRegressed && !mixingLost;
     if (!ready) {
-        NSLog(@"[StreamVideo iOS Audio] Session not ready for WebRTC: category=%@ mode=%@ "
+        NSLog(@"[StreamVideo iOS Audio] Session not ready for WebRTC: elapsedMs=%llu gen=%llu "
+              "category=%@ mode=%@ reqMix=%d effMix=%d degMix=%d mixingLost=%d "
               "sampleRate=%.0f (configured=%.0f) IOBuffer=%.1fms (configured=%.1fms) "
               "btVoice=%@ input=%@ output=%@",
+              StreamElapsedMs(),
+              (unsigned long long)s_streamOwnerGeneration,
               audioSession.category,
               audioSession.mode,
+              s_streamMixWithOthersRequested ? 1 : 0,
+              effectiveMix ? 1 : 0,
+              s_streamMixWithOthersDegraded ? 1 : 0,
+              mixingLost ? 1 : 0,
               audioSession.sampleRate,
               s_streamConfiguredSampleRate,
               audioSession.IOBufferDuration * 1000.0,

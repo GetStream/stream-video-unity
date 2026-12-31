@@ -1,5 +1,6 @@
 #if STREAM_TESTS_ENABLED
 using System;
+using System.Collections.Generic;
 using System.Net.Http;
 using System.Reflection;
 using NSubstitute;
@@ -670,6 +671,43 @@ namespace StreamVideo.Tests.Editor
                 "The interruption-began pending flag must also be consumed on resume without short-circuit skipping.");
         }
 
+        [Test]
+        public void When_call_acquires_and_releases_ios_audio_ownership_expect_mixing_snapshot_passed_once_and_reset_on_teardown()
+        {
+            var ownershipEvents = new List<bool?>();
+            _session.IosAudioOwnershipHandlerForTests = value => ownershipEvents.Add(value);
+
+            _session.AcquireIosAudioSessionOwnershipIfNeeded();
+            _session.AcquireIosAudioSessionOwnershipIfNeeded();
+
+            Assert.That(ownershipEvents, Is.EqualTo(new bool?[] { true }),
+                "Default IosMixWithOthers (true) must be snapshotted and forwarded once when a call takes ownership.");
+
+            _session.StopAsync("test-leave", CallLeaveReason.UserLeft);
+
+            Assert.That(ownershipEvents, Is.EqualTo(new bool?[] { true, null }),
+                "Stopping the call must reset iOS audio ownership so the next call takes a fresh snapshot.");
+
+            _session.AcquireIosAudioSessionOwnershipIfNeeded();
+
+            Assert.That(ownershipEvents, Is.EqualTo(new bool?[] { true, null, true }),
+                "A subsequent call must acquire iOS audio ownership again.");
+        }
+
+        [Test]
+        public void When_ios_mix_with_others_disabled_in_config_expect_false_snapshotted_for_call_owner()
+        {
+            _client.Dispose();
+            CreateClient(suspendAudioOnBackground: false, iosMixWithOthers: false);
+            var ownershipEvents = new List<bool?>();
+            _session.IosAudioOwnershipHandlerForTests = value => ownershipEvents.Add(value);
+
+            _session.AcquireIosAudioSessionOwnershipIfNeeded();
+
+            Assert.That(ownershipEvents, Is.EqualTo(new bool?[] { false }),
+                "Explicit IosMixWithOthers=false must be forwarded to native iOS session ownership.");
+        }
+
         private void PrepareBackgroundCall(bool backgroundAudioEnabled, CallBackgroundHealthTimer timer)
         {
             _client.EnableMobilePauseForTests();
@@ -736,10 +774,11 @@ namespace StreamVideo.Tests.Editor
             return (T)field.GetValue(_session);
         }
 
-        private void CreateClient(bool suspendAudioOnBackground)
+        private void CreateClient(bool suspendAudioOnBackground, bool iosMixWithOthers = true)
         {
             var config = new StreamClientConfig { LogLevel = StreamLogLevel.FailureOnly };
             config.Audio.SuspendAudioOnBackground = suspendAudioOnBackground;
+            config.Audio.IosMixWithOthers = iosMixWithOthers;
             var logs = Substitute.For<ILogs>();
             var serializer = new NewtonsoftJsonSerializer();
             var time = Substitute.For<ITimeService>();

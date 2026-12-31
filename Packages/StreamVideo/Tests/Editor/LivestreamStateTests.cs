@@ -697,6 +697,25 @@ namespace StreamVideo.Tests.Editor
             harness.RtcSession.ActiveCall = call;
             harness.RtcSession.CallState = CallingState.Joined;
 
+            var events = new List<string>();
+            IStreamCall activeDuringLeaving = null;
+            IStreamCall activeDuringLeft = call;
+            CallLeaveReason? observedReason = null;
+            var endedRaised = false;
+
+            call.Ended += () => endedRaised = true;
+            harness.Client.CallLeaving += _ =>
+            {
+                events.Add("leaving");
+                activeDuringLeaving = harness.Client.ActiveCall;
+            };
+            harness.Client.CallLeft += (_, reason) =>
+            {
+                events.Add("left");
+                activeDuringLeft = harness.Client.ActiveCall;
+                observedReason = reason;
+            };
+
             harness.EnqueueCallUpdatedEvent("livestream", "call-live", backstage: true);
             harness.Client.Update();
 
@@ -704,6 +723,222 @@ namespace StreamVideo.Tests.Editor
                 "A live-to-backstage call.updated must leave a viewer without JoinBackstage.");
             Assert.That(harness.Client.ActiveCall, Is.Null,
                 "ActiveCall must be cleared after a viewer leaves on live-to-backstage.");
+            Assert.That(events, Is.EqualTo(new[] { "leaving", "left" }),
+                "CallLeaving must fire before CallLeft on backstage ejection.");
+            Assert.That(activeDuringLeaving, Is.SameAs(call),
+                "ActiveCall must still be set during CallLeaving.");
+            Assert.That(activeDuringLeft, Is.Null,
+                "ActiveCall must already be null before CallLeft fires.");
+            Assert.That(observedReason, Is.EqualTo(CallLeaveReason.BackstageAccessLost),
+                "Backstage viewer ejection must report CallLeaveReason.BackstageAccessLost.");
+            Assert.That(call.EndedAt, Is.Null,
+                "Backstage viewer ejection must not set EndedAt on the durable call.");
+            Assert.That(endedRaised, Is.False,
+                "Backstage viewer ejection must not synthesize IStreamCall.Ended.");
+        }
+
+        [Test]
+        public void When_host_with_backstage_permission_receives_backstage_call_updated_expect_host_stays_joined()
+        {
+            using var harness = new LivestreamClientHarness();
+            var call = harness.ApplyJoinCallResponse(
+                "livestream",
+                "call-live-host",
+                backstage: false,
+                ownCapabilities: new List<OwnCapabilityInternalEnumDTO>
+                {
+                    OwnCapabilityInternalEnumDTO.Join_Backstage
+                });
+            harness.RtcSession.ActiveCall = call;
+            harness.RtcSession.CallState = CallingState.Joined;
+
+            var leftCount = 0;
+            var endedRaised = false;
+            call.Ended += () => endedRaised = true;
+            harness.Client.CallLeft += (_, _) => leftCount++;
+
+            harness.EnqueueCallUpdatedEvent("livestream", "call-live-host", backstage: true);
+            harness.Client.Update();
+
+            Assert.That(harness.RtcSession.CallState, Is.EqualTo(CallingState.Joined),
+                "A host with JoinBackstage must remain joined when the call transitions to backstage.");
+            Assert.That(harness.Client.ActiveCall, Is.SameAs(call),
+                "Host ActiveCall must remain intact after live-to-backstage transition.");
+            Assert.That(call.Backstage, Is.True,
+                "Call Backstage state must still update to true for the host.");
+            Assert.That(leftCount, Is.EqualTo(0),
+                "Host with JoinBackstage must not receive CallLeft on live-to-backstage transition.");
+            Assert.That(call.EndedAt, Is.Null,
+                "Live-to-backstage transition must not mark the durable call ended.");
+            Assert.That(endedRaised, Is.False,
+                "Live-to-backstage transition must not synthesize IStreamCall.Ended.");
+        }
+
+        [UnityTest]
+        public IEnumerator When_stop_live_async_transitions_to_backstage_expect_viewer_leaves_with_backstage_access_lost_and_host_stays()
+            => When_stop_live_async_transitions_to_backstage_expect_viewer_leaves_with_backstage_access_lost_and_host_stays_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_stop_live_async_transitions_to_backstage_expect_viewer_leaves_with_backstage_access_lost_and_host_stays_Async()
+        {
+            // Viewer without JoinBackstage leaves with BackstageAccessLost; durable call stays open.
+            using (var harness = new LivestreamClientHarness())
+            {
+                await harness.ConnectUserAsync("viewer-1", "conn-1");
+                var call = harness.ApplyJoinCallResponse("livestream", "call-stop-live-viewer", backstage: false);
+                harness.RtcSession.ActiveCall = call;
+                harness.RtcSession.CallState = CallingState.Joined;
+
+                CallLeaveReason? observedReason = null;
+                var endedRaised = false;
+                call.Ended += () => endedRaised = true;
+                harness.Client.CallLeft += (_, reason) => observedReason = reason;
+
+                await call.StopLiveAsync();
+
+                Assert.That(harness.RtcSession.CallState, Is.EqualTo(CallingState.Left),
+                    "StopLiveAsync returning backstage=true must leave a local user without JoinBackstage.");
+                Assert.That(harness.Client.ActiveCall, Is.Null,
+                    "ActiveCall must be cleared after StopLiveAsync backstage ejection.");
+                Assert.That(observedReason, Is.EqualTo(CallLeaveReason.BackstageAccessLost),
+                    "StopLiveAsync backstage ejection must report CallLeaveReason.BackstageAccessLost.");
+                Assert.That(call.EndedAt, Is.Null,
+                    "StopLiveAsync must not set EndedAt on the durable call.");
+                Assert.That(endedRaised, Is.False,
+                    "StopLiveAsync must not synthesize IStreamCall.Ended.");
+            }
+
+            // Host with JoinBackstage stays joined; durable call stays open.
+            using (var harness = new LivestreamClientHarness())
+            {
+                await harness.ConnectUserAsync("host-1", "conn-2");
+                var call = harness.ApplyJoinCallResponse(
+                    "livestream",
+                    "call-stop-live-host",
+                    backstage: false,
+                    ownCapabilities: new List<OwnCapabilityInternalEnumDTO>
+                    {
+                        OwnCapabilityInternalEnumDTO.Join_Backstage
+                    });
+                harness.RtcSession.ActiveCall = call;
+                harness.RtcSession.CallState = CallingState.Joined;
+
+                var leftCount = 0;
+                var endedRaised = false;
+                call.Ended += () => endedRaised = true;
+                harness.Client.CallLeft += (_, _) => leftCount++;
+
+                await call.StopLiveAsync();
+
+                Assert.That(harness.RtcSession.CallState, Is.EqualTo(CallingState.Joined),
+                    "StopLiveAsync must keep a host with JoinBackstage joined.");
+                Assert.That(harness.Client.ActiveCall, Is.SameAs(call),
+                    "Host ActiveCall must remain set after StopLiveAsync.");
+                Assert.That(leftCount, Is.EqualTo(0),
+                    "Host with JoinBackstage must not receive CallLeft after StopLiveAsync.");
+                Assert.That(call.Backstage, Is.True,
+                    "StopLiveAsync must update Backstage to true.");
+                Assert.That(call.EndedAt, Is.Null,
+                    "StopLiveAsync must not set EndedAt on the durable call.");
+                Assert.That(endedRaised, Is.False,
+                    "StopLiveAsync must not synthesize IStreamCall.Ended.");
+            }
+        }
+
+        [Test]
+        public void When_call_session_ended_event_arrives_expect_ended_at_unset_and_backstage_viewer_leaves_with_backstage_access_lost()
+        {
+            var sessionEndedAt = new DateTimeOffset(2026, 12, 31, 14, 0, 0, TimeSpan.Zero);
+
+            // 1. Viewer without JoinBackstage on a call that is now backstage leaves with BackstageAccessLost; call stays open.
+            using (var harness = new LivestreamClientHarness())
+            {
+                var call = harness.CreateCachedCall("livestream", "call-session-ended-viewer", backstage: false);
+                harness.RtcSession.ActiveCall = call;
+                harness.RtcSession.CallState = CallingState.Joined;
+
+                var leftReasons = new List<CallLeaveReason>();
+                var endedRaised = false;
+                IStreamCall activeDuringLeft = call;
+                call.Ended += () => endedRaised = true;
+                harness.Client.CallLeft += (_, reason) =>
+                {
+                    activeDuringLeft = harness.Client.ActiveCall;
+                    leftReasons.Add(reason);
+                };
+
+                harness.EnqueueCallSessionEndedEvent("livestream", "call-session-ended-viewer",
+                    backstage: true, callEndedAt: null, sessionEndedAt: sessionEndedAt);
+                harness.Client.Update();
+
+                Assert.That(leftReasons, Is.EqualTo(new[] { CallLeaveReason.BackstageAccessLost }),
+                    "call.session_ended with backstage=true must leave a viewer without JoinBackstage using BackstageAccessLost.");
+                Assert.That(activeDuringLeft, Is.Null,
+                    "ActiveCall must be cleared before CallLeft fires on session-ended backstage ejection.");
+                Assert.That(call.EndedAt, Is.Null,
+                    "call.session_ended must not set call.EndedAt on an open durable call.");
+                Assert.That(endedRaised, Is.False,
+                    "call.session_ended must not synthesize IStreamCall.Ended.");
+                Assert.That(call.Session?.EndedAt, Is.EqualTo(sessionEndedAt),
+                    "call.session_ended must still update call.Session.EndedAt.");
+            }
+
+            // 2. Host with JoinBackstage on a backstage call stays joined and call remains open.
+            using (var harness = new LivestreamClientHarness())
+            {
+                var call = harness.ApplyJoinCallResponse(
+                    "livestream",
+                    "call-session-ended-host",
+                    backstage: false,
+                    ownCapabilities: new List<OwnCapabilityInternalEnumDTO>
+                    {
+                        OwnCapabilityInternalEnumDTO.Join_Backstage
+                    });
+                harness.RtcSession.ActiveCall = call;
+                harness.RtcSession.CallState = CallingState.Joined;
+
+                var leftCount = 0;
+                var endedRaised = false;
+                call.Ended += () => endedRaised = true;
+                harness.Client.CallLeft += (_, _) => leftCount++;
+
+                harness.EnqueueCallSessionEndedEvent("livestream", "call-session-ended-host",
+                    backstage: true, callEndedAt: null, sessionEndedAt: sessionEndedAt);
+                harness.Client.Update();
+
+                Assert.That(harness.RtcSession.CallState, Is.EqualTo(CallingState.Joined),
+                    "Host with JoinBackstage must stay joined on coordinator call.session_ended.");
+                Assert.That(harness.Client.ActiveCall, Is.SameAs(call),
+                    "Host ActiveCall must remain set on coordinator call.session_ended.");
+                Assert.That(leftCount, Is.EqualTo(0),
+                    "Host with JoinBackstage must not receive CallLeft on coordinator call.session_ended.");
+                Assert.That(call.EndedAt, Is.Null,
+                    "call.session_ended must not set call.EndedAt for the host.");
+                Assert.That(endedRaised, Is.False,
+                    "call.session_ended must not synthesize IStreamCall.Ended for the host.");
+            }
+
+            // 3. Open non-backstage call receiving call.session_ended does not set EndedAt or fire Ended.
+            using (var harness = new LivestreamClientHarness())
+            {
+                var call = harness.CreateCachedCall("default", "call-session-ended-open", backstage: false);
+                harness.RtcSession.ActiveCall = call;
+                harness.RtcSession.CallState = CallingState.Joined;
+
+                var endedRaised = false;
+                call.Ended += () => endedRaised = true;
+
+                harness.EnqueueCallSessionEndedEvent("default", "call-session-ended-open",
+                    backstage: false, callEndedAt: null, sessionEndedAt: sessionEndedAt);
+                harness.Client.Update();
+
+                Assert.That(call.EndedAt, Is.Null,
+                    "call.session_ended on a non-backstage open call must leave call.EndedAt null.");
+                Assert.That(endedRaised, Is.False,
+                    "call.session_ended on a non-backstage open call must not synthesize IStreamCall.Ended.");
+                Assert.That(call.Session?.EndedAt, Is.EqualTo(sessionEndedAt),
+                    "call.session_ended must still apply call.Session.EndedAt.");
+            }
         }
 
         [Test]
@@ -3633,14 +3868,15 @@ namespace StreamVideo.Tests.Editor
             }
 
             public StreamCall ApplyJoinCallResponse(string callType, string callId, bool backstage,
-                DateTimeOffset? endedAt = null, DateTimeOffset createdAt = default, bool created = false)
+                DateTimeOffset? endedAt = null, DateTimeOffset createdAt = default, bool created = false,
+                List<OwnCapabilityInternalEnumDTO> ownCapabilities = null)
             {
                 var dto = new JoinCallResponseInternalDTO
                 {
                     Call = CreateCallDto(callType, callId, backstage, endedAt: endedAt, createdAt: createdAt),
                     Created = created,
                     Members = new List<MemberResponseInternalDTO>(),
-                    OwnCapabilities = new List<OwnCapabilityInternalEnumDTO>()
+                    OwnCapabilities = ownCapabilities ?? new List<OwnCapabilityInternalEnumDTO>()
                 };
                 return _cache.TryCreateOrUpdate(dto);
             }
@@ -3684,6 +3920,26 @@ namespace StreamVideo.Tests.Editor
                     Type = CoordinatorEventType.CallEnded,
                     CallCid = $"{callType}:{callId}",
                     Call = CreateCallDto(callType, callId, backstage: true, endedAt: endedAt, createdAt: createdAt)
+                };
+                _wsMessages.Enqueue(Encoding.UTF8.GetBytes(_serializer.Serialize(dto)));
+            }
+
+            public void EnqueueCallSessionEndedEvent(string callType, string callId, bool backstage,
+                DateTimeOffset? callEndedAt = null, DateTimeOffset? sessionEndedAt = null)
+            {
+                var callDto = CreateCallDto(callType, callId, backstage, endedAt: callEndedAt);
+                if (callDto.Session != null)
+                {
+                    callDto.Session.EndedAt = sessionEndedAt;
+                }
+
+                var dto = new CallSessionEndedEventInternalDTO
+                {
+                    Type = CoordinatorEventType.CallSessionEnded,
+                    CallCid = $"{callType}:{callId}",
+                    SessionId = callDto.Session?.Id ?? $"session-{callId}",
+                    CreatedAt = sessionEndedAt ?? DateTimeOffset.UtcNow,
+                    Call = callDto
                 };
                 _wsMessages.Enqueue(Encoding.UTF8.GetBytes(_serializer.Serialize(dto)));
             }
@@ -3940,6 +4196,21 @@ namespace StreamVideo.Tests.Editor
                         Recordings = _listRecordingsResponse
                     };
                     return Task.FromResult(new HttpResponse(true, 200, _serializer.Serialize(recordingsResponse)));
+                }
+
+                if (method == HttpMethodType.Post &&
+                    segments.Length == 5 &&
+                    segments[0] == "video" &&
+                    segments[1] == "call" &&
+                    segments[4] == "stop_live")
+                {
+                    var callType = segments[2];
+                    var callId = segments[3];
+                    var stopLiveResponse = new StopLiveResponseInternalDTO
+                    {
+                        Call = CreateCallDto(callType, callId, backstage: true)
+                    };
+                    return Task.FromResult(new HttpResponse(true, 200, _serializer.Serialize(stopLiveResponse)));
                 }
 
                 return Task.FromResult(new HttpResponse(true, 200, "{}"));

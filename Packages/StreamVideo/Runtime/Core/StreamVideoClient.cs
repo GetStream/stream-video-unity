@@ -73,12 +73,54 @@ namespace StreamVideo.Core
     /// </summary>
     public enum CallLeaveReason
     {
-        Unknown,
-        UserLeft,
-        CallEndedByServer,
-        Kicked,
-        ConnectionFailed,
-        ClientDisconnected,
+        /// <summary>
+        /// The leave reason was unspecified or not recognized by this SDK version.
+        /// </summary>
+        Unknown = 0,
+
+        /// <summary>
+        /// The local user left the call via <see cref="IStreamCall.LeaveAsync"/>.
+        /// </summary>
+        UserLeft = 1,
+
+        /// <summary>
+        /// The durable call was ended by the server (for example via <see cref="IStreamCall.EndAsync"/>,
+        /// a coordinator <c>call.ended</c> event, or an SFU <c>Ended</c> reason). Does not include
+        /// live-stop, session-end, or backstage ejection leaves.
+        /// </summary>
+        CallEndedByServer = 2,
+
+        /// <summary>
+        /// The local user was kicked or removed from the call by the server.
+        /// </summary>
+        Kicked = 3,
+
+        /// <summary>
+        /// The call was left because the media connection failed and could not recover.
+        /// </summary>
+        ConnectionFailed = 4,
+
+        /// <summary>
+        /// The call was left because the client disconnected or was disposed.
+        /// </summary>
+        ClientDisconnected = 5,
+
+        /// <summary>
+        /// The SFU ended the local user's participation because the livestream stopped going live.
+        /// The durable call itself may remain open and rejoinable.
+        /// </summary>
+        LiveEnded = 6,
+
+        /// <summary>
+        /// The SFU ended the current call session. The durable call itself may remain open and rejoinable.
+        /// </summary>
+        SessionEnded = 7,
+
+        /// <summary>
+        /// The call returned to backstage and the local user lacked <see cref="OwnCapability.JoinBackstage"/>
+        /// permission to remain joined. The durable call itself may remain open and rejoinable.
+        /// </summary>
+        BackstageAccessLost = 8,
     }
 
     public delegate void CallHandler(IStreamCall call);
@@ -1227,9 +1269,7 @@ namespace StreamVideo.Core
 
                 var leaveInvalidationToken = InvalidateWatchOnLeave(call);
 
-                var stopReason = leaveReason == CallLeaveReason.CallEndedByServer
-                    ? "Call ended by server"
-                    : "User is leaving the call";
+                var stopReason = GetStopReasonText(leaveReason);
                 try
                 {
                     await InternalLowLevelClient.RtcSession.StopAsync(stopReason, leaveReason);
@@ -2402,7 +2442,33 @@ namespace StreamVideo.Core
                 return;
             }
 
-            LeaveCallAsync(call, CallLeaveReason.CallEndedByServer).LogIfFailed();
+            LeaveCallAsync(call, CallLeaveReason.BackstageAccessLost).LogIfFailed();
+        }
+
+        internal static string GetStopReasonText(CallLeaveReason leaveReason)
+        {
+            switch (leaveReason)
+            {
+                case CallLeaveReason.UserLeft:
+                    return "User is leaving the call";
+                case CallLeaveReason.CallEndedByServer:
+                    return "Call ended by server";
+                case CallLeaveReason.Kicked:
+                    return "User was kicked from the call";
+                case CallLeaveReason.ConnectionFailed:
+                    return "Call connection failed";
+                case CallLeaveReason.ClientDisconnected:
+                    return "Client disconnected";
+                case CallLeaveReason.LiveEnded:
+                    return "Live ended";
+                case CallLeaveReason.SessionEnded:
+                    return "Call session ended";
+                case CallLeaveReason.BackstageAccessLost:
+                    return "User lost backstage access";
+                case CallLeaveReason.Unknown:
+                default:
+                    return "Unknown";
+            }
         }
 
         private static GoLiveRequestInternalDTO ToGoLiveRequest(GoLiveOptions options)

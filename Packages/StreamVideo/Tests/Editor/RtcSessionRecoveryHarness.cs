@@ -429,6 +429,12 @@ namespace StreamVideo.Tests.Editor
             });
         }
 
+        public TaskCompletionSource<bool> BlockNextDisconnect()
+        {
+            _blockedDisconnectGate = new TaskCompletionSource<bool>();
+            return _blockedDisconnectGate;
+        }
+
         /// <param name="socket">Socket that receives the event. Defaults to <see cref="CurrentSocket"/>.</param>
         public void EnqueueEvent(SfuEvent sfuEvent, FakeSfuSocketClient socket = null)
         {
@@ -541,6 +547,7 @@ namespace StreamVideo.Tests.Editor
         private int _stalledUpdateMuteStatesLeft;
         private int _stalledSetPublisherLeft;
         private bool _respondNextWithReconnectedFalse;
+        private TaskCompletionSource<bool> _blockedDisconnectGate;
 
         private bool IsBrokenEdge(Uri uri)
         {
@@ -632,8 +639,21 @@ namespace StreamVideo.Tests.Editor
                 _connectionTokenRegistration.Dispose();
                 WasCleanlyDisconnected = true;
                 LastCloseReason = closeMessage;
+                var gate = _owner._blockedDisconnectGate;
+                if (gate != null)
+                {
+                    _owner._blockedDisconnectGate = null;
+                    return CompleteDisconnectAfterGateAsync(gate);
+                }
+
                 IsConnected = false;
                 return Task.CompletedTask;
+            }
+
+            private async Task CompleteDisconnectAfterGateAsync(TaskCompletionSource<bool> gate)
+            {
+                await gate.Task;
+                IsConnected = false;
             }
 
             public void Send(byte[] data) => _owner.HandleClientPayload(this, data);
@@ -911,6 +931,28 @@ namespace StreamVideo.Tests.Editor
                 ["type"] = CoordinatorEventType.CallEnded,
                 ["call_cid"] = callCid,
                 ["call"] = BuildCallDto(callType, callId)
+            };
+
+            _wsInbound.Enqueue(Encoding.UTF8.GetBytes(_serializer.Serialize(payload)));
+            _schedulePump?.Invoke();
+        }
+
+        public void SendCallUpdatedEvent(string callCid, bool backstage, DateTimeOffset? endedAt = null)
+        {
+            var separator = callCid.IndexOf(':');
+            var callType = separator > 0 ? callCid.Substring(0, separator) : "default";
+            var callId = separator > 0 ? callCid.Substring(separator + 1) : callCid;
+
+            var callDto = BuildCallDto(callType, callId);
+            callDto.Backstage = backstage;
+            callDto.EndedAt = endedAt;
+
+            var payload = new Dictionary<string, object>
+            {
+                ["type"] = CoordinatorEventType.CallUpdated,
+                ["call_cid"] = callCid,
+                ["call"] = callDto,
+                ["capabilities_by_role"] = new Dictionary<string, List<string>>()
             };
 
             _wsInbound.Enqueue(Encoding.UTF8.GetBytes(_serializer.Serialize(payload)));

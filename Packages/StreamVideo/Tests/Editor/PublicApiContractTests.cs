@@ -659,6 +659,71 @@ namespace StreamVideo.Tests.Editor
                 "ActiveCall must point to the newly joined call after re-entrant join from IStreamCall.Ended.");
         }
 
+        [Test]
+        public void When_inspecting_call_leave_reason_enum_expect_pinned_values_and_handler_signature()
+        {
+            Assert.That((int)CallLeaveReason.Unknown, Is.EqualTo(0),
+                "CallLeaveReason.Unknown must stay pinned to 0.");
+            Assert.That((int)CallLeaveReason.UserLeft, Is.EqualTo(1),
+                "CallLeaveReason.UserLeft must stay pinned to 1.");
+            Assert.That((int)CallLeaveReason.CallEndedByServer, Is.EqualTo(2),
+                "CallLeaveReason.CallEndedByServer must stay pinned to 2.");
+            Assert.That((int)CallLeaveReason.Kicked, Is.EqualTo(3),
+                "CallLeaveReason.Kicked must stay pinned to 3.");
+            Assert.That((int)CallLeaveReason.ConnectionFailed, Is.EqualTo(4),
+                "CallLeaveReason.ConnectionFailed must stay pinned to 4.");
+            Assert.That((int)CallLeaveReason.ClientDisconnected, Is.EqualTo(5),
+                "CallLeaveReason.ClientDisconnected must stay pinned to 5.");
+            Assert.That((int)CallLeaveReason.LiveEnded, Is.EqualTo(6),
+                "CallLeaveReason.LiveEnded must be appended at 6.");
+            Assert.That((int)CallLeaveReason.SessionEnded, Is.EqualTo(7),
+                "CallLeaveReason.SessionEnded must be appended at 7.");
+            Assert.That((int)CallLeaveReason.BackstageAccessLost, Is.EqualTo(8),
+                "CallLeaveReason.BackstageAccessLost must be appended at 8.");
+            Assert.That(Enum.GetValues(typeof(CallLeaveReason)).Length, Is.EqualTo(9),
+                "CallLeaveReason enum snapshot must be updated if members are added.");
+
+            var invokeMethod = typeof(CallLeftHandler).GetMethod("Invoke");
+            Assert.That(invokeMethod, Is.Not.Null, "CallLeftHandler must expose Invoke.");
+            Assert.That(invokeMethod.ReturnType, Is.EqualTo(typeof(void)),
+                "CallLeftHandler must return void.");
+            var parameters = invokeMethod.GetParameters();
+            Assert.That(parameters.Length, Is.EqualTo(2),
+                "CallLeftHandler must keep its two-parameter signature.");
+            Assert.That(parameters[0].ParameterType, Is.EqualTo(typeof(IStreamCall)),
+                "CallLeftHandler first parameter must remain IStreamCall.");
+            Assert.That(parameters[1].ParameterType, Is.EqualTo(typeof(CallLeaveReason)),
+                "CallLeftHandler second parameter must remain CallLeaveReason.");
+        }
+
+        [Test]
+        public void When_mapping_stop_reason_text_expect_distinct_strings_and_non_user_leaves_not_labeled_as_user_leave()
+        {
+            var userLeftText = StreamVideoClient.GetStopReasonText(CallLeaveReason.UserLeft);
+            var serverEndedText = StreamVideoClient.GetStopReasonText(CallLeaveReason.CallEndedByServer);
+
+            Assert.That(userLeftText, Is.EqualTo("User is leaving the call"),
+                "UserLeft stop reason must preserve the existing user-leave log string.");
+            Assert.That(serverEndedText, Is.EqualTo("Call ended by server"),
+                "CallEndedByServer stop reason must preserve the existing server-end log string.");
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (CallLeaveReason reason in Enum.GetValues(typeof(CallLeaveReason)))
+            {
+                var text = StreamVideoClient.GetStopReasonText(reason);
+                Assert.That(string.IsNullOrWhiteSpace(text), Is.False,
+                    $"Stop reason text for {reason} must not be empty.");
+                Assert.That(seen.Add(text), Is.True,
+                    $"Stop reason text '{text}' for {reason} must be distinct.");
+
+                if (reason != CallLeaveReason.UserLeft)
+                {
+                    Assert.That(text, Is.Not.EqualTo(userLeftText),
+                        $"Non-user leave reason {reason} must not be labeled as a user leave.");
+                }
+            }
+        }
+
         [UnityTest]
         public IEnumerator When_leaving_for_each_reason_expect_matching_call_leave_reason()
             => When_leaving_for_each_reason_expect_matching_call_leave_reason_Async().RunAsIEnumerator();
@@ -693,7 +758,75 @@ namespace StreamVideo.Tests.Editor
                     "SFU CallEnded with Ended must propagate CallLeaveReason.CallEndedByServer.");
             }
 
-            // 3. ConnectionFailed via SFU Error with Disconnect strategy
+            // 3. LiveEnded via SFU CallEndedReason.LiveEnded
+            using (var harness = new RtcSessionRecoveryHarness())
+            {
+                var call = await harness.ConnectAndJoinAsync("call-sfu-live-ended");
+                CallLeaveReason? reason = null;
+                var endedRaised = false;
+                call.Ended += () => endedRaised = true;
+                harness.Client.CallLeft += (_, r) => reason = r;
+
+                harness.Sfu.SendCallEnded(CallEndedReason.LiveEnded);
+                await harness.SettleAsync();
+
+                Assert.That(reason, Is.EqualTo(CallLeaveReason.LiveEnded),
+                    "SFU CallEnded with LiveEnded must propagate CallLeaveReason.LiveEnded.");
+                Assert.That(call.EndedAt, Is.Null,
+                    "SFU LiveEnded must not set EndedAt on the durable call.");
+                Assert.That(endedRaised, Is.False,
+                    "SFU LiveEnded must not synthesize IStreamCall.Ended.");
+            }
+
+            // 4. SessionEnded via SFU CallEndedReason.SessionEnded
+            using (var harness = new RtcSessionRecoveryHarness())
+            {
+                var call = await harness.ConnectAndJoinAsync("call-sfu-session-ended");
+                CallLeaveReason? reason = null;
+                var endedRaised = false;
+                call.Ended += () => endedRaised = true;
+                harness.Client.CallLeft += (_, r) => reason = r;
+
+                harness.Sfu.SendCallEnded(CallEndedReason.SessionEnded);
+                await harness.SettleAsync();
+
+                Assert.That(reason, Is.EqualTo(CallLeaveReason.SessionEnded),
+                    "SFU CallEnded with SessionEnded must propagate CallLeaveReason.SessionEnded.");
+                Assert.That(call.EndedAt, Is.Null,
+                    "SFU SessionEnded must not set EndedAt on the durable call.");
+                Assert.That(endedRaised, Is.False,
+                    "SFU SessionEnded must not synthesize IStreamCall.Ended.");
+            }
+
+            // 5. Unknown via SFU CallEndedReason.Unspecified
+            using (var harness = new RtcSessionRecoveryHarness())
+            {
+                await harness.ConnectAndJoinAsync("call-sfu-unspecified");
+                CallLeaveReason? reason = null;
+                harness.Client.CallLeft += (_, r) => reason = r;
+
+                harness.Sfu.SendCallEnded(CallEndedReason.Unspecified);
+                await harness.SettleAsync();
+
+                Assert.That(reason, Is.EqualTo(CallLeaveReason.Unknown),
+                    "SFU CallEnded with Unspecified must map to CallLeaveReason.Unknown.");
+            }
+
+            // 6. Unknown via unrecognized future SFU CallEndedReason value
+            using (var harness = new RtcSessionRecoveryHarness())
+            {
+                await harness.ConnectAndJoinAsync("call-sfu-future");
+                CallLeaveReason? reason = null;
+                harness.Client.CallLeft += (_, r) => reason = r;
+
+                harness.Sfu.SendCallEnded((CallEndedReason)999);
+                await harness.SettleAsync();
+
+                Assert.That(reason, Is.EqualTo(CallLeaveReason.Unknown),
+                    "Unrecognized future SFU CallEndedReason values must map to CallLeaveReason.Unknown.");
+            }
+
+            // 7. ConnectionFailed via SFU Error with Disconnect strategy
             using (var harness = new RtcSessionRecoveryHarness())
             {
                 await harness.ConnectAndJoinAsync("call-conn-failed");
@@ -707,7 +840,7 @@ namespace StreamVideo.Tests.Editor
                     "SFU disconnect error must propagate CallLeaveReason.ConnectionFailed.");
             }
 
-            // 4. ClientDisconnected via DisconnectAsync
+            // 8. ClientDisconnected via DisconnectAsync
             using (var harness = new RtcSessionRecoveryHarness())
             {
                 var joinedCall = await harness.ConnectAndJoinAsync("call-client-dc");
@@ -728,6 +861,161 @@ namespace StreamVideo.Tests.Editor
                     "DisconnectAsync while in a call must propagate CallLeaveReason.ClientDisconnected.");
                 Assert.Throws<InvalidOperationException>(() => joinedCall.LeaveAsync(),
                     "Active call handle must be invalidated once DisconnectAsync finishes.");
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator When_competing_teardown_causes_race_expect_first_reason_wins_and_call_left_fires_once()
+            => When_competing_teardown_causes_race_expect_first_reason_wins_and_call_left_fires_once_Async()
+                .RunAsIEnumerator();
+
+        private async Task When_competing_teardown_causes_race_expect_first_reason_wins_and_call_left_fires_once_Async()
+        {
+            // (a) User LeaveAsync starts first, then SFU LiveEnded arrives during teardown.
+            using (var harness = new RtcSessionRecoveryHarness())
+            {
+                var call = await harness.ConnectAndJoinAsync("call-race-user-first");
+                var disconnectGate = harness.Sfu.BlockNextDisconnect();
+
+                var leavingCount = 0;
+                var leftReasons = new List<CallLeaveReason>();
+                IStreamCall activeDuringLeaving = null;
+                IStreamCall activeDuringLeft = call;
+
+                harness.Client.CallLeaving += _ =>
+                {
+                    leavingCount++;
+                    activeDuringLeaving = harness.Client.ActiveCall;
+                };
+                harness.Client.CallLeft += (_, r) =>
+                {
+                    activeDuringLeft = harness.Client.ActiveCall;
+                    leftReasons.Add(r);
+                };
+
+                var leaveTask = call.LeaveAsync();
+                Assert.That(leavingCount, Is.EqualTo(1),
+                    "CallLeaving must fire when user LeaveAsync starts teardown.");
+                Assert.That(leftReasons.Count, Is.EqualTo(0),
+                    "CallLeft must wait until teardown finishes.");
+
+                harness.Sfu.SendCallEnded(CallEndedReason.LiveEnded);
+                await harness.SettleAsync();
+
+                disconnectGate.TrySetResult(true);
+                await leaveTask;
+                await harness.SettleAsync();
+
+                Assert.That(leavingCount, Is.EqualTo(1),
+                    "Competing SFU LiveEnded during user leave must not fire CallLeaving twice.");
+                Assert.That(activeDuringLeaving, Is.SameAs(call),
+                    "ActiveCall must remain accessible during CallLeaving.");
+                Assert.That(activeDuringLeft, Is.Null,
+                    "ActiveCall must be cleared before CallLeft fires.");
+                Assert.That(leftReasons, Is.EqualTo(new[] { CallLeaveReason.UserLeft }),
+                    "User-initiated LeaveAsync reason must not be overwritten by a racing SFU LiveEnded.");
+            }
+
+            // (b) SFU LiveEnded starts first, then backstage call.updated and LeaveAsync arrive during teardown.
+            using (var harness = new RtcSessionRecoveryHarness())
+            {
+                var call = await harness.ConnectAndJoinAsync("call-race-sfu-first");
+                var disconnectGate = harness.Sfu.BlockNextDisconnect();
+
+                var leavingCount = 0;
+                var leftReasons = new List<CallLeaveReason>();
+                IStreamCall activeDuringLeaving = null;
+                IStreamCall activeDuringLeft = call;
+
+                harness.Client.CallLeaving += _ =>
+                {
+                    leavingCount++;
+                    activeDuringLeaving = harness.Client.ActiveCall;
+                };
+                harness.Client.CallLeft += (_, r) =>
+                {
+                    activeDuringLeft = harness.Client.ActiveCall;
+                    leftReasons.Add(r);
+                };
+
+                harness.Sfu.SendCallEnded(CallEndedReason.LiveEnded);
+                await harness.SettleAsync();
+
+                Assert.That(leavingCount, Is.EqualTo(1),
+                    "CallLeaving must fire when SFU LiveEnded starts teardown.");
+                Assert.That(leftReasons.Count, Is.EqualTo(0),
+                    "CallLeft must wait until teardown finishes.");
+
+                harness.Coordinator.SendCallUpdatedEvent(call.Cid, backstage: true);
+                var competingLeaveTask = call.LeaveAsync();
+                await harness.SettleAsync();
+
+                disconnectGate.TrySetResult(true);
+                await competingLeaveTask;
+                await harness.SettleAsync();
+
+                Assert.That(leavingCount, Is.EqualTo(1),
+                    "Competing backstage update and LeaveAsync must not fire CallLeaving twice.");
+                Assert.That(activeDuringLeaving, Is.SameAs(call),
+                    "ActiveCall must remain accessible during CallLeaving.");
+                Assert.That(activeDuringLeft, Is.Null,
+                    "ActiveCall must be cleared before CallLeft fires.");
+                Assert.That(leftReasons, Is.EqualTo(new[] { CallLeaveReason.LiveEnded }),
+                    "First accepted SFU LiveEnded reason must win and emit CallLeft exactly once.");
+            }
+
+            // (c) Backstage call.updated starts first, then SFU LiveEnded arrives during teardown.
+            using (var harness = new RtcSessionRecoveryHarness())
+            {
+                var call = await harness.ConnectAndJoinAsync("call-race-backstage-first");
+                var disconnectGate = harness.Sfu.BlockNextDisconnect();
+
+                var leavingCount = 0;
+                var endedRaised = false;
+                var leftReasons = new List<CallLeaveReason>();
+                IStreamCall activeDuringLeaving = null;
+                IStreamCall activeDuringLeft = call;
+
+                call.Ended += () => endedRaised = true;
+                harness.Client.CallLeaving += _ =>
+                {
+                    leavingCount++;
+                    activeDuringLeaving = harness.Client.ActiveCall;
+                };
+                harness.Client.CallLeft += (_, r) =>
+                {
+                    activeDuringLeft = harness.Client.ActiveCall;
+                    leftReasons.Add(r);
+                };
+
+                harness.Coordinator.SendCallUpdatedEvent(call.Cid, backstage: true);
+                await harness.SettleAsync();
+
+                Assert.That(leavingCount, Is.EqualTo(1),
+                    "CallLeaving must fire when backstage ejection starts teardown.");
+                Assert.That(leftReasons.Count, Is.EqualTo(0),
+                    "CallLeft must wait until teardown finishes.");
+
+                harness.Sfu.SendCallEnded(CallEndedReason.LiveEnded);
+                await harness.SettleAsync();
+
+                disconnectGate.TrySetResult(true);
+                await harness.SettleAsync();
+
+                Assert.That(leavingCount, Is.EqualTo(1),
+                    "Competing SFU LiveEnded after backstage ejection must not fire CallLeaving twice.");
+                Assert.That(activeDuringLeaving, Is.SameAs(call),
+                    "ActiveCall must remain accessible during CallLeaving.");
+                Assert.That(activeDuringLeft, Is.Null,
+                    "ActiveCall must be cleared before CallLeft fires.");
+                Assert.That(leftReasons, Is.EqualTo(new[] { CallLeaveReason.BackstageAccessLost }),
+                    "First accepted BackstageAccessLost reason must win and emit CallLeft exactly once.");
+                Assert.That(harness.Sfu.CurrentSocket.LastCloseReason, Is.EqualTo("User lost backstage access"),
+                    "Backstage leave must pass its dedicated stop-reason string rather than user-leave text.");
+                Assert.That(call.EndedAt, Is.Null,
+                    "Backstage ejection must not set EndedAt on the durable call.");
+                Assert.That(endedRaised, Is.False,
+                    "Backstage ejection must not synthesize IStreamCall.Ended.");
             }
         }
 

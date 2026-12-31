@@ -4816,7 +4816,7 @@ namespace StreamVideo.Core.LowLevelClient
         {
             _sfuTracer?.Trace(PeerConnectionTraceKey.CallEnded, callEndedEvent);
 
-            if (CallState == CallingState.Left)
+            if (CallState == CallingState.Leaving || CallState == CallingState.Left)
             {
                 return;
             }
@@ -4830,14 +4830,17 @@ namespace StreamVideo.Core.LowLevelClient
         {
             switch (reason)
             {
+                case CallEndedReason.Ended:
+                    return CallLeaveReason.CallEndedByServer;
+                case CallEndedReason.LiveEnded:
+                    return CallLeaveReason.LiveEnded;
+                case CallEndedReason.SessionEnded:
+                    return CallLeaveReason.SessionEnded;
                 case CallEndedReason.Kicked:
                     return CallLeaveReason.Kicked;
-                case CallEndedReason.Ended:
-                case CallEndedReason.LiveEnded:
-                case CallEndedReason.SessionEnded:
                 case CallEndedReason.Unspecified:
                 default:
-                    return CallLeaveReason.CallEndedByServer;
+                    return CallLeaveReason.Unknown;
             }
         }
 

@@ -5,40 +5,40 @@ using StreamVideo.Core.Models;
 namespace StreamVideo.Core.QueryBuilders.Filters.CallMembers
 {
     /// <summary>
-    /// Filter by <see cref="CallMember.UserId"/>
+    /// Filter by <see cref="CallMember.UserId"/> (<c>user_id</c>).
     /// </summary>
     public sealed class CallMemberFieldId : BaseFieldToFilter
     {
-        public override string FieldName => "id";
+        public override string FieldName => "user_id";
 
         /// <summary>
-        /// Return only members where <see cref="CallMember.UserId"/> is EQUAL to provided member Id
+        /// Return only members where <see cref="CallMember.UserId"/> is EQUAL to the provided user ID.
         /// </summary>
         public FieldFilterRule EqualsTo(string userId) => InternalEqualsTo(userId);
         
         /// <summary>
-        /// Return only members where <see cref="CallMember.UserId"/> is EQUAL to provided member
+        /// Return only members where <see cref="CallMember.UserId"/> is EQUAL to the provided member's user ID.
         /// </summary>
-        public FieldFilterRule EqualsTo(Models.CallMember member) => InternalEqualsTo(member.UserId);
+        public FieldFilterRule EqualsTo(CallMember member) => InternalEqualsTo(member.UserId);
 
         /// <summary>
-        /// Return only members where <see cref="CallMember.UserId"/> is EQUAL to ANY of provided member Id
+        /// Return only members where <see cref="CallMember.UserId"/> is EQUAL to ANY of the provided user IDs.
         /// </summary>
         public FieldFilterRule In(IEnumerable<string> userIds) => InternalIn(userIds);
         
         /// <summary>
-        /// Return only members where <see cref="CallMember.UserId"/> is EQUAL to ANY of provided member Id
+        /// Return only members where <see cref="CallMember.UserId"/> is EQUAL to ANY of the provided user IDs.
         /// </summary>
         public FieldFilterRule In(params string[] userIds) => InternalIn(userIds);
 
         /// <summary>
-        /// Return only members where <see cref="CallMember.UserId"/> is EQUAL to ANY of the provided member Id
+        /// Return only members where <see cref="CallMember.UserId"/> is EQUAL to ANY of the provided members' user IDs.
         /// </summary>
         public FieldFilterRule In(IEnumerable<CallMember> members)
             => InternalIn(members.Select(_ => _.UserId));
 
         /// <summary>
-        /// Return only members where <see cref="CallMember.UserId"/> is EQUAL to ANY of the provided member Id
+        /// Return only members where <see cref="CallMember.UserId"/> is EQUAL to ANY of the provided members' user IDs.
         /// </summary>
         public FieldFilterRule In(params CallMember[] members)
             => InternalIn(members.Select(_ => _.UserId));

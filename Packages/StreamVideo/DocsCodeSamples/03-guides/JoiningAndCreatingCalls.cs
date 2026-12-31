@@ -65,8 +65,8 @@ namespace StreamVideoDocsCodeSamples._03_guides
                 CallMemberFilter.Role.EqualsTo("admin"),
                 CallMemberFilter.Custom("tag").EqualsTo("vip")
             };
-            var sort = CallMemberSort.OrderByDescending(CallMemberSortField.LastActive)
-                .ThenByAscending(CallMemberSortField.CustomField("field"));
+            var sort = CallMemberSort.OrderByDescending(CallMemberSortField.CreatedAt)
+                .ThenByAscending(CallMemberSortField.UserId);
             var result = await streamCall.QueryMembersAsync(filters, sort, limit: 25);
 
             var members = result.Members;

@@ -3,23 +3,22 @@
 namespace StreamVideo.Core.QueryBuilders.Filters
 {
     /// <summary>
-    /// Query filter operator type
+    /// Query filter operator type. Numeric values are pinned for binary/serialization compatibility;
+    /// values 2 and 3 are intentionally reserved after removing field-wrapped logical operators.
     /// </summary>
     public enum QueryOperatorType
     {
-        Exists,
-        Contains,
-        And,
-        Or,
-        Equals,
-        NotEquals,
-        GreaterThan,
-        GreaterThanOrEquals,
-        LessThan,
-        LessThanOrEquals,
-        In,
-        NotIn,
-        Autocomplete,
+        Exists = 0,
+        Contains = 1,
+        Equals = 4,
+        NotEquals = 5,
+        GreaterThan = 6,
+        GreaterThanOrEquals = 7,
+        LessThan = 8,
+        LessThanOrEquals = 9,
+        In = 10,
+        NotIn = 11,
+        Autocomplete = 12,
     }
     
     /// <summary>
@@ -33,8 +32,6 @@ namespace StreamVideo.Core.QueryBuilders.Filters
             {
                 case QueryOperatorType.Exists: return "$exists";
                 case QueryOperatorType.Contains: return "$contains";
-                case QueryOperatorType.And: return "$and";
-                case QueryOperatorType.Or: return "$or";
                 case QueryOperatorType.Equals: return "$eq";
                 case QueryOperatorType.NotEquals: return "$neq";
                 case QueryOperatorType.GreaterThan: return "$gt";

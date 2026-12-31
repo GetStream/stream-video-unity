@@ -1,9 +1,10 @@
-﻿using StreamVideo.Core.StatefulModels;
+﻿using StreamVideo.Core.Models;
+using StreamVideo.Core.StatefulModels;
 
 namespace StreamVideo.Core.QueryBuilders.Sort
 {
     /// <summary>
-    /// Sort object for <see cref="IStreamVideoUser"/> query: <see cref="IStreamCall.QueryMembersAsync"/>
+    /// Sort object for <see cref="CallMember"/> query: <see cref="IStreamCall.QueryMembersAsync"/>
     /// </summary>
     public sealed class CallMemberSort : QuerySortBase<CallMemberSort, CallMemberSortField>
     {

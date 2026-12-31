@@ -9,7 +9,7 @@ namespace StreamVideo.Core.QueryBuilders.Filters.Calls
     /// </summary>
     public sealed class CallFieldUpdatedAt : BaseFieldToFilter
     {
-        public override string FieldName => "update_at";
+        public override string FieldName => "updated_at";
 
         /// <summary>
         /// Return only calls where <see cref="IStreamCall.UpdatedAt"/> is EQUAL to the provided one

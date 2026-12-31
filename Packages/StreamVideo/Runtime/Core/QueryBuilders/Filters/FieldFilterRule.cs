@@ -79,6 +79,13 @@ namespace StreamVideo.Core.QueryBuilders.Filters
                 }
             );
 
+        /// <summary>
+        /// Builds the <c>filter_conditions</c> payload from <paramref name="filters"/>.
+        /// Rules targeting the same field with different operators are merged into a single operator dictionary
+        /// (for example, <c>$gt</c> and <c>$lt</c> range bounds on one field). When multiple rules target the
+        /// same field with the same operator key, last-write-wins applies and the later value overwrites the
+        /// earlier one without throwing.
+        /// </summary>
         internal static Dictionary<string, object> BuildFilterConditions(IEnumerable<IFieldFilterRule> filters)
         {
             if (filters == null)

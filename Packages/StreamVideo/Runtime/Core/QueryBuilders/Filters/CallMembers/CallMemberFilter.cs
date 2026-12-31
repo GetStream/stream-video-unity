@@ -9,7 +9,12 @@ namespace StreamVideo.Core.QueryBuilders.Filters.CallMembers
     public static class CallMemberFilter
     {
         /// <inheritdoc cref="CallMemberFieldId"/>
-        public static CallMemberFieldId Id { get; } = new CallMemberFieldId();
+        public static CallMemberFieldId UserId { get; } = new CallMemberFieldId();
+
+        /// <summary>
+        /// Compatibility alias for <see cref="UserId"/>. Filter by <see cref="CallMember.UserId"/> (<c>user_id</c>).
+        /// </summary>
+        public static CallMemberFieldId Id => UserId;
 
         /// <inheritdoc cref="CallMemberFieldRole"/>
         public static CallMemberFieldRole Role { get; } = new CallMemberFieldRole();

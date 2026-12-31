@@ -1,8 +1,10 @@
 #if STREAM_TESTS_ENABLED
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NSubstitute;
 using NUnit.Framework;
@@ -125,20 +127,25 @@ namespace StreamVideo.Tests.Editor
         {
             var ts = new DateTimeOffset(2026, 12, 31, 12, 0, 0, TimeSpan.Zero);
 
-            var callUpdated = JObject.Parse(SerializeFilterConditions(CallFilter.UpdatedAt.GreaterThanOrEquals(ts)));
+            var callUpdated = ParseJsonPreservingStrings(
+                SerializeFilterConditions(CallFilter.UpdatedAt.GreaterThanOrEquals(ts)));
             Assert.That(callUpdated.ContainsKey("updated_at"), Is.True,
                 "CallFilter.UpdatedAt must emit updated_at.");
             Assert.That(callUpdated.ContainsKey("update_at"), Is.False,
                 "CallFilter.UpdatedAt must not emit typo update_at.");
+            Assert.That(callUpdated["updated_at"]["$gte"].Type, Is.EqualTo(JTokenType.String),
+                "CallFilter.UpdatedAt must serialize the timestamp as a JSON string.");
             Assert.That(callUpdated["updated_at"]["$gte"].Value<string>(), Is.EqualTo("2026-12-31T12:00:00.000+00:00"),
                 "CallFilter.UpdatedAt must serialize the RFC3339 timestamp under $gte.");
 
-            var memberUpdated = JObject.Parse(
+            var memberUpdated = ParseJsonPreservingStrings(
                 SerializeFilterConditions(CallMemberFilter.UpdatedAt.GreaterThanOrEquals(ts)));
             Assert.That(memberUpdated.ContainsKey("updated_at"), Is.True,
                 "CallMemberFilter.UpdatedAt must emit updated_at.");
             Assert.That(memberUpdated.ContainsKey("update_at"), Is.False,
                 "CallMemberFilter.UpdatedAt must not emit typo update_at.");
+            Assert.That(memberUpdated["updated_at"]["$gte"].Type, Is.EqualTo(JTokenType.String),
+                "CallMemberFilter.UpdatedAt must serialize the timestamp as a JSON string.");
             Assert.That(memberUpdated["updated_at"]["$gte"].Value<string>(),
                 Is.EqualTo("2026-12-31T12:00:00.000+00:00"),
                 "CallMemberFilter.UpdatedAt must serialize the RFC3339 timestamp under $gte.");
@@ -290,9 +297,13 @@ namespace StreamVideo.Tests.Editor
             var mergedJson = SerializeFilterConditions(
                 CallFilter.UpdatedAt.GreaterThan(t1),
                 CallFilter.UpdatedAt.LessThan(t2));
-            var merged = JObject.Parse(mergedJson);
+            var merged = ParseJsonPreservingStrings(mergedJson);
+            Assert.That(merged["updated_at"]["$gt"].Type, Is.EqualTo(JTokenType.String),
+                "Different operators on the same field must serialize $gt as a JSON string.");
             Assert.That(merged["updated_at"]["$gt"].Value<string>(), Is.EqualTo("2026-12-30T00:00:00.000+00:00"),
                 "Different operators on the same field must preserve $gt.");
+            Assert.That(merged["updated_at"]["$lt"].Type, Is.EqualTo(JTokenType.String),
+                "Different operators on the same field must serialize $lt as a JSON string.");
             Assert.That(merged["updated_at"]["$lt"].Value<string>(), Is.EqualTo("2026-12-31T00:00:00.000+00:00"),
                 "Different operators on the same field must merge $lt alongside $gt.");
 
@@ -307,6 +318,15 @@ namespace StreamVideo.Tests.Editor
         {
             var conditions = FieldFilterRule.BuildFilterConditions(rules);
             return _serializer.Serialize(conditions);
+        }
+
+        private static JObject ParseJsonPreservingStrings(string json)
+        {
+            using (var stringReader = new StringReader(json))
+            using (var jsonReader = new JsonTextReader(stringReader) { DateParseHandling = DateParseHandling.None })
+            {
+                return JObject.Load(jsonReader);
+            }
         }
 
         private static CallMember CreateCallMember(string userId, bool includeUser)

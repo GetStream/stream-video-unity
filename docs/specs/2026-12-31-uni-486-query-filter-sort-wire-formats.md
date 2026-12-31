@@ -414,7 +414,7 @@ Sources: `README.md` and `Packages/StreamVideo/package.json` on `e9261312`, insp
   - **Work:** Push is **not** required by this spec unless the user asks. When a PR exists, use GitHub Actions EditMode on the branch. Do not run local Unity tests unless asked.
   - **Dependencies:** T02–T09.
   - **Done when:** CI EditMode is green, or failures are fixed.
-  - **Verify:** `python3 ~/.cursor/scripts/ci-digest.py <pr-or-run-id>` if CI was run. If no PR yet, mark unverified.
+  - **Verify:** Inspect any GitHub Actions CI failures directly and fix before proceeding. If no PR yet, mark unverified.
 
 ---
 

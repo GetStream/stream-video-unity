@@ -882,6 +882,36 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_capture_only_call_has_advancing_capture_without_playback_expect_watchdog_does_not_false_restart()
+        {
+            _client.EnableMobilePauseForTests();
+            PublishMicrophone(CallingState.Joined);
+            _session.SetNativeAudioPlaybackOpenForTests(false);
+            _session.UseHealthCounters = true;
+            _session.FramesPlayed = 0;
+            _session.CaptureAttached = true;
+            _session.CaptureCallbacks = 10;
+
+            var now = Time.unscaledTime;
+            _client.OnApplicationPause(false);
+            Assert.That(_session.RestartCalls, Is.EqualTo(1),
+                "Resume restarts capture once when playback was never opened.");
+
+            now += 1.1f;
+            _session.CaptureCallbacks = 15;
+            _client.UpdateAudioDeviceRecovery(now);
+
+            now += 0.6f;
+            _session.CaptureCallbacks = 30;
+            _client.UpdateAudioDeviceRecovery(now);
+
+            Assert.That(_session.RestartCalls, Is.EqualTo(1),
+                "A healthy capture-only call without open playback must not trigger false playout-stall restarts.");
+            Assert.That(_client.AudioDeviceCheckPending, Is.False,
+                "The watchdog check completes once expected capture callbacks advance.");
+        }
+
+        [Test]
         public void When_late_fmod_clobber_happens_during_delayed_foreground_check_expect_restart_triggered()
         {
             var now = ResumeWithFramesPlayed(100);

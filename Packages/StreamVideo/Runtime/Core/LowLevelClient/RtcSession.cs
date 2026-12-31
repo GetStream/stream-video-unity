@@ -1867,10 +1867,10 @@ namespace StreamVideo.Core.LowLevelClient
         /// True while native playback or native microphone capture for the current call is active.
         /// </summary>
         internal bool HasActiveNativeAudio =>
-            (HasNativePlaybackForThisCall() && !_audioPlaybackSuspended)
-            || (HasPublisherAudioTrackForResume()
-                && IsPublisherAudioPublished
-                && _activeAudioRecordingDevice.IsValid);
+            IsNativeAudioPlaybackExpected || IsNativeAudioCaptureExpected;
+
+        internal bool IsNativeAudioPlaybackExpected =>
+            HasNativePlaybackForThisCall() && !_audioPlaybackSuspended;
 
         internal bool IsNativeAudioCaptureExpected =>
             HasPublisherAudioTrackForResume()

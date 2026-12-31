@@ -495,6 +495,7 @@ namespace StreamVideo.Core
             }
 
             var sessionClobbered = rtcSession.HasActiveNativeAudio && !IsIosAudioSessionReadyForWebRTC();
+            var expectPlayback = !hasFullHealthCounters || rtcSession.IsNativeAudioPlaybackExpected;
             var expectCapture = hasFullHealthCounters && rtcSession.IsNativeAudioCaptureExpected;
 
             if (!_audioDeviceCheckBaseline.HasValue)
@@ -506,7 +507,7 @@ namespace StreamVideo.Core
                 return;
             }
 
-            var playoutHealthy = framesPlayed > _audioDeviceCheckBaseline.Value;
+            var playoutHealthy = !expectPlayback || framesPlayed > _audioDeviceCheckBaseline.Value;
             var captureHealthy = !expectCapture ||
                 (captureAttached &&
                  _audioDeviceCheckCaptureBaseline.HasValue &&
@@ -646,8 +647,9 @@ namespace StreamVideo.Core
                 // Read native recovery coordinator status BEFORE consuming legacy flags so
                 // foreground reconciliation joins any in-flight native recovery and avoids
                 // tearing down audio that already recovered cleanly in the background.
+                RtcSession.NativeAudioRecoveryStatus nativeStatus = default;
                 var hasNativeStatus = hasActiveNativeAudio &&
-                    rtcSession.TryGetNativeAudioRecoveryStatus(out var nativeStatus);
+                    rtcSession.TryGetNativeAudioRecoveryStatus(out nativeStatus);
                 var restartRequested = ConsumeIosAudioDeviceRestartRequest();
                 var interruptedWhileBackgrounded = ConsumeIosAudioInterruptionPending();
 

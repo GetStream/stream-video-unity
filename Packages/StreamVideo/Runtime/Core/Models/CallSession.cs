@@ -215,9 +215,12 @@ namespace StreamVideo.Core.Models
 
             StreamVideoCallParticipant participant;
             var publishedMediaChanged = false;
+            var joinedAtChanged = false;
             if (!string.IsNullOrEmpty(dto.SessionId) && cache.CallParticipants.TryGet(dto.SessionId, out participant))
             {
+                var previousJoinedAt = participant.JoinedAt;
                 publishedMediaChanged = participant.UpdateFromSfu(dto);
+                joinedAtChanged = participant.JoinedAt != previousJoinedAt;
             }
             else
             {
@@ -231,7 +234,7 @@ namespace StreamVideo.Core.Models
                 return false;
             }
 
-            return publishedMediaChanged;
+            return publishedMediaChanged || joinedAtChanged;
         }
 
         /// <summary>
@@ -271,7 +274,12 @@ namespace StreamVideo.Core.Models
                 participant = _participants.Find(p => p.SessionId == sessionId);
             }
 
-            if (participant != null && !participant.IsLocalParticipant && _participants.Remove(participant))
+            if (participant != null && participant.IsLocalParticipant)
+            {
+                return;
+            }
+
+            if (participant != null && _participants.Remove(participant))
             {
                 ParticipantRemoved?.Invoke(sessionId, participantLeft.Participant.UserId);
                 cache.CallParticipants.TryRemove(sessionId);
@@ -287,11 +295,30 @@ namespace StreamVideo.Core.Models
                 participantCountsUpdated.ParticipantsCountByRole, callingState);
         }
 
-        internal void UpdateFromCoordinator(
+        internal bool UpdateFromCoordinator(
             InternalDTO.Events.CallSessionParticipantJoinedEventInternalDTO participantJoined, ICache cache,
             LowLevelClient.CallingState callingState)
         {
-            var participant = cache.TryCreateOrUpdate(participantJoined.Participant);
+            var participantDto = participantJoined?.Participant;
+            if (participantDto == null || string.IsNullOrEmpty(participantDto.UserSessionId))
+            {
+                return false;
+            }
+
+            var sessionId = participantDto.UserSessionId;
+            DateTimeOffset? previousJoinedAt = null;
+            var hadExistingParticipant = false;
+            if (cache.CallParticipants.TryGet(sessionId, out var existingParticipant))
+            {
+                hadExistingParticipant = true;
+                previousJoinedAt = existingParticipant.JoinedAt;
+            }
+
+            var participant = cache.TryCreateOrUpdate(participantDto);
+            if (participant == null)
+            {
+                return false;
+            }
 
             var isNew = !_participants.Contains(participant);
             if (isNew)
@@ -299,14 +326,9 @@ namespace StreamVideo.Core.Models
                 _participants.Add(participant);
             }
 
-            var role = participantJoined.Participant.Role;
-            if (_participantsCountByRole.ContainsKey(role))
+            if (!string.IsNullOrEmpty(participantDto.Role))
             {
-                _participantsCountByRole[role]++;
-            }
-            else
-            {
-                _participantsCountByRole[role] = 1;
+                IncrementRoleCount(participantDto.Role);
             }
 
             var anonymousCount = ParticipantCount != null ? (int)ParticipantCount.Anonymous : 0;
@@ -315,7 +337,10 @@ namespace StreamVideo.Core.Models
             if (isNew)
             {
                 ParticipantAdded?.Invoke(participant);
+                return false;
             }
+
+            return hadExistingParticipant && participant.JoinedAt != previousJoinedAt;
         }
 
         //StreamTODO: double-check this logic
@@ -323,18 +348,30 @@ namespace StreamVideo.Core.Models
             InternalDTO.Events.CallSessionParticipantLeftEventInternalDTO participantLeft, ICache cache,
             LowLevelClient.CallingState callingState)
         {
-            var participant = cache.TryCreateOrUpdate(participantLeft.Participant);
-            var wasRemoved = _participants.Remove(participant);
-
-            var role = participantLeft.Participant.Role;
-            if (_participantsCountByRole.ContainsKey(role))
+            var participantDto = participantLeft?.Participant;
+            if (participantDto == null || string.IsNullOrEmpty(participantDto.UserSessionId))
             {
-                _participantsCountByRole[role] = Math.Max(0, _participantsCountByRole[role] - 1);
+                return;
+            }
 
-                if (_participantsCountByRole[role] == 0)
-                {
-                    _participantsCountByRole.Remove(role);
-                }
+            var sessionId = participantDto.UserSessionId;
+            StreamVideoCallParticipant participant = null;
+            if (cache?.CallParticipants == null || !cache.CallParticipants.TryGet(sessionId, out participant))
+            {
+                participant = _participants.Find(p => p.SessionId == sessionId);
+            }
+
+            if (participant != null && participant.IsLocalParticipant)
+            {
+                return;
+            }
+
+            var wasRemoved = participant != null && _participants.Remove(participant);
+
+            var role = !string.IsNullOrEmpty(participantDto.Role) ? participantDto.Role : participant?.Role;
+            if (!string.IsNullOrEmpty(role))
+            {
+                DecrementRoleCount(role);
             }
 
             var anonymousCount = ParticipantCount != null ? (int)ParticipantCount.Anonymous : 0;
@@ -342,14 +379,49 @@ namespace StreamVideo.Core.Models
 
             if (wasRemoved)
             {
-                ParticipantRemoved?.Invoke(participant.SessionId, participant.UserId);
+                var userId = !string.IsNullOrEmpty(participant.UserId)
+                    ? participant.UserId
+                    : participantDto.User?.Id;
+                ParticipantRemoved?.Invoke(sessionId, userId);
             }
+
+            cache?.CallParticipants?.TryRemove(sessionId);
         }
 
         private readonly Dictionary<string, DateTimeOffset> _acceptedBy = new Dictionary<string, DateTimeOffset>();
         private readonly List<StreamVideoCallParticipant> _participants = new List<StreamVideoCallParticipant>();
         private readonly Dictionary<string, int> _participantsCountByRole = new Dictionary<string, int>();
         private readonly Dictionary<string, DateTimeOffset> _rejectedBy = new Dictionary<string, DateTimeOffset>();
+
+        private void IncrementRoleCount(string role)
+        {
+            if (_participantsCountByRole.TryGetValue(role, out var currentCount))
+            {
+                _participantsCountByRole[role] = currentCount + 1;
+            }
+            else
+            {
+                _participantsCountByRole[role] = 1;
+            }
+        }
+
+        private void DecrementRoleCount(string role)
+        {
+            if (!_participantsCountByRole.TryGetValue(role, out var currentCount))
+            {
+                return;
+            }
+
+            var nextCount = Math.Max(0, currentCount - 1);
+            if (nextCount == 0)
+            {
+                _participantsCountByRole.Remove(role);
+            }
+            else
+            {
+                _participantsCountByRole[role] = nextCount;
+            }
+        }
 
         /// <summary>
         /// Updates the ParticipantCount based on session data (used when NOT connected to SFU)

@@ -77,6 +77,11 @@ namespace StreamVideo.Core.StatefulModels
         /// </summary>
         bool IsDominantSpeaker { get; }
         
+        /// <summary>
+        /// Unique identifier of the user for this participant.
+        /// Together with <see cref="Name"/>, this is the primary always-available identity field even when
+        /// <see cref="User"/> is <c>null</c> for SFU-only participants.
+        /// </summary>
         string UserId { get; }
         
         /// <summary>
@@ -84,12 +89,24 @@ namespace StreamVideo.Core.StatefulModels
         /// A single user can join a call through multiple devices therefore a single call can have multiple participants with the same <see cref="UserId"/>.
         /// </summary>
         string SessionId { get; }
+
+        /// <summary>
+        /// Display name of this participant, populated from SFU updates or hydrated from <see cref="User"/>.
+        /// Together with <see cref="UserId"/>, this is the primary always-available identity field even when
+        /// <see cref="User"/> is <c>null</c> for SFU-only participants.
+        /// </summary>
         string Name { get; }
         
         /// <summary>
         /// Is this the participant from this device
         /// </summary>
         bool IsLocalParticipant { get; }
+
+        /// <summary>
+        /// Full user profile for this participant, or <c>null</c> for SFU-only participants whose user profile has
+        /// not yet been cached or received from the coordinator. Use <see cref="UserId"/> and <see cref="Name"/>
+        /// for always-available participant identity.
+        /// </summary>
         IStreamVideoUser User { get; }
 
         /// <summary>
@@ -106,7 +123,12 @@ namespace StreamVideo.Core.StatefulModels
         /// Null until that stream arrives. Playback is independent of <see cref="AudioTrack"/>.
         /// </summary>
         StreamScreenShareAudioTrack ScreenShareAudioTrack { get; }
-        DateTimeOffset JoinedAt { get; }
+
+        /// <summary>
+        /// Timestamp when this participant joined the call, or <c>null</c> if the server has not provided a join
+        /// timestamp (for example, an SFU participant update that omits <c>joined_at</c>).
+        /// </summary>
+        DateTimeOffset? JoinedAt { get; }
         float AudioLevel { get; }
         bool IsSpeaking { get; }
         ConnectionQuality ConnectionQuality { get; }

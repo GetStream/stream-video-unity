@@ -44,7 +44,17 @@ namespace StreamVideo.Core
             if (x.IsAudioEnabled && !y.IsAudioEnabled) return -1;
             if (!x.IsAudioEnabled && y.IsAudioEnabled) return 1;
 
-            return x.JoinedAt.CompareTo(y.JoinedAt); // Earlier joiners first
+            var xJoinedAt = x.JoinedAt;
+            var yJoinedAt = y.JoinedAt;
+
+            if (xJoinedAt.HasValue)
+            {
+                return yJoinedAt.HasValue
+                    ? xJoinedAt.Value.CompareTo(yJoinedAt.Value) // Earlier joiners first
+                    : -1; // Non-null before null
+            }
+
+            return yJoinedAt.HasValue ? 1 : 0; // Null after non-null; two nulls equal
         }
     }
 }

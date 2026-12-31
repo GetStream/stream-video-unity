@@ -90,6 +90,24 @@ namespace Unity.WebRTC
         HardwareEncoderError
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct AudioRecoveryStatusSnapshot
+    {
+        public ulong ownerGeneration;
+        public ulong interruptionSequence;
+        public ulong desiredStateRevision;
+        public int state;
+        public int failureReason;
+        public byte verifiedDirections;
+        public byte requestedDirections;
+        public byte attemptsUsed;
+        public byte completedInBackground;
+        public uint reserved;
+        public ulong playoutDelta;
+        public ulong captureDelta;
+        public ulong lastTransitionElapsedMs;
+    }
+
     /// <summary>
     /// Represents an error returned from a WebRTC operation.
     /// </summary>
@@ -1165,6 +1183,68 @@ namespace Unity.WebRTC
             Context.UnmuteAudioPlayback();
         }
 
+        public static void GetAudioHealthStats(
+            out ulong playoutFrames,
+            out ulong targetCaptureCallbacks,
+            out ulong captureTargetToken,
+            out bool playbackOpen,
+            out bool captureAttached)
+        {
+            Context.GetAudioHealthStats(
+                out playoutFrames,
+                out targetCaptureCallbacks,
+                out captureTargetToken,
+                out playbackOpen,
+                out captureAttached);
+        }
+
+        public static ulong AcquireAudioRecoveryOwner(
+            bool backgroundAudioEligible,
+            bool mixWithOthersRequested,
+            int outputRoute,
+            bool capturePermissionGranted,
+            bool captureDeviceValid)
+        {
+            return Context.AcquireAudioRecoveryOwner(
+                backgroundAudioEligible,
+                mixWithOthersRequested,
+                outputRoute,
+                capturePermissionGranted,
+                captureDeviceValid);
+        }
+
+        public static ulong ReleaseAudioRecoveryOwner()
+        {
+            return Context.ReleaseAudioRecoveryOwner();
+        }
+
+        public static void UpdateAudioRecoveryPolicy(
+            bool backgroundAudioEligible,
+            bool mixWithOthersRequested,
+            int outputRoute,
+            bool capturePermissionGranted,
+            bool captureDeviceValid,
+            bool managedAudioSuspended)
+        {
+            Context.UpdateAudioRecoveryPolicy(
+                backgroundAudioEligible,
+                mixWithOthersRequested,
+                outputRoute,
+                capturePermissionGranted,
+                captureDeviceValid,
+                managedAudioSuspended);
+        }
+
+        public static AudioRecoveryStatusSnapshot GetAudioRecoveryStatus()
+        {
+            return Context.GetAudioRecoveryStatus();
+        }
+
+        public static AudioRecoveryStatusSnapshot TriggerForegroundAudioReconcile(bool forceIfSessionUnhealthy)
+        {
+            return Context.TriggerForegroundAudioReconcile(forceIfSessionUnhealthy);
+        }
+
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX
         public static int GetCaptureDeviceCount()
         {
@@ -1957,6 +2037,46 @@ namespace Unity.WebRTC
 
         [DllImport(WebRTC.Lib)]
         public static extern void GetAudioPlayoutStats(IntPtr context, out ulong framesMixed, out double totalEnergy);
+
+        [DllImport(WebRTC.Lib)]
+        public static extern void GetAudioHealthStats(
+            IntPtr context,
+            out ulong playoutFrames,
+            out ulong targetCaptureCallbacks,
+            out ulong captureTargetToken,
+            [MarshalAs(UnmanagedType.U1)] out bool playbackOpen,
+            [MarshalAs(UnmanagedType.U1)] out bool captureAttached);
+
+        [DllImport(WebRTC.Lib)]
+        public static extern ulong AcquireAudioRecoveryOwner(
+            IntPtr context,
+            [MarshalAs(UnmanagedType.U1)] bool backgroundAudioEligible,
+            [MarshalAs(UnmanagedType.U1)] bool mixWithOthersRequested,
+            int outputRoute,
+            [MarshalAs(UnmanagedType.U1)] bool capturePermissionGranted,
+            [MarshalAs(UnmanagedType.U1)] bool captureDeviceValid);
+
+        [DllImport(WebRTC.Lib)]
+        public static extern ulong ReleaseAudioRecoveryOwner(IntPtr context);
+
+        [DllImport(WebRTC.Lib)]
+        public static extern void UpdateAudioRecoveryPolicy(
+            IntPtr context,
+            [MarshalAs(UnmanagedType.U1)] bool backgroundAudioEligible,
+            [MarshalAs(UnmanagedType.U1)] bool mixWithOthersRequested,
+            int outputRoute,
+            [MarshalAs(UnmanagedType.U1)] bool capturePermissionGranted,
+            [MarshalAs(UnmanagedType.U1)] bool captureDeviceValid,
+            [MarshalAs(UnmanagedType.U1)] bool managedAudioSuspended);
+
+        [DllImport(WebRTC.Lib)]
+        public static extern void GetAudioRecoveryStatus(IntPtr context, out AudioRecoveryStatusSnapshot status);
+
+        [DllImport(WebRTC.Lib)]
+        public static extern void TriggerForegroundAudioReconcile(
+            IntPtr context,
+            [MarshalAs(UnmanagedType.U1)] bool forceIfSessionUnhealthy,
+            out AudioRecoveryStatusSnapshot status);
 
         [DllImport(WebRTC.Lib)]
         public static extern void SetAudioProcessingModule(IntPtr context, bool enabled, bool echoCancellationEnabled, bool autoGainEnabled, bool noiseSuppressionEnabled, int noiseSuppressionLevel);

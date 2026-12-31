@@ -879,6 +879,82 @@ namespace StreamVideo.Tests.Editor
         }
 
         [Test]
+        public void When_repeated_coordinator_participant_joined_omits_role_expect_preserved_role_not_double_counted()
+        {
+            var call = CreateJoinedCall();
+
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-repeat-host",
+                    Role = "host",
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "u-repeat-host",
+                        Name = "Host",
+                    },
+                },
+            }, _cache);
+
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-repeat-host",
+                    Role = null,
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "u-repeat-host",
+                        Name = "Host Renamed",
+                    },
+                },
+            }, _cache);
+
+            call.UpdateFromCoordinator(new CallSessionParticipantJoinedEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-repeat-host",
+                    Role = string.Empty,
+                    User = new UserResponseInternalDTO
+                    {
+                        Id = "u-repeat-host",
+                        Name = "Host Final",
+                    },
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole.TryGetValue("host", out var hostCount) && hostCount == 1,
+                Is.True,
+                "Repeated Coordinator ParticipantJoined omitting Role must not re-increment the participant's preserved Role.");
+            Assert.That(call.Session.ParticipantCount.Total, Is.EqualTo(1u),
+                "ParticipantCount.Total must remain 1 after repeated Coordinator ParticipantJoined payloads omitting Role.");
+            Assert.That(call.Participants.Single().Name, Is.EqualTo("Host Final"),
+                "Repeated Coordinator ParticipantJoined must still update non-empty User profile fields.");
+
+            call.UpdateFromCoordinator(new CallSessionParticipantLeftEventInternalDTO
+            {
+                CallCid = call.Cid,
+                Participant = new CallParticipantResponseInternalDTO
+                {
+                    UserSessionId = "s-repeat-host",
+                    Role = null,
+                },
+            }, _cache);
+
+            Assert.That(call.Session.ParticipantsCountByRole, Is.Empty,
+                "Single Coordinator ParticipantLeft omitting Role must decrement the preserved host role back to 0.");
+            Assert.That(call.Participants, Is.Empty,
+                "Participant must be removed from Call.Participants after leaving.");
+            Assert.That(call.Session.ParticipantCount.Total, Is.EqualTo(0u),
+                "ParticipantCount.Total must drop to 0 with no participants remaining.");
+        }
+
+        [Test]
         public void When_coordinator_participant_left_omits_role_expect_preserved_role_count_decremented_and_participant_removed()
         {
             var call = CreateJoinedCall();

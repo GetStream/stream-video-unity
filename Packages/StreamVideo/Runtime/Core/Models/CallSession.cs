@@ -326,10 +326,9 @@ namespace StreamVideo.Core.Models
                 _participants.Add(participant);
             }
 
-            var role = !string.IsNullOrEmpty(participantDto.Role) ? participantDto.Role : participant.Role;
-            if (!string.IsNullOrEmpty(role))
+            if (!string.IsNullOrEmpty(participantDto.Role))
             {
-                IncrementRoleCount(role);
+                IncrementRoleCount(participantDto.Role);
             }
 
             var anonymousCount = ParticipantCount != null ? (int)ParticipantCount.Anonymous : 0;

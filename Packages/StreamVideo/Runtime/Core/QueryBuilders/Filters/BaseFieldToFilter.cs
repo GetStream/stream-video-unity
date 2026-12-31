@@ -87,5 +87,17 @@ namespace StreamVideo.Core.QueryBuilders.Filters
         
         protected FieldFilterRule InternalContains(string value)
             => new FieldFilterRule(FieldName, QueryOperatorType.Contains, value);
+
+        internal static string NormalizeCustomFieldName(string customFieldName)
+        {
+            if (string.IsNullOrEmpty(customFieldName))
+            {
+                return customFieldName;
+            }
+
+            return customFieldName.StartsWith("custom.", StringComparison.Ordinal)
+                ? customFieldName
+                : "custom." + customFieldName;
+        }
     }
 }

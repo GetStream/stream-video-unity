@@ -8,7 +8,7 @@ namespace StreamVideo.Core.QueryBuilders.Filters.CallMembers
     /// </summary>
     public sealed class CallMemberFieldUpdatedAt : BaseFieldToFilter
     {
-        public override string FieldName => "update_at";
+        public override string FieldName => "updated_at";
 
         /// <summary>
         /// Return only members where <see cref="CallMember.UpdatedAt"/> is EQUAL to the provided one

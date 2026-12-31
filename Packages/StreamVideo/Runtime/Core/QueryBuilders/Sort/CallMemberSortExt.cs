@@ -9,7 +9,7 @@ namespace StreamVideo.Core.QueryBuilders.Sort
     public static class CallMemberSortExt
     {
         /// <summary>
-        /// Sort in descending order meaning from highest to lowest value of the specified field
+        /// Sort in ascending order meaning from lowest to highest value of the specified field
         /// </summary>
         /// <param name="fieldName">Field name to sort by</param>
         public static CallMemberSort ThenByAscending(this CallMemberSort sort, CallMemberSortField fieldName)

@@ -14,21 +14,21 @@ namespace StreamVideo.Core.QueryBuilders.Filters.Calls
         public CallFieldCustom(string customFieldName)
         {
             //StreamAsserts.AssertNotNullOrEmpty(customFieldName, nameof(customFieldName));
-            FieldName = customFieldName;
+            FieldName = NormalizeCustomFieldName(customFieldName);
         }
 
         /// <summary>
-        /// Return only calls where <see cref="IStreamCall"/> custom field has value EQUAL to the provided one
+        /// Return only calls where <see cref="IStreamCall"/> custom field has a value EQUAL to the provided one.
         /// </summary>
         public FieldFilterRule EqualsTo(string value) => InternalEqualsTo(value);
         
         /// <summary>
-        /// Return only calls where <see cref="IStreamCall"/> custom field has value EQUAL to ANY of provided channel Id.
+        /// Return only calls where <see cref="IStreamCall"/> custom field has a value EQUAL to ANY of the provided values.
         /// </summary>
         public FieldFilterRule In(IEnumerable<string> values) => InternalIn(values);
         
         /// <summary>
-        /// Return only calls where <see cref="IStreamCall"/> custom field has value EQUAL to ANY of provided channel Id.
+        /// Return only calls where <see cref="IStreamCall"/> custom field has a value EQUAL to ANY of the provided values.
         /// </summary>
         public FieldFilterRule In(params string[] values) => InternalIn(values);
     }

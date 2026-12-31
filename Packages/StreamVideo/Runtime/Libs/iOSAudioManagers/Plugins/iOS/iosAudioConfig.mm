@@ -1,17 +1,70 @@
 #ifndef STREAM_IOS_AUDIO_UNIT_TEST
 #import <AVFoundation/AVFoundation.h>
+#import <UIKit/UIKit.h>
 #endif
+#import <dlfcn.h>
 #import <stdint.h>
 #import <stdlib.h>
 #import <string.h>
 #import <sys/sysctl.h>
 #import <time.h>
+#include <atomic>
+#include <mutex>
 
 // Single source of truth for AVAudioSession. The native WebRTC plugin (miniaudio)
 // is told not to touch the session. Configures PlayAndRecord + VideoChat (-> VPIO
 // HW AEC/NS/AGC, loudspeaker default) on call start; deactivates on call end.
-// Also installs (once) observers for interruption-ended and media-services-reset
-// to reapply the session while a call is still in progress.
+// Also installs (once) observers for interruption, media-services-reset, route change,
+// and UIApplication background/foreground lifecycle, forwarding events into the
+// WebRTC native AudioRecoveryRegistry without caching raw Context or track pointers.
+
+static std::recursive_mutex s_streamSessionMutex;
+static std::atomic<bool> s_streamAppInBackground { false };
+
+// Matches unity::webrtc::AudioSessionConfigureResult.
+static const int32_t kStreamSessionConfigureSucceeded = 0;
+static const int32_t kStreamSessionConfigureTransientFailure = 1;
+static const int32_t kStreamSessionConfigureActivationDenied = 2;
+
+typedef int32_t (*StreamSessionConfigureCbFn)(int32_t outputRoute, int32_t mixWithOthersRequested, void* userData);
+typedef int32_t (*StreamSessionHealthCbFn)(void* userData);
+typedef void (*StreamRegisterRecoveryCbsFn)(StreamSessionConfigureCbFn, StreamSessionHealthCbFn, void*);
+typedef void (*StreamClearRecoveryCbsFn)(void);
+typedef void (*StreamNotifyIntFn)(int32_t);
+typedef void (*StreamNotifyVoidFn)(void);
+typedef void (*StreamNotifyRouteFn)(int32_t, int32_t);
+
+struct StreamWebRTCRecoveryBridge {
+    StreamRegisterRecoveryCbsFn registerCallbacks = nullptr;
+    StreamClearRecoveryCbsFn clearCallbacks = nullptr;
+    StreamNotifyIntFn notifyAppBackgrounded = nullptr;
+    StreamNotifyIntFn notifyInterruptionBegan = nullptr;
+    StreamNotifyIntFn notifyInterruptionEnded = nullptr;
+    StreamNotifyVoidFn notifyMediaServicesReset = nullptr;
+    StreamNotifyRouteFn notifyRouteChanged = nullptr;
+};
+
+static const StreamWebRTCRecoveryBridge& StreamGetRecoveryBridge() {
+    static StreamWebRTCRecoveryBridge s_bridge;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        s_bridge.registerCallbacks =
+            (StreamRegisterRecoveryCbsFn)dlsym(RTLD_DEFAULT, "RegisterAudioRecoverySessionCallbacks");
+        s_bridge.clearCallbacks =
+            (StreamClearRecoveryCbsFn)dlsym(RTLD_DEFAULT, "ClearAudioRecoverySessionCallbacks");
+        s_bridge.notifyAppBackgrounded =
+            (StreamNotifyIntFn)dlsym(RTLD_DEFAULT, "NotifyAudioRecoveryAppBackgrounded");
+        s_bridge.notifyInterruptionBegan =
+            (StreamNotifyIntFn)dlsym(RTLD_DEFAULT, "NotifyAudioRecoveryInterruptionBegan");
+        s_bridge.notifyInterruptionEnded =
+            (StreamNotifyIntFn)dlsym(RTLD_DEFAULT, "NotifyAudioRecoveryInterruptionEnded");
+        s_bridge.notifyMediaServicesReset =
+            (StreamNotifyVoidFn)dlsym(RTLD_DEFAULT, "NotifyAudioRecoveryMediaServicesReset");
+        s_bridge.notifyRouteChanged =
+            (StreamNotifyRouteFn)dlsym(RTLD_DEFAULT, "NotifyAudioRecoveryRouteChanged");
+    });
+    return s_bridge;
+}
 
 static BOOL s_streamSessionConfigured = NO;
 
@@ -402,21 +455,34 @@ static BOOL StreamApplyVideoChatCategory() {
     return YES;
 }
 
-static BOOL StreamActivateAudioSession() {
+static BOOL StreamIsActivationDeniedError(NSError *error) {
+    if (error == nil) {
+        return NO;
+    }
+    NSInteger code = error.code;
+    return code == AVAudioSessionErrorCodeInsufficientPriority
+        || code == AVAudioSessionErrorCodeCannotInterruptOthers
+        || code == AVAudioSessionErrorCodeSiriIsRecording
+        || code == AVAudioSessionErrorCodeMissingEntitlement;
+}
+
+static int32_t StreamActivateAudioSessionWithResult() {
     AVAudioSession *audioSession = [AVAudioSession sharedInstance];
     NSError *error = nil;
     BOOL ok = [audioSession setActive:YES error:&error];
     if (!ok || error) {
+        BOOL denied = StreamIsActivationDeniedError(error);
         NSLog(@"[StreamVideo iOS Audio] Failed to activate audio session "
-              "(elapsedMs=%llu gen=%llu ok=%d domain=%@ code=%ld)",
+              "(elapsedMs=%llu gen=%llu ok=%d denied=%d domain=%@ code=%ld)",
               StreamElapsedMs(),
               (unsigned long long)s_streamOwnerGeneration,
               ok ? 1 : 0,
+              denied ? 1 : 0,
               error.domain,
               (long)error.code);
-        return NO;
+        return denied ? kStreamSessionConfigureActivationDenied : kStreamSessionConfigureTransientFailure;
     }
-    return YES;
+    return kStreamSessionConfigureSucceeded;
 }
 
 // VPIO HW AEC needs ~5-10 ms IO buffers to converge. iOS may snap to a larger
@@ -451,11 +517,13 @@ static void StreamRestorePreferredIOParamsIfDrifted(AVAudioSession *audioSession
     }
 }
 
-// Returns YES iff the session ended up VPIO-compatible (PlayAndRecord + VideoChat/VoiceChat)
-// and active. Reads back category, mode, and effective MixWithOthers after activation.
-static BOOL StreamReapplySession() {
+// Returns kStreamSessionConfigureSucceeded iff the session ended up VPIO-compatible
+// (PlayAndRecord + VideoChat/VoiceChat) and active. Distinguishes ActivationDenied
+// (e.g., InsufficientPriority / SiriIsRecording) from transient failures.
+static int32_t StreamReapplySessionWithResult() {
     BOOL categoryOk = StreamApplyVideoChatCategory();
-    BOOL activateOk = StreamActivateAudioSession();
+    int32_t activateResult = StreamActivateAudioSessionWithResult();
+    BOOL activateOk = (activateResult == kStreamSessionConfigureSucceeded);
     // Apply preferred I/O params AFTER activation; otherwise iOS evaluates them
     // against the wrong hardware route and silently drops them.
     StreamApplyPreferredIOParams();
@@ -474,13 +542,14 @@ static BOOL StreamReapplySession() {
         s_streamMixWithOthersEffective = StreamEffectiveMixWithOthers(audioSession);
     }
     NSLog(@"[StreamVideo iOS Audio] ReapplySession: elapsedMs=%llu gen=%llu ok=%d "
-          "categoryOk=%d activateOk=%d reqMix=%d effMix=%d degMix=%d "
+          "categoryOk=%d activateResult=%d bg=%d reqMix=%d effMix=%d degMix=%d "
           "category=%@ mode=%@ sampleRate=%.0f IOBuffer=%.1fms input=%@ output=%@",
           StreamElapsedMs(),
           (unsigned long long)s_streamOwnerGeneration,
           ok ? 1 : 0,
           categoryOk ? 1 : 0,
-          activateOk ? 1 : 0,
+          (int)activateResult,
+          s_streamAppInBackground.load(std::memory_order_acquire) ? 1 : 0,
           s_streamMixWithOthersRequested ? 1 : 0,
           s_streamMixWithOthersEffective ? 1 : 0,
           s_streamMixWithOthersDegraded ? 1 : 0,
@@ -490,7 +559,68 @@ static BOOL StreamReapplySession() {
           audioSession.IOBufferDuration * 1000.0,
           audioSession.currentRoute.inputs.firstObject.portType,
           audioSession.currentRoute.outputs.firstObject.portType);
-    return ok;
+    if (ok) {
+        return kStreamSessionConfigureSucceeded;
+    }
+    return activateResult == kStreamSessionConfigureActivationDenied
+        ? kStreamSessionConfigureActivationDenied
+        : kStreamSessionConfigureTransientFailure;
+}
+
+static BOOL StreamReapplySession() {
+    return StreamReapplySessionWithResult() == kStreamSessionConfigureSucceeded;
+}
+
+static int32_t StreamNativeRecoveryConfigureSessionCallback(
+    int32_t outputRoute, int32_t mixWithOthersRequested, void* /*userData*/) {
+    std::lock_guard<std::recursive_mutex> lock(s_streamSessionMutex);
+    if (!s_streamSessionConfigured) {
+        return kStreamSessionConfigureTransientFailure;
+    }
+    if (outputRoute == kStreamOutputRouteSpeaker ||
+        outputRoute == kStreamOutputRouteEarpiece ||
+        outputRoute == kStreamOutputRouteHeadset) {
+        if (s_streamOutputRoute != outputRoute) {
+            s_streamOutputRoute = outputRoute;
+            s_streamMixWithOthersDegraded = NO;
+        }
+    }
+    BOOL requestedMix = (mixWithOthersRequested != 0);
+    if (s_streamMixWithOthersRequested != requestedMix) {
+        s_streamMixWithOthersRequested = requestedMix;
+        s_streamMixWithOthersDegraded = NO;
+    }
+    int32_t result = StreamReapplySessionWithResult();
+    if (result == kStreamSessionConfigureSucceeded) {
+        s_streamAudioInterrupted = NO;
+        _StreamMaximizeInputGain();
+    }
+    return result;
+}
+
+int _StreamIsAudioSessionReadyForWebRTC();
+
+static int32_t StreamNativeRecoverySessionHealthCallback(void* /*userData*/) {
+    return _StreamIsAudioSessionReadyForWebRTC();
+}
+
+static void StreamEnsureNativeRecoveryBridgeRegistered() {
+    const StreamWebRTCRecoveryBridge& bridge = StreamGetRecoveryBridge();
+    if (bridge.registerCallbacks != nullptr) {
+        bridge.registerCallbacks(
+            &StreamNativeRecoveryConfigureSessionCallback,
+            &StreamNativeRecoverySessionHealthCallback,
+            nullptr);
+    }
+}
+
+static void StreamSnapshotAppStateOnMainThread() {
+#ifndef STREAM_IOS_AUDIO_UNIT_TEST
+    if ([NSThread isMainThread]) {
+        UIApplicationState appState = [UIApplication sharedApplication].applicationState;
+        s_streamAppInBackground.store(appState == UIApplicationStateBackground, std::memory_order_release);
+    }
+#endif
 }
 
 // A suspended app gets the interruption only on resume, and no end follows it.
@@ -506,12 +636,50 @@ static BOOL StreamIsAppWasSuspendedInterruption(NSDictionary *userInfo) {
 #pragma clang diagnostic pop
 }
 
-// Reapplying the session alone cannot restart the duplex unit. Request a device
-// restart on the Unity thread after the notification observers finish.
+// Installs AVAudioSession and UIApplication observers once. Forwards events into
+// the WebRTC native AudioRecoveryRegistry (safe while Unity's player loop is paused)
+// and retains legacy fallback flags if the recovery bridge is absent.
 static void StreamEnsureNotificationObserversInstalled() {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+
+        [center addObserverForName:UIApplicationDidEnterBackgroundNotification
+                            object:nil
+                             queue:[NSOperationQueue mainQueue]
+                        usingBlock:^(NSNotification * _Nonnull /*note*/) {
+            s_streamAppInBackground.store(true, std::memory_order_release);
+            NSLog(@"[StreamVideo iOS Audio] UIApplicationDidEnterBackground (elapsedMs=%llu gen=%llu)",
+                  StreamElapsedMs(), (unsigned long long)s_streamOwnerGeneration);
+            const StreamWebRTCRecoveryBridge& bridge = StreamGetRecoveryBridge();
+            if (bridge.notifyAppBackgrounded != nullptr) {
+                bridge.notifyAppBackgrounded(1);
+            }
+        }];
+
+        [center addObserverForName:UIApplicationWillEnterForegroundNotification
+                            object:nil
+                             queue:[NSOperationQueue mainQueue]
+                        usingBlock:^(NSNotification * _Nonnull /*note*/) {
+            s_streamAppInBackground.store(false, std::memory_order_release);
+            NSLog(@"[StreamVideo iOS Audio] UIApplicationWillEnterForeground (elapsedMs=%llu gen=%llu)",
+                  StreamElapsedMs(), (unsigned long long)s_streamOwnerGeneration);
+            const StreamWebRTCRecoveryBridge& bridge = StreamGetRecoveryBridge();
+            if (bridge.notifyAppBackgrounded != nullptr) {
+                bridge.notifyAppBackgrounded(0);
+            }
+        }];
+
+        [center addObserverForName:UIApplicationDidBecomeActiveNotification
+                            object:nil
+                             queue:[NSOperationQueue mainQueue]
+                        usingBlock:^(NSNotification * _Nonnull /*note*/) {
+            s_streamAppInBackground.store(false, std::memory_order_release);
+            const StreamWebRTCRecoveryBridge& bridge = StreamGetRecoveryBridge();
+            if (bridge.notifyAppBackgrounded != nullptr) {
+                bridge.notifyAppBackgrounded(0);
+            }
+        }];
 
         [center addObserverForName:AVAudioSessionInterruptionNotification
                             object:nil
@@ -523,44 +691,102 @@ static void StreamEnsureNotificationObserversInstalled() {
 
             BOOL suspended = type == AVAudioSessionInterruptionTypeBegan &&
                              StreamIsAppWasSuspendedInterruption(note.userInfo);
-            NSLog(@"[StreamVideo iOS Audio] Interruption %@%@ (sessionConfigured=%@)",
-                  type == AVAudioSessionInterruptionTypeEnded ? @"ended" : @"began",
-                  suspended ? @" while suspended" : @"",
-                  s_streamSessionConfigured ? @"YES" : @"NO");
-
-            if (!s_streamSessionConfigured) {
-                return;
-            }
-
-            if (type == AVAudioSessionInterruptionTypeBegan && !suspended) {
-                s_streamAudioInterrupted = YES;
-                s_streamAudioDeviceRestartRequested = NO;
-                return;
-            }
-
-            if (type == AVAudioSessionInterruptionTypeEnded || suspended) {
-                s_streamAudioInterrupted = NO;
-                BOOL ok = StreamReapplySession();
-                if (!ok) {
-                    NSLog(@"[StreamVideo iOS Audio] Failed to reapply session after interruption");
+            BOOL shouldResume = NO;
+            if (type == AVAudioSessionInterruptionTypeEnded) {
+                NSNumber *optValue = note.userInfo[AVAudioSessionInterruptionOptionKey];
+                if (optValue != nil) {
+                    shouldResume = (optValue.unsignedIntegerValue & AVAudioSessionInterruptionOptionShouldResume) != 0;
                 }
-                s_streamAudioDeviceRestartRequested = YES;
+            }
+            BOOL inBg = s_streamAppInBackground.load(std::memory_order_acquire);
+            const StreamWebRTCRecoveryBridge& bridge = StreamGetRecoveryBridge();
+            BOOL hasNativeRecovery = (bridge.notifyInterruptionBegan != nullptr &&
+                                      bridge.notifyInterruptionEnded != nullptr);
+
+            BOOL configured = NO;
+            {
+                std::lock_guard<std::recursive_mutex> lock(s_streamSessionMutex);
+                configured = s_streamSessionConfigured;
+                NSLog(@"[StreamVideo iOS Audio] Interruption %@%@ (elapsedMs=%llu gen=%llu bg=%d "
+                      "shouldResume=%d sessionConfigured=%d nativeBridge=%d)",
+                      type == AVAudioSessionInterruptionTypeEnded ? @"ended" : @"began",
+                      suspended ? @" while suspended" : @"",
+                      StreamElapsedMs(),
+                      (unsigned long long)s_streamOwnerGeneration,
+                      inBg ? 1 : 0,
+                      shouldResume ? 1 : 0,
+                      configured ? 1 : 0,
+                      hasNativeRecovery ? 1 : 0);
+
+                if (!configured) {
+                    return;
+                }
+
+                if (type == AVAudioSessionInterruptionTypeBegan && !suspended) {
+                    s_streamAudioInterrupted = YES;
+                    s_streamAudioDeviceRestartRequested = NO;
+                } else if (type == AVAudioSessionInterruptionTypeEnded) {
+                    if (shouldResume || !inBg) {
+                        s_streamAudioInterrupted = NO;
+                    }
+                    if (!hasNativeRecovery) {
+                        BOOL ok = StreamReapplySession();
+                        if (!ok) {
+                            NSLog(@"[StreamVideo iOS Audio] Failed to reapply session after interruption");
+                        }
+                        s_streamAudioDeviceRestartRequested = YES;
+                    }
+                } else if (suspended) {
+                    if (!hasNativeRecovery) {
+                        s_streamAudioInterrupted = NO;
+                        BOOL ok = StreamReapplySession();
+                        if (!ok) {
+                            NSLog(@"[StreamVideo iOS Audio] Failed to reapply session after suspended interruption");
+                        }
+                        s_streamAudioDeviceRestartRequested = YES;
+                    }
+                }
+            }
+
+            if (hasNativeRecovery) {
+                if (type == AVAudioSessionInterruptionTypeBegan) {
+                    bridge.notifyInterruptionBegan(suspended ? 1 : 0);
+                } else if (type == AVAudioSessionInterruptionTypeEnded) {
+                    bridge.notifyInterruptionEnded(shouldResume ? 1 : 0);
+                }
             }
         }];
 
         [center addObserverForName:AVAudioSessionMediaServicesWereResetNotification
                             object:nil
                              queue:[NSOperationQueue mainQueue]
-                        usingBlock:^(NSNotification * _Nonnull note) {
-            NSLog(@"[StreamVideo iOS Audio] mediaServicesWereReset (sessionConfigured=%@)",
-                  s_streamSessionConfigured ? @"YES" : @"NO");
-            if (s_streamSessionConfigured) {
-                s_streamAudioInterrupted = NO;
-                BOOL ok = StreamReapplySession();
-                if (!ok) {
-                    NSLog(@"[StreamVideo iOS Audio] Failed to reapply session after media services reset");
+                        usingBlock:^(NSNotification * _Nonnull /*note*/) {
+            const StreamWebRTCRecoveryBridge& bridge = StreamGetRecoveryBridge();
+            BOOL hasNativeRecovery = (bridge.notifyMediaServicesReset != nullptr);
+            BOOL configured = NO;
+            {
+                std::lock_guard<std::recursive_mutex> lock(s_streamSessionMutex);
+                configured = s_streamSessionConfigured;
+                NSLog(@"[StreamVideo iOS Audio] mediaServicesWereReset (elapsedMs=%llu gen=%llu "
+                      "sessionConfigured=%d nativeBridge=%d)",
+                      StreamElapsedMs(),
+                      (unsigned long long)s_streamOwnerGeneration,
+                      configured ? 1 : 0,
+                      hasNativeRecovery ? 1 : 0);
+                if (!configured) {
+                    return;
                 }
-                s_streamAudioDeviceRestartRequested = YES;
+                if (!hasNativeRecovery) {
+                    s_streamAudioInterrupted = NO;
+                    BOOL ok = StreamReapplySession();
+                    if (!ok) {
+                        NSLog(@"[StreamVideo iOS Audio] Failed to reapply session after media services reset");
+                    }
+                    s_streamAudioDeviceRestartRequested = YES;
+                }
+            }
+            if (hasNativeRecovery) {
+                bridge.notifyMediaServicesReset();
             }
         }];
 
@@ -568,10 +794,6 @@ static void StreamEnsureNotificationObserversInstalled() {
                             object:nil
                              queue:[NSOperationQueue mainQueue]
                         usingBlock:^(NSNotification * _Nonnull note) {
-            if (!s_streamSessionConfigured) {
-                return;
-            }
-
             NSNumber *reasonValue = note.userInfo[AVAudioSessionRouteChangeReasonKey];
             if (reasonValue == nil) {
                 return;
@@ -590,47 +812,63 @@ static void StreamEnsureNotificationObserversInstalled() {
                 return;
             }
 
-            int liveRoute = StreamDetectCurrentOutputRoute();
-            AVAudioSession *audioSession = [AVAudioSession sharedInstance];
-            NSLog(@"[StreamVideo iOS Audio] RouteChange reason=%lu stored=%d explicit=%d live=%d input=%@ output=%@",
-                  (unsigned long)reason,
-                  s_streamOutputRoute,
-                  s_streamOutputRouteExplicit,
-                  liveRoute,
-                  audioSession.currentRoute.inputs.firstObject.portType,
-                  audioSession.currentRoute.outputs.firstObject.portType);
-
-            if (reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable &&
-                s_streamOutputRoute == kStreamOutputRouteHeadset &&
-                !StreamIsHeadsetAttached()) {
-                s_streamOutputRoute = kStreamOutputRouteSpeaker;
-                s_streamOutputRouteExplicit = NO;
-                // Genuine route transition: retry preferred mixing policy on the new route.
-                s_streamMixWithOthersDegraded = NO;
-                if (StreamApplyVideoChatCategory()) {
-                    StreamApplyStoredOutputRoute();
-                    StreamRestorePreferredIOParamsIfDrifted(audioSession);
-                    StreamSyncEffectiveMixingAfterApply(audioSession);
-                } else {
-                    StreamApplyStoredOutputRoute();
+            int notifiedRoute = -1;
+            {
+                std::lock_guard<std::recursive_mutex> lock(s_streamSessionMutex);
+                if (!s_streamSessionConfigured) {
+                    return;
                 }
-                StreamRecordObservedOutputRoute(kStreamOutputRouteSpeaker);
-                return;
+
+                int liveRoute = StreamDetectCurrentOutputRoute();
+                AVAudioSession *audioSession = [AVAudioSession sharedInstance];
+                NSLog(@"[StreamVideo iOS Audio] RouteChange reason=%lu stored=%d explicit=%d live=%d input=%@ output=%@",
+                      (unsigned long)reason,
+                      s_streamOutputRoute,
+                      s_streamOutputRouteExplicit,
+                      liveRoute,
+                      audioSession.currentRoute.inputs.firstObject.portType,
+                      audioSession.currentRoute.outputs.firstObject.portType);
+
+                if (reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable &&
+                    s_streamOutputRoute == kStreamOutputRouteHeadset &&
+                    !StreamIsHeadsetAttached()) {
+                    s_streamOutputRoute = kStreamOutputRouteSpeaker;
+                    s_streamOutputRouteExplicit = NO;
+                    // Genuine route transition: retry preferred mixing policy on the new route.
+                    s_streamMixWithOthersDegraded = NO;
+                    if (StreamApplyVideoChatCategory()) {
+                        StreamApplyStoredOutputRoute();
+                        StreamRestorePreferredIOParamsIfDrifted(audioSession);
+                        StreamSyncEffectiveMixingAfterApply(audioSession);
+                    } else {
+                        StreamApplyStoredOutputRoute();
+                    }
+                    StreamRecordObservedOutputRoute(kStreamOutputRouteSpeaker);
+                    notifiedRoute = kStreamOutputRouteSpeaker;
+                } else {
+                    if (liveRoute >= 0 && liveRoute != s_streamOutputRoute) {
+                        s_streamOutputRoute = liveRoute;
+                        s_streamOutputRouteExplicit = NO;
+                        StreamRecordObservedOutputRoute(liveRoute);
+                    }
+
+                    if (s_streamMixWithOthersRequested && s_streamMixWithOthersDegraded) {
+                        // Retry preferred mixing policy on a genuine hardware/override route change.
+                        s_streamMixWithOthersDegraded = NO;
+                        if (StreamApplyVideoChatCategory()) {
+                            StreamApplyStoredOutputRoute();
+                            StreamRestorePreferredIOParamsIfDrifted(audioSession);
+                            StreamSyncEffectiveMixingAfterApply(audioSession);
+                        }
+                    }
+                    notifiedRoute = s_streamOutputRoute;
+                }
             }
 
-            if (liveRoute >= 0 && liveRoute != s_streamOutputRoute) {
-                s_streamOutputRoute = liveRoute;
-                s_streamOutputRouteExplicit = NO;
-                StreamRecordObservedOutputRoute(liveRoute);
-            }
-
-            if (s_streamMixWithOthersRequested && s_streamMixWithOthersDegraded) {
-                // Retry preferred mixing policy on a genuine hardware/override route change.
-                s_streamMixWithOthersDegraded = NO;
-                if (StreamApplyVideoChatCategory()) {
-                    StreamApplyStoredOutputRoute();
-                    StreamRestorePreferredIOParamsIfDrifted(audioSession);
-                    StreamSyncEffectiveMixingAfterApply(audioSession);
+            if (notifiedRoute >= 0) {
+                const StreamWebRTCRecoveryBridge& bridge = StreamGetRecoveryBridge();
+                if (bridge.notifyRouteChanged != nullptr) {
+                    bridge.notifyRouteChanged(1, notifiedRoute);
                 }
             }
         }];
@@ -639,9 +877,12 @@ static void StreamEnsureNotificationObserversInstalled() {
 
 // Returns 1 on success (PlayAndRecord + VideoChat/VoiceChat, active), 0 on failure.
 int _StreamConfigureAudioSessionForWebRTC() {
-    AVAudioSession *audioSession = [AVAudioSession sharedInstance];
-
     StreamEnsureNotificationObserversInstalled();
+    StreamSnapshotAppStateOnMainThread();
+    StreamEnsureNativeRecoveryBridgeRegistered();
+
+    std::lock_guard<std::recursive_mutex> lock(s_streamSessionMutex);
+    AVAudioSession *audioSession = [AVAudioSession sharedInstance];
 
     if (!s_streamSessionConfigured) {
         s_streamOwnerGeneration++;
@@ -706,6 +947,7 @@ int _StreamConfigureAudioSessionForWebRTC() {
 // Tear down the session so other apps can resume audio. Safe to call when no
 // session was configured.
 void _StreamDeconfigureAudioSession() {
+    std::lock_guard<std::recursive_mutex> lock(s_streamSessionMutex);
     AVAudioSession *audioSession = [AVAudioSession sharedInstance];
     NSError *error = nil;
 
@@ -736,6 +978,7 @@ void _StreamDeconfigureAudioSession() {
 
 // Returns 1 once after an interruption or media services reset during a call.
 int _StreamConsumeAudioDeviceRestartRequest() {
+    std::lock_guard<std::recursive_mutex> lock(s_streamSessionMutex);
     BOOL requested = s_streamAudioDeviceRestartRequested;
     s_streamAudioDeviceRestartRequested = NO;
     return requested ? 1 : 0;
@@ -746,6 +989,7 @@ int _StreamConsumeAudioDeviceRestartRequest() {
 // Consume ONLY on OnApplicationPause(false), never during foreground Update(), so
 // active foreground interruptions (Siri, incoming phone call banner) are not preempted.
 int _StreamConsumeAudioInterruptionPending() {
+    std::lock_guard<std::recursive_mutex> lock(s_streamSessionMutex);
     BOOL interrupted = s_streamAudioInterrupted;
     s_streamAudioInterrupted = NO;
     return interrupted ? 1 : 0;
@@ -759,46 +1003,56 @@ void _StreamSetOutputRoute(int route) {
         return;
     }
 
-    s_streamOutputRoute = route;
-    s_streamOutputRouteExplicit = YES;
-    s_streamActiveOutputRouteChanged = NO;
-    s_streamObservedOutputRoute = -1;
-    // Genuine route selection retries preferred mixing policy on the new route.
-    s_streamMixWithOthersDegraded = NO;
-    if (s_streamSessionConfigured) {
-        // Category options/mode depend on the stored route, and setCategory clears the port override.
-        BOOL categoryOk = StreamApplyVideoChatCategory();
-        StreamApplyStoredOutputRoute();
-        AVAudioSession *audioSession = [AVAudioSession sharedInstance];
-        StreamRestorePreferredIOParamsIfDrifted(audioSession);
-        if (categoryOk) {
-            StreamSyncEffectiveMixingAfterApply(audioSession);
-        } else {
-            s_streamMixWithOthersEffective = StreamEffectiveMixWithOthers(audioSession);
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_streamSessionMutex);
+        s_streamOutputRoute = route;
+        s_streamOutputRouteExplicit = YES;
+        s_streamActiveOutputRouteChanged = NO;
+        s_streamObservedOutputRoute = -1;
+        // Genuine route selection retries preferred mixing policy on the new route.
+        s_streamMixWithOthersDegraded = NO;
+        if (s_streamSessionConfigured) {
+            // Category options/mode depend on the stored route, and setCategory clears the port override.
+            BOOL categoryOk = StreamApplyVideoChatCategory();
+            StreamApplyStoredOutputRoute();
+            AVAudioSession *audioSession = [AVAudioSession sharedInstance];
+            StreamRestorePreferredIOParamsIfDrifted(audioSession);
+            if (categoryOk) {
+                StreamSyncEffectiveMixingAfterApply(audioSession);
+            } else {
+                s_streamMixWithOthersEffective = StreamEffectiveMixWithOthers(audioSession);
+            }
+            NSLog(@"[StreamVideo iOS Audio] SetOutputRoute(%d): elapsedMs=%llu gen=%llu "
+                  "reqMix=%d effMix=%d degMix=%d mode=%@ sampleRate=%.0f IOBuffer=%.1fms "
+                  "input=%@ output=%@ preferredInput=%@",
+                  route,
+                  StreamElapsedMs(),
+                  (unsigned long long)s_streamOwnerGeneration,
+                  s_streamMixWithOthersRequested ? 1 : 0,
+                  s_streamMixWithOthersEffective ? 1 : 0,
+                  s_streamMixWithOthersDegraded ? 1 : 0,
+                  audioSession.mode,
+                  audioSession.sampleRate,
+                  audioSession.IOBufferDuration * 1000.0,
+                  audioSession.currentRoute.inputs.firstObject.portType,
+                  audioSession.currentRoute.outputs.firstObject.portType,
+                  audioSession.preferredInput.portType);
         }
-        NSLog(@"[StreamVideo iOS Audio] SetOutputRoute(%d): elapsedMs=%llu gen=%llu "
-              "reqMix=%d effMix=%d degMix=%d mode=%@ sampleRate=%.0f IOBuffer=%.1fms "
-              "input=%@ output=%@ preferredInput=%@",
-              route,
-              StreamElapsedMs(),
-              (unsigned long long)s_streamOwnerGeneration,
-              s_streamMixWithOthersRequested ? 1 : 0,
-              s_streamMixWithOthersEffective ? 1 : 0,
-              s_streamMixWithOthersDegraded ? 1 : 0,
-              audioSession.mode,
-              audioSession.sampleRate,
-              audioSession.IOBufferDuration * 1000.0,
-              audioSession.currentRoute.inputs.firstObject.portType,
-              audioSession.currentRoute.outputs.firstObject.portType,
-              audioSession.preferredInput.portType);
+    }
+
+    const StreamWebRTCRecoveryBridge& bridge = StreamGetRecoveryBridge();
+    if (bridge.notifyRouteChanged != nullptr) {
+        bridge.notifyRouteChanged(1, route);
     }
 }
 
 int _StreamGetOutputRoute() {
+    std::lock_guard<std::recursive_mutex> lock(s_streamSessionMutex);
     return s_streamOutputRoute;
 }
 
 int _StreamConsumeActiveOutputRouteChange() {
+    std::lock_guard<std::recursive_mutex> lock(s_streamSessionMutex);
     if (!s_streamActiveOutputRouteChanged) {
         return -1;
     }
@@ -817,25 +1071,34 @@ int _StreamSupportsEarpiece() {
 }
 
 void _StreamResetOutputRoute() {
-    s_streamOutputRoute = kStreamOutputRouteSpeaker;
-    s_streamOutputRouteExplicit = NO;
-    s_streamObservedOutputRoute = -1;
-    s_streamActiveOutputRouteChanged = NO;
-    s_streamMixWithOthersDegraded = NO;
-    if (s_streamSessionConfigured) {
-        BOOL categoryOk = StreamApplyVideoChatCategory();
-        StreamApplyStoredOutputRoute();
-        AVAudioSession *audioSession = [AVAudioSession sharedInstance];
-        StreamRestorePreferredIOParamsIfDrifted(audioSession);
-        if (categoryOk) {
-            StreamSyncEffectiveMixingAfterApply(audioSession);
-        } else {
-            s_streamMixWithOthersEffective = StreamEffectiveMixWithOthers(audioSession);
+    {
+        std::lock_guard<std::recursive_mutex> lock(s_streamSessionMutex);
+        s_streamOutputRoute = kStreamOutputRouteSpeaker;
+        s_streamOutputRouteExplicit = NO;
+        s_streamObservedOutputRoute = -1;
+        s_streamActiveOutputRouteChanged = NO;
+        s_streamMixWithOthersDegraded = NO;
+        if (s_streamSessionConfigured) {
+            BOOL categoryOk = StreamApplyVideoChatCategory();
+            StreamApplyStoredOutputRoute();
+            AVAudioSession *audioSession = [AVAudioSession sharedInstance];
+            StreamRestorePreferredIOParamsIfDrifted(audioSession);
+            if (categoryOk) {
+                StreamSyncEffectiveMixingAfterApply(audioSession);
+            } else {
+                s_streamMixWithOthersEffective = StreamEffectiveMixWithOthers(audioSession);
+            }
         }
+    }
+
+    const StreamWebRTCRecoveryBridge& bridge = StreamGetRecoveryBridge();
+    if (bridge.notifyRouteChanged != nullptr) {
+        bridge.notifyRouteChanged(1, kStreamOutputRouteSpeaker);
     }
 }
 
 void _StreamSetMixWithOthers(int enabled) {
+    std::lock_guard<std::recursive_mutex> lock(s_streamSessionMutex);
     s_streamMixWithOthersRequested = (enabled != 0);
     s_streamMixWithOthersDegraded = NO;
     s_streamMixWithOthersEffective = NO;
@@ -845,11 +1108,23 @@ void _StreamSetMixWithOthers(int enabled) {
 }
 
 int _StreamIsMixWithOthersEffective() {
+    std::lock_guard<std::recursive_mutex> lock(s_streamSessionMutex);
     return s_streamMixWithOthersEffective ? 1 : 0;
 }
 
 int _StreamIsMixWithOthersDegraded() {
+    std::lock_guard<std::recursive_mutex> lock(s_streamSessionMutex);
     return s_streamMixWithOthersDegraded ? 1 : 0;
+}
+
+void _StreamEnsureNativeRecoveryBridgeReady() {
+    StreamEnsureNotificationObserversInstalled();
+    StreamSnapshotAppStateOnMainThread();
+    StreamEnsureNativeRecoveryBridgeRegistered();
+}
+
+int _StreamIsAppInBackground() {
+    return s_streamAppInBackground.load(std::memory_order_acquire) ? 1 : 0;
 }
 
 // Returns 1 if the session is configured for VoiceProcessingIO
@@ -871,6 +1146,7 @@ int _StreamIsHardwareNoiseCancellationActive() {
 // resume without false-positiving on Bluetooth HFP headsets or projects where Unity
 // permanently locked a >20 ms DSP buffer).
 int _StreamIsAudioSessionReadyForWebRTC() {
+    std::lock_guard<std::recursive_mutex> lock(s_streamSessionMutex);
     AVAudioSession *audioSession = [AVAudioSession sharedInstance];
     BOOL playAndRecord = [audioSession.category isEqualToString:AVAudioSessionCategoryPlayAndRecord];
     BOOL voiceProcessing = [audioSession.mode isEqualToString:AVAudioSessionModeVideoChat] ||

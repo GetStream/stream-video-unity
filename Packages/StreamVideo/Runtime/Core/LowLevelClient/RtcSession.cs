@@ -19,6 +19,7 @@ using StreamVideo.Core.InternalDTO.Requests;
 using StreamVideo.Core.LowLevelClient.WebSockets;
 using StreamVideo.Core.Models;
 using StreamVideo.Core.Models.Sfu;
+using StreamVideo.Core.Platform;
 using StreamVideo.Core.State.Caches;
 using StreamVideo.Core.StatefulModels;
 using StreamVideo.Core.StatefulModels.MediaBinding;
@@ -471,6 +472,7 @@ namespace StreamVideo.Core.LowLevelClient
             _screenShareController?.Update();
             TryPublishScreenShareWhenCaptureIsReady();
             Publisher?.Update();
+            ReconcileNativeAudioBookkeepingFromNativeHealth();
             TryExecutePendingNativeAudioCaptureUpdate();
             _migratingFromPublisher?.UpdateDetached();
             Subscriber?.Update();
@@ -1462,6 +1464,7 @@ namespace StreamVideo.Core.LowLevelClient
             CallLeaveReason leaveReason = CallLeaveReason.Unknown)
         {
             StopScreenShareCapture(notifySfu: false);
+            ResetIosAudioSessionOwnership();
             if (UseNativeAudioBindings)
             {
 #if STREAM_NATIVE_AUDIO
@@ -1486,7 +1489,6 @@ namespace StreamVideo.Core.LowLevelClient
 #endif
             }
 
-            ResetIosAudioSessionOwnership();
             _stopRequestedDuringJoin = true;
             ResetNativeAudioCaptureState();
             _fastSubscriber?.Dispose();
@@ -1696,6 +1698,77 @@ namespace StreamVideo.Core.LowLevelClient
             }
         }
 
+        internal enum NativeAudioRecoveryState
+        {
+            Idle = 0,
+            Interrupted = 1,
+            PendingForeground = 2,
+            Rebuilding = 3,
+            Verifying = 4,
+            RetryScheduled = 5,
+            Recovered = 6,
+            Failed = 7,
+        }
+
+        internal readonly struct NativeAudioRecoveryStatus
+        {
+            public const byte DirectionPlayback = 1 << 0;
+            public const byte DirectionCapture = 1 << 1;
+
+            public NativeAudioRecoveryStatus(
+                ulong ownerGeneration,
+                ulong interruptionSequence,
+                ulong desiredStateRevision,
+                NativeAudioRecoveryState state,
+                int failureReason,
+                byte verifiedDirections,
+                byte requestedDirections,
+                byte attemptsUsed,
+                bool completedInBackground,
+                ulong playoutDelta,
+                ulong captureDelta,
+                ulong lastTransitionElapsedMs)
+            {
+                OwnerGeneration = ownerGeneration;
+                InterruptionSequence = interruptionSequence;
+                DesiredStateRevision = desiredStateRevision;
+                State = state;
+                FailureReason = failureReason;
+                VerifiedDirections = verifiedDirections;
+                RequestedDirections = requestedDirections;
+                AttemptsUsed = attemptsUsed;
+                CompletedInBackground = completedInBackground;
+                PlayoutDelta = playoutDelta;
+                CaptureDelta = captureDelta;
+                LastTransitionElapsedMs = lastTransitionElapsedMs;
+            }
+
+            public ulong OwnerGeneration { get; }
+            public ulong InterruptionSequence { get; }
+            public ulong DesiredStateRevision { get; }
+            public NativeAudioRecoveryState State { get; }
+            public int FailureReason { get; }
+            public byte VerifiedDirections { get; }
+            public byte RequestedDirections { get; }
+            public byte AttemptsUsed { get; }
+            public bool CompletedInBackground { get; }
+            public ulong PlayoutDelta { get; }
+            public ulong CaptureDelta { get; }
+            public ulong LastTransitionElapsedMs { get; }
+
+            public bool IsInFlight =>
+                State == NativeAudioRecoveryState.Rebuilding ||
+                State == NativeAudioRecoveryState.Verifying ||
+                State == NativeAudioRecoveryState.RetryScheduled;
+
+            public bool IsInterrupted => State == NativeAudioRecoveryState.Interrupted;
+
+            public bool IsRecovered => State == NativeAudioRecoveryState.Recovered;
+
+            public bool HasAllRequestedDirectionsVerified =>
+                (VerifiedDirections & RequestedDirections) == RequestedDirections;
+        }
+
         internal enum AudioDeviceResumeStep
         {
             StopCapture,
@@ -1798,6 +1871,156 @@ namespace StreamVideo.Core.LowLevelClient
             || (HasPublisherAudioTrackForResume()
                 && IsPublisherAudioPublished
                 && _activeAudioRecordingDevice.IsValid);
+
+        internal bool IsNativeAudioCaptureExpected =>
+            HasPublisherAudioTrackForResume()
+            && IsPublisherAudioPublished
+            && _activeAudioRecordingDevice.IsValid;
+
+        /// <summary>
+        /// Reads the atomic status snapshot from the native WebRTC recovery coordinator on iOS.
+        /// Returns false on non-iOS platforms or before audio ownership is acquired.
+        /// </summary>
+        internal virtual bool TryGetNativeAudioRecoveryStatus(out NativeAudioRecoveryStatus status)
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            if (_iosAudioOwnershipActive)
+            {
+                var native = WebRTC.GetAudioRecoveryStatus();
+                if (native.ownerGeneration > 0)
+                {
+                    status = MapNativeRecoveryStatus(native);
+                    return true;
+                }
+            }
+#endif
+            status = default;
+            return false;
+        }
+
+        /// <summary>
+        /// Joins or triggers a foreground reconciliation through the native WebRTC recovery owner.
+        /// Returns false on non-iOS platforms or when no native recovery owner is active.
+        /// </summary>
+        internal virtual bool TryTriggerForegroundNativeAudioReconcile(
+            bool forceIfSessionUnhealthy, out NativeAudioRecoveryStatus status)
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            if (_iosAudioOwnershipActive)
+            {
+                var native = WebRTC.TriggerForegroundAudioReconcile(forceIfSessionUnhealthy);
+                if (native.ownerGeneration > 0)
+                {
+                    status = MapNativeRecoveryStatus(native);
+                    return true;
+                }
+            }
+#endif
+            status = default;
+            return false;
+        }
+
+        /// <summary>
+        /// Reads both playout frames and per-target capture callbacks from the native duplex device.
+        /// Returns true on iOS when native audio is active (or when overridden by Editor tests).
+        /// </summary>
+        internal virtual bool TryGetNativeAudioHealthCounters(
+            out ulong playoutFrames, out ulong captureCallbacks, out bool captureAttached)
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            if (HasActiveNativeAudio)
+            {
+                WebRTC.GetAudioHealthStats(
+                    out playoutFrames, out captureCallbacks, out _, out _, out captureAttached);
+                return true;
+            }
+#endif
+            playoutFrames = 0;
+            captureCallbacks = 0;
+            captureAttached = false;
+            return false;
+        }
+
+        /// <summary>
+        /// Aligns managed playback-open and capture-started bookkeeping with native duplex health
+        /// after background native recovery so pending capture transitions stay accurate.
+        /// </summary>
+        internal void ReconcileNativeAudioBookkeepingFromNativeHealth()
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            if (!_iosAudioOwnershipActive || !UseNativeAudioBindings)
+            {
+                return;
+            }
+
+            WebRTC.GetAudioHealthStats(out _, out _, out _, out var playbackOpen, out var captureAttached);
+            if (_nativeAudioPlaybackOpen != playbackOpen && playbackOpen)
+            {
+                _nativeAudioPlaybackOpen = true;
+            }
+
+            if (_nativeAudioCaptureStarted != captureAttached)
+            {
+                _nativeAudioCaptureStarted = captureAttached;
+                if (!captureAttached)
+                {
+                    _nativeAudioCaptureTrack = null;
+                }
+                else if (_nativeAudioCaptureTrack == null)
+                {
+                    _nativeAudioCaptureTrack = ResumeAudioTrack;
+                }
+            }
+#endif
+        }
+
+        internal void SyncNativeAudioRecoveryPolicy(
+            bool managedAudioSuspended,
+            bool backgroundAudioEnabled,
+            bool capturePermissionGranted,
+            int outputRoute)
+        {
+            var backgroundAudioEligible = backgroundAudioEnabled && !_config.Audio.SuspendAudioOnBackground;
+            NativeAudioRecoveryPolicyHandlerForTests?.Invoke(
+                backgroundAudioEligible,
+                _iosMixWithOthersSnapshot,
+                outputRoute,
+                capturePermissionGranted,
+                _activeAudioRecordingDevice.IsValid,
+                managedAudioSuspended);
+
+#if UNITY_IOS && !UNITY_EDITOR
+            if (!_iosAudioOwnershipActive)
+            {
+                return;
+            }
+
+            WebRTC.UpdateAudioRecoveryPolicy(
+                backgroundAudioEligible,
+                _iosMixWithOthersSnapshot,
+                outputRoute,
+                capturePermissionGranted,
+                _activeAudioRecordingDevice.IsValid,
+                managedAudioSuspended);
+#endif
+        }
+
+#if UNITY_IOS && !UNITY_EDITOR
+        private static NativeAudioRecoveryStatus MapNativeRecoveryStatus(AudioRecoveryStatusSnapshot native)
+            => new NativeAudioRecoveryStatus(
+                native.ownerGeneration,
+                native.interruptionSequence,
+                native.desiredStateRevision,
+                (NativeAudioRecoveryState)native.state,
+                native.failureReason,
+                native.verifiedDirections,
+                native.requestedDirections,
+                native.attemptsUsed,
+                native.completedInBackground != 0,
+                native.playoutDelta,
+                native.captureDelta,
+                native.lastTransitionElapsedMs);
+#endif
 
         private bool HasNativePlaybackForThisCall() => _nativeAudioPlaybackOpen;
 
@@ -2518,6 +2741,12 @@ namespace StreamVideo.Core.LowLevelClient
         /// call takes iOS audio ownership, and with <c>null</c> when ownership is released on teardown.
         /// </summary>
         internal Action<bool?> IosAudioOwnershipHandlerForTests { get; set; }
+
+        /// <summary>
+        /// Editor tests hook native recovery policy updates here to verify desired-state handoff.
+        /// Signature: (bgEligible, mixWithOthers, outputRoute, micPermission, deviceValid, managedSuspended).
+        /// </summary>
+        internal Action<bool, bool, int, bool, bool, bool> NativeAudioRecoveryPolicyHandlerForTests { get; set; }
 
         private bool _iosAudioOwnershipActive;
         private bool _iosMixWithOthersSnapshot;
@@ -3455,7 +3684,15 @@ namespace StreamVideo.Core.LowLevelClient
             }
 
 #if UNITY_IOS && !UNITY_EDITOR
+            var backgroundAudioEligible = MobileBackgroundAudio.IsCompiledIn && !_config.Audio.SuspendAudioOnBackground;
+            Libs.iOSAudioManagers.IOSAudioManager.EnsureNativeRecoveryBridgeReady();
             Libs.iOSAudioManagers.IOSAudioManager.SetMixWithOthers(_iosMixWithOthersSnapshot);
+            WebRTC.AcquireAudioRecoveryOwner(
+                backgroundAudioEligible,
+                _iosMixWithOthersSnapshot,
+                Libs.iOSAudioManagers.IOSAudioManager.GetOutputRoute(),
+                CapturePermissionRequests.HasPermission(CapturePermissionKind.Microphone),
+                _activeAudioRecordingDevice.IsValid);
 #endif
         }
 
@@ -3468,6 +3705,9 @@ namespace StreamVideo.Core.LowLevelClient
 
             _iosAudioOwnershipActive = false;
             _iosMixWithOthersSnapshot = false;
+#if UNITY_IOS && !UNITY_EDITOR
+            WebRTC.ReleaseAudioRecoveryOwner();
+#endif
             IosAudioOwnershipHandlerForTests?.Invoke(null);
         }
 

@@ -441,11 +441,36 @@ namespace StreamVideo.Core
         /// <summary>
         /// Restarts capture and playback after an iOS interruption or media services reset,
         /// then checks that the audio device is running after each restart and restarts again
-        /// a bounded number of times when it is not.
+        /// a bounded number of times when it is not. Coordinates with the native iOS recovery
+        /// coordinator so foreground checks join in-flight native recovery and share retry budgets.
         /// </summary>
         internal void UpdateAudioDeviceRecovery(float unscaledNow)
         {
             var rtcSession = InternalLowLevelClient.RtcSession;
+            var hasNativeStatus = rtcSession.TryGetNativeAudioRecoveryStatus(out var nativeStatus);
+            if (hasNativeStatus)
+            {
+                if (nativeStatus.IsInFlight)
+                {
+                    if (nativeStatus.AttemptsUsed > _audioDeviceRestartAttempts)
+                    {
+                        _audioDeviceRestartAttempts = nativeStatus.AttemptsUsed;
+                    }
+
+                    if (_audioDeviceCheckDueAt.HasValue && unscaledNow >= _audioDeviceCheckDueAt.Value)
+                    {
+                        _audioDeviceCheckBaseline = null;
+                        _audioDeviceCheckCaptureBaseline = null;
+                        _audioDeviceCheckDueAt = unscaledNow + AudioDeviceCheckSampleSeconds;
+                    }
+                    return;
+                }
+
+                if (nativeStatus.IsInterrupted)
+                {
+                    return;
+                }
+            }
 
             if (ConsumeIosAudioDeviceRestartRequest())
             {
@@ -461,21 +486,33 @@ namespace StreamVideo.Core
                 return;
             }
 
-            if (!rtcSession.TryGetNativeAudioFramesPlayed(out var framesPlayed))
+            var hasFullHealthCounters = rtcSession.TryGetNativeAudioHealthCounters(
+                out var framesPlayed, out var captureCallbacks, out var captureAttached);
+            if (!hasFullHealthCounters && !rtcSession.TryGetNativeAudioFramesPlayed(out framesPlayed))
             {
                 _audioDeviceCheckDueAt = null;
                 return;
             }
 
+            var sessionClobbered = rtcSession.HasActiveNativeAudio && !IsIosAudioSessionReadyForWebRTC();
+            var expectCapture = hasFullHealthCounters && rtcSession.IsNativeAudioCaptureExpected;
+
             if (!_audioDeviceCheckBaseline.HasValue)
             {
                 // Sampled after the settle delay so frames played before a later stop do not count.
                 _audioDeviceCheckBaseline = framesPlayed;
+                _audioDeviceCheckCaptureBaseline = captureCallbacks;
                 _audioDeviceCheckDueAt = unscaledNow + AudioDeviceCheckSampleSeconds;
                 return;
             }
 
-            if (framesPlayed > _audioDeviceCheckBaseline.Value)
+            var playoutHealthy = framesPlayed > _audioDeviceCheckBaseline.Value;
+            var captureHealthy = !expectCapture ||
+                (captureAttached &&
+                 _audioDeviceCheckCaptureBaseline.HasValue &&
+                 captureCallbacks > _audioDeviceCheckCaptureBaseline.Value);
+
+            if (!sessionClobbered && playoutHealthy && captureHealthy)
             {
                 _audioDeviceCheckDueAt = null;
                 return;
@@ -491,7 +528,8 @@ namespace StreamVideo.Core
 
             _audioDeviceRestartAttempts++;
             _logs.Warning("Audio device is not running after resume. Restart attempt " + _audioDeviceRestartAttempts
-                + " of " + MaxAudioDeviceRestartAttempts + ".");
+                + " of " + MaxAudioDeviceRestartAttempts + " (sessionClobbered=" + sessionClobbered
+                + ", playoutHealthy=" + playoutHealthy + ", captureHealthy=" + captureHealthy + ").");
             rtcSession.RestartAudioDevicesAfterResume();
             _audioDeviceManager.ReapplySelectedOutputRoute();
             ScheduleAudioDeviceCheck(unscaledNow);
@@ -529,15 +567,19 @@ namespace StreamVideo.Core
             return !IOSAudioManager.IsSupported || IOSAudioManager.IsAudioSessionReadyForWebRTC;
         }
 
-        private void BeginAudioDeviceCheck(float unscaledNow)
+        private void BeginAudioDeviceCheck(float unscaledNow, bool resetAttempts = true)
         {
-            _audioDeviceRestartAttempts = 0;
+            if (resetAttempts)
+            {
+                _audioDeviceRestartAttempts = 0;
+            }
             ScheduleAudioDeviceCheck(unscaledNow);
         }
 
         private void ScheduleAudioDeviceCheck(float unscaledNow)
         {
             _audioDeviceCheckBaseline = null;
+            _audioDeviceCheckCaptureBaseline = null;
             _audioDeviceCheckDueAt = unscaledNow + AudioDeviceCheckSettleSeconds;
         }
 
@@ -545,6 +587,7 @@ namespace StreamVideo.Core
         {
             _audioDeviceCheckDueAt = null;
             _audioDeviceCheckBaseline = null;
+            _audioDeviceCheckCaptureBaseline = null;
         }
 
         internal void ApplyMobileApplicationPause(bool pauseStatus)
@@ -568,6 +611,11 @@ namespace StreamVideo.Core
             if (pauseStatus)
             {
                 rtcSession.FlushPendingNativeAudioCaptureUpdate();
+                rtcSession.SyncNativeAudioRecoveryPolicy(
+                    suspendAudio,
+                    _backgroundAudio.Enabled,
+                    _audioDeviceManager != null && _audioDeviceManager.HasCapturePermission,
+                    _audioDeviceManager != null ? (int)_audioDeviceManager.SelectedOutputRoute : 0);
                 CancelAudioDeviceCheck();
                 if (suspendAudio)
                 {
@@ -581,29 +629,119 @@ namespace StreamVideo.Core
             }
             else
             {
+                rtcSession.SyncNativeAudioRecoveryPolicy(
+                    managedAudioSuspended: false,
+                    _backgroundAudio.Enabled,
+                    _audioDeviceManager != null && _audioDeviceManager.HasCapturePermission,
+                    _audioDeviceManager != null ? (int)_audioDeviceManager.SelectedOutputRoute : 0);
+                rtcSession.ReconcileNativeAudioBookkeepingFromNativeHealth();
+
                 var audioContinued = _iosFramesAtPause.HasValue
                     && rtcSession.TryGetNativeAudioFramesPlayed(out var framesNow)
                     && framesNow > _iosFramesAtPause.Value;
                 _iosFramesAtPause = null;
-                var restartRequested = ConsumeIosAudioDeviceRestartRequest();
-                var interruptedWhileBackgrounded = ConsumeIosAudioInterruptionPending();
                 var hasActiveNativeAudio = rtcSession.HasActiveNativeAudio;
                 var sessionClobbered = hasActiveNativeAudio && !IsIosAudioSessionReadyForWebRTC();
 
-                if (hasActiveNativeAudio
-                    && (restartRequested || interruptedWhileBackgrounded || !audioContinued || sessionClobbered))
+                // Read native recovery coordinator status BEFORE consuming legacy flags so
+                // foreground reconciliation joins any in-flight native recovery and avoids
+                // tearing down audio that already recovered cleanly in the background.
+                var hasNativeStatus = hasActiveNativeAudio &&
+                    rtcSession.TryGetNativeAudioRecoveryStatus(out var nativeStatus);
+                var restartRequested = ConsumeIosAudioDeviceRestartRequest();
+                var interruptedWhileBackgrounded = ConsumeIosAudioInterruptionPending();
+
+                if (hasNativeStatus)
                 {
-                    _logs.Info(
-                        $"Restarting audio devices on resume (restartRequested={restartRequested}, "
-                        + $"interrupted={interruptedWhileBackgrounded}, audioContinued={audioContinued}, "
-                        + $"sessionClobbered={sessionClobbered}).");
-                    rtcSession.RestartAudioDevicesAfterResume();
+                    if (nativeStatus.IsInFlight)
+                    {
+                        _logs.Info(
+                            $"Joining in-flight native iOS audio recovery on resume "
+                            + $"(gen={nativeStatus.OwnerGeneration}, seq={nativeStatus.InterruptionSequence}, "
+                            + $"state={nativeStatus.State}, attempts={nativeStatus.AttemptsUsed}).");
+                        _audioDeviceRestartAttempts = Math.Max(_audioDeviceRestartAttempts, nativeStatus.AttemptsUsed);
+                        _audioDeviceManager.ReapplySelectedOutputRoute();
+                        BeginAudioDeviceCheck(Time.unscaledTime, resetAttempts: false);
+                    }
+                    else if (nativeStatus.IsRecovered && !sessionClobbered && nativeStatus.HasAllRequestedDirectionsVerified)
+                    {
+                        _logs.Info(
+                            $"Native iOS audio recovery already verified before foreground "
+                            + $"(gen={nativeStatus.OwnerGeneration}, seq={nativeStatus.InterruptionSequence}, "
+                            + $"bgDone={nativeStatus.CompletedInBackground}); skipping restart.");
+                        _audioDeviceManager.ReapplySelectedOutputRoute();
+                        BeginAudioDeviceCheck(Time.unscaledTime);
+                    }
+                    else if (nativeStatus.State == RtcSession.NativeAudioRecoveryState.Idle
+                             && !sessionClobbered
+                             && !restartRequested
+                             && !interruptedWhileBackgrounded
+                             && audioContinued)
+                    {
+                        _audioDeviceManager.ReapplySelectedOutputRoute();
+                        BeginAudioDeviceCheck(Time.unscaledTime);
+                    }
+                    else
+                    {
+                        var needForce = sessionClobbered || !audioContinued || restartRequested || interruptedWhileBackgrounded;
+                        if (rtcSession.TryTriggerForegroundNativeAudioReconcile(needForce, out var reconciled))
+                        {
+                            if (reconciled.IsInFlight)
+                            {
+                                _logs.Info(
+                                    $"Foreground audio reconciliation queued on native iOS coordinator "
+                                    + $"(gen={reconciled.OwnerGeneration}, seq={reconciled.InterruptionSequence}, "
+                                    + $"sessionClobbered={sessionClobbered}).");
+                                _audioDeviceRestartAttempts = Math.Max(_audioDeviceRestartAttempts, reconciled.AttemptsUsed);
+                                _audioDeviceManager.ReapplySelectedOutputRoute();
+                                BeginAudioDeviceCheck(Time.unscaledTime, resetAttempts: false);
+                            }
+                            else if (reconciled.IsInterrupted)
+                            {
+                                _logs.Info("Preserving active foreground iOS audio interruption on resume.");
+                                _audioDeviceManager.ReapplySelectedOutputRoute();
+                            }
+                            else if (needForce || !reconciled.HasAllRequestedDirectionsVerified)
+                            {
+                                _logs.Info(
+                                    $"Running managed audio restart fallback on resume "
+                                    + $"(state={reconciled.State}, sessionClobbered={sessionClobbered}, "
+                                    + $"interrupted={interruptedWhileBackgrounded}, audioContinued={audioContinued}).");
+                                rtcSession.RestartAudioDevicesAfterResume();
+                                _audioDeviceManager.ReapplySelectedOutputRoute();
+                                BeginAudioDeviceCheck(Time.unscaledTime);
+                            }
+                            else
+                            {
+                                _audioDeviceManager.ReapplySelectedOutputRoute();
+                                BeginAudioDeviceCheck(Time.unscaledTime);
+                            }
+                        }
+                        else
+                        {
+                            rtcSession.RestartAudioDevicesAfterResume();
+                            _audioDeviceManager.ReapplySelectedOutputRoute();
+                            BeginAudioDeviceCheck(Time.unscaledTime);
+                        }
+                    }
                 }
+                else
+                {
+                    if (hasActiveNativeAudio
+                        && (restartRequested || interruptedWhileBackgrounded || !audioContinued || sessionClobbered))
+                    {
+                        _logs.Info(
+                            $"Restarting audio devices on resume (restartRequested={restartRequested}, "
+                            + $"interrupted={interruptedWhileBackgrounded}, audioContinued={audioContinued}, "
+                            + $"sessionClobbered={sessionClobbered}).");
+                        rtcSession.RestartAudioDevicesAfterResume();
+                    }
 
-                _audioDeviceManager.ReapplySelectedOutputRoute();
+                    _audioDeviceManager.ReapplySelectedOutputRoute();
 
-                // Progress during the lock doesn't rule out a stall near unlock.
-                BeginAudioDeviceCheck(Time.unscaledTime);
+                    // Progress during the lock doesn't rule out a stall near unlock.
+                    BeginAudioDeviceCheck(Time.unscaledTime);
+                }
             }
 
             _backgroundAudio.OnApplicationPauseAfterCapture(suspendAudio, Time.unscaledTime);
@@ -1085,6 +1223,7 @@ namespace StreamVideo.Core
         private ulong? _iosFramesAtPause;
         private float? _audioDeviceCheckDueAt;
         private ulong? _audioDeviceCheckBaseline;
+        private ulong? _audioDeviceCheckCaptureBaseline;
         private int _audioDeviceRestartAttempts;
         private bool _runMobilePauseForTests;
         private readonly StreamClientConfig _config;

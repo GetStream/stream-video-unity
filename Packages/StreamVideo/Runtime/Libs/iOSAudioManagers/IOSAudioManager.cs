@@ -75,6 +75,12 @@ namespace StreamVideo.Libs.iOSAudioManagers
 
         [DllImport("__Internal")]
         private static extern int _StreamIsMixWithOthersDegraded();
+
+        [DllImport("__Internal")]
+        private static extern void _StreamEnsureNativeRecoveryBridgeReady();
+
+        [DllImport("__Internal")]
+        private static extern int _StreamIsAppInBackground();
 #endif
 
         /// <summary>
@@ -355,6 +361,31 @@ namespace StreamVideo.Libs.iOSAudioManagers
                 return _StreamIsMixWithOthersDegraded() == 1;
 #else
                 throw NotSupported(nameof(IsMixWithOthersDegraded));
+#endif
+            }
+        }
+
+        /// <summary>
+        /// Ensures iOS notification observers (<c>AVAudioSession</c> + <c>UIApplication</c>) and
+        /// the native WebRTC recovery session callbacks are registered before taking audio ownership.
+        /// </summary>
+        internal static void EnsureNativeRecoveryBridgeReady()
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            _StreamEnsureNativeRecoveryBridgeReady();
+#else
+            throw NotSupported(nameof(EnsureNativeRecoveryBridgeReady));
+#endif
+        }
+
+        internal static bool IsAppInBackground
+        {
+            get
+            {
+#if UNITY_IOS && !UNITY_EDITOR
+                return _StreamIsAppInBackground() == 1;
+#else
+                throw NotSupported(nameof(IsAppInBackground));
 #endif
             }
         }

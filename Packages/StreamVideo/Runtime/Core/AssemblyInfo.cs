@@ -2,8 +2,6 @@
 using System.Runtime.CompilerServices;
 #endif
 
-[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("StreamVideo.ExampleProject.UIToolkit")]
-
 #if STREAM_VIDEO_ADB_TEST_HOOK && (UNITY_EDITOR || DEVELOPMENT_BUILD)
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("StreamVideo.DevTools.AdbTestHook")]
 #endif

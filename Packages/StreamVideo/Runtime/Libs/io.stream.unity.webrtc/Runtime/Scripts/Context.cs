@@ -392,21 +392,6 @@ namespace Unity.WebRTC
             NativeMethods.SetAudioProcessingModule(self, enabled, echoCancellationEnabled, autoGainEnabled, noiseSuppressionEnabled, noiseSuppressionLevel);
         }
 
-        public void SetAudioProcessingTuning(ref AudioProcessingTuningConfig tuning)
-        {
-            NativeMethods.SetAudioProcessingTuning(self, ref tuning);
-        }
-
-        public void GetAudioProcessingTuning(out AudioProcessingTuningConfig tuning)
-        {
-            NativeMethods.GetAudioProcessingTuning(self, out tuning);
-        }
-
-        public void GetAudioProcessingTelemetry(out AudioProcessingTelemetry telemetry)
-        {
-            NativeMethods.GetAudioProcessingTelemetry(self, out telemetry);
-        }
-
         public void StartAudioCapture(IntPtr track, int deviceId, int sampleRate)
         {
             NativeMethods.StartAudioCapture(self, track, deviceId, sampleRate);

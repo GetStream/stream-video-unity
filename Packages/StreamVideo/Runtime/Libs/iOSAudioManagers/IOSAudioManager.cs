@@ -66,27 +66,6 @@ namespace StreamVideo.Libs.iOSAudioManagers
 
         [DllImport("__Internal")]
         private static extern void _StreamResetOutputRoute();
-
-        [DllImport("__Internal")]
-        private static extern void _StreamSetPreferVoiceChatMode(int preferVoiceChat);
-
-        [DllImport("__Internal")]
-        private static extern int _StreamGetPreferVoiceChatMode();
-
-        [DllImport("__Internal")]
-        private static extern int _StreamSetInputGain(float gain);
-
-        [DllImport("__Internal")]
-        private static extern float _StreamGetInputGain();
-
-        [DllImport("__Internal")]
-        private static extern int _StreamIsInputGainSettable();
-
-        [DllImport("__Internal")]
-        private static extern int _StreamGetActiveMicrophoneMode();
-
-        [DllImport("__Internal")]
-        private static extern void _StreamShowMicrophoneModePicker();
 #endif
 
         /// <summary>
@@ -322,65 +301,6 @@ namespace StreamVideo.Libs.iOSAudioManagers
             _StreamResetOutputRoute();
 #else
             throw NotSupported(nameof(ResetOutputRoute));
-#endif
-        }
-
-        internal static void SetPreferVoiceChatMode(bool preferVoiceChat)
-        {
-#if UNITY_IOS && !UNITY_EDITOR
-            _StreamSetPreferVoiceChatMode(preferVoiceChat ? 1 : 0);
-#endif
-        }
-
-        internal static bool GetPreferVoiceChatMode()
-        {
-#if UNITY_IOS && !UNITY_EDITOR
-            return _StreamGetPreferVoiceChatMode() == 1;
-#else
-            return false;
-#endif
-        }
-
-        internal static bool SetInputGain(float gain)
-        {
-#if UNITY_IOS && !UNITY_EDITOR
-            return _StreamSetInputGain(gain) == 1;
-#else
-            return false;
-#endif
-        }
-
-        internal static float GetInputGain()
-        {
-#if UNITY_IOS && !UNITY_EDITOR
-            return _StreamGetInputGain();
-#else
-            return -1f;
-#endif
-        }
-
-        internal static bool IsInputGainSettable()
-        {
-#if UNITY_IOS && !UNITY_EDITOR
-            return _StreamIsInputGainSettable() == 1;
-#else
-            return false;
-#endif
-        }
-
-        internal static int GetActiveMicrophoneMode()
-        {
-#if UNITY_IOS && !UNITY_EDITOR
-            return _StreamGetActiveMicrophoneMode();
-#else
-            return -1;
-#endif
-        }
-
-        internal static void ShowMicrophoneModePicker()
-        {
-#if UNITY_IOS && !UNITY_EDITOR
-            _StreamShowMicrophoneModePicker();
 #endif
         }
 

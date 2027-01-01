@@ -99,6 +99,7 @@
                     <ui:VisualElement name="share-icon" class="icon icon--screen-share" />
                 </ui:Button>
                 <ui:Button name="livestream-drawer-button" tooltip="Livestream controls and status" text="Stream" class="btn call__pill-btn hidden" />
+                <ui:Button name="audio-tuning-button" tooltip="Live audio processing tuning" text="Audio" class="btn call__pill-btn" />
             </ui:VisualElement>
         </ui:VisualElement>
         <ui:VisualElement name="effects-menu" class="call__effects hidden">
@@ -163,5 +164,6 @@
                 </ui:VisualElement>
             </ui:ScrollView>
         </ui:VisualElement>
+        <ui:VisualElement name="audio-tuning-drawer" class="audio-tuning-drawer hidden" />
     </ui:VisualElement>
 </ui:UXML>

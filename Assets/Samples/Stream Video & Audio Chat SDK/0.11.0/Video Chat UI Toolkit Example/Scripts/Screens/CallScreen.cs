@@ -42,6 +42,8 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _cameraIcon = root.Q("camera-icon");
             _shareButton = root.Q<Button>("share-button");
             _livestreamDrawerButton = root.Q<Button>("livestream-drawer-button");
+            _audioTuningButton = root.Q<Button>("audio-tuning-button");
+            _audioTuningDrawer = new AudioTuningDrawer(root.Q("audio-tuning-drawer"), () => SetAudioTuningDrawerOpen(false));
 
             _meetingLive = root.Q("meeting-live");
             _meetingLiveTitle = root.Q<Label>("meeting-live-title");
@@ -116,6 +118,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             root.Q<Button>("drawer-copy-id-button").clicked += () => GUIUtility.systemCopyBuffer = _drawerCallIdLabel.text;
             root.Q<Button>("drawer-close-button").clicked += () => SetLivestreamDrawerOpen(false);
             _livestreamDrawerButton.clicked += ToggleLivestreamDrawer;
+            _audioTuningButton.clicked += ToggleAudioTuningDrawer;
             _drawerCopyHlsButton.clicked += OnCopyHlsUrlClicked;
             _goLiveButton.clicked += OnGoLiveClicked;
             _hlsToggleButton.clicked += OnHlsToggleClicked;
@@ -329,6 +332,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             }
 
             UpdateLivestreamUi();
+            _audioTuningDrawer.Update();
 
             if (_call == null)
             {
@@ -353,7 +357,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             }
 
             var isAlone = _tiles.Count <= 1;
-            var showMeetingLive = !App.IsLivestreamViewer && isAlone && !_isPresenting && !_livestreamDrawerOpen;
+            var showMeetingLive = !App.IsLivestreamViewer && isAlone && !_isPresenting && !_livestreamDrawerOpen && !_audioTuningDrawerOpen;
             _meetingLive.EnableInClassList(HiddenClass, !showMeetingLive);
             if (showMeetingLive)
             {
@@ -408,6 +412,8 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private readonly VisualElement _cameraIcon;
         private readonly Button _shareButton;
         private readonly Button _livestreamDrawerButton;
+        private readonly Button _audioTuningButton;
+        private readonly AudioTuningDrawer _audioTuningDrawer;
         private readonly VisualElement _meetingLive;
         private readonly Label _meetingLiveTitle;
         private readonly VisualElement _meetingLiveDetails;
@@ -482,6 +488,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
         private bool _effectsOpen;
         private bool _audioRouteMenuOpen;
         private bool _livestreamDrawerOpen;
+        private bool _audioTuningDrawerOpen;
         private bool _isEnded;
         private bool _autoJoinOnLiveStarted = true;
         private bool _viewerJoinInFlight;
@@ -529,6 +536,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             _effectsOpen = false;
             _audioRouteMenuOpen = false;
             _livestreamDrawerOpen = false;
+            SetAudioTuningDrawerOpen(false);
             _isEnded = false;
             _waitingOverlay.AddToClassList(HiddenClass);
             _endedOverlay.AddToClassList(HiddenClass);
@@ -873,6 +881,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             {
                 _audioRouteMenuOpen = false;
                 _livestreamDrawerOpen = false;
+                SetAudioTuningDrawerOpen(false);
                 UpdateAudioRouteControls();
                 UpdateLivestreamDrawerVisibility();
             }
@@ -969,6 +978,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             {
                 _effectsOpen = false;
                 _livestreamDrawerOpen = false;
+                SetAudioTuningDrawerOpen(false);
                 UpdateBlurControls();
                 UpdateLivestreamDrawerVisibility();
             }
@@ -1183,6 +1193,33 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             {
                 _viewerAudioMuteButton.EnableInClassList(OffClass, _viewerAudioMuted);
             }
+
+            _audioTuningButton.EnableInClassList(HiddenClass, isViewer || _isEnded);
+            if (isViewer || _isEnded)
+            {
+                SetAudioTuningDrawerOpen(false);
+            }
+        }
+
+        private void ToggleAudioTuningDrawer() => SetAudioTuningDrawerOpen(!_audioTuningDrawerOpen);
+
+        private void SetAudioTuningDrawerOpen(bool isOpen)
+        {
+            _audioTuningDrawerOpen = isOpen;
+            if (isOpen)
+            {
+                _effectsOpen = false;
+                _audioRouteMenuOpen = false;
+                _livestreamDrawerOpen = false;
+                _meetingLive.AddToClassList(HiddenClass);
+                UpdateBlurControls();
+                UpdateAudioRouteControls();
+                UpdateLivestreamDrawerVisibility();
+                _audioTuningDrawer.SyncFromNative();
+            }
+
+            _audioTuningDrawer.SetOpen(isOpen);
+            _audioTuningButton.EnableInClassList(SelectedClass, isOpen);
         }
 
         private void SubscribeLivestreamEvents(IStreamCall call)
@@ -1434,6 +1471,7 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             {
                 _effectsOpen = false;
                 _audioRouteMenuOpen = false;
+                SetAudioTuningDrawerOpen(false);
                 _meetingLive.AddToClassList(HiddenClass);
                 UpdateBlurControls();
                 UpdateAudioRouteControls();
@@ -1924,6 +1962,646 @@ namespace StreamVideo.ExampleProject.UIToolkit.Screens
             var unrecoverable = e.Unrecoverable ? " (Unrecoverable)" : string.Empty;
             var detail = string.IsNullOrEmpty(e.ErrorMessage) ? e.Message : e.ErrorMessage;
             return status + unrecoverable + ": " + detail;
+        }
+
+        /// <summary>
+        /// Live runtime audio-processing & iOS VPIO tuning drawer for A/B testing without rebuilding.
+        /// </summary>
+        private sealed class AudioTuningDrawer
+        {
+            private static readonly string[] AecNames = { "Off", "AEC3", "AECM" };
+            private static readonly string[] NsNames = { "Off", "Low", "Mod", "High", "VeryHigh" };
+            private static readonly int[] HighCutValues = { 0, 5000, 6000, 7500, 10000 };
+            private static readonly string[] HighCutNames = { "Off", "5 kHz", "6 kHz", "7.5 kHz", "10 kHz" };
+
+            private readonly VisualElement _root;
+            private readonly Label _feedbackLabel;
+            private readonly Label _rmsLine;
+            private readonly Label _vadLine;
+            private readonly Label _iosLine;
+            private readonly VisualElement _vadFill;
+
+            private readonly Toggle _apmToggle;
+            private readonly Button _aecButton;
+            private readonly Button _nsButton;
+            private readonly Toggle _hpfToggle;
+            private readonly Toggle _agcToggle;
+            private readonly Slider _headroomSlider;
+            private readonly Label _headroomLabel;
+            private readonly Slider _maxGainSlider;
+            private readonly Label _maxGainLabel;
+            private readonly Slider _initGainSlider;
+            private readonly Label _initGainLabel;
+            private readonly Slider _maxNoiseSlider;
+            private readonly Label _maxNoiseLabel;
+            private readonly Slider _preGainSlider;
+            private readonly Label _preGainLabel;
+            private readonly Slider _postGainSlider;
+            private readonly Label _postGainLabel;
+
+            private readonly Toggle _gateToggle;
+            private readonly Toggle _squeakGuardToggle;
+            private readonly Slider _gateThrSlider;
+            private readonly Label _gateThrLabel;
+            private readonly Slider _gateAttenSlider;
+            private readonly Label _gateAttenLabel;
+            private readonly Slider _gateHoldSlider;
+            private readonly Label _gateHoldLabel;
+            private readonly Slider _gateReleaseSlider;
+            private readonly Label _gateReleaseLabel;
+            private readonly Button _highCutButton;
+
+            private readonly Toggle _iosVoiceChatToggle;
+            private readonly Toggle _iosVpioBypassToggle;
+            private readonly Toggle _iosVpioAgcToggle;
+            private readonly Slider _iosInputGainSlider;
+            private readonly Label _iosInputGainLabel;
+            private readonly Button _iosMicModeButton;
+
+            private readonly Dictionary<string, Button> _presetButtons = new Dictionary<string, Button>();
+
+            private AudioTuningSnapshot _config;
+            private string _activePreset = "Proto Clean";
+            private bool _isOpen;
+            private bool _suppressCallbacks;
+            private float _nextTelemetryPollTime;
+
+            public AudioTuningDrawer(VisualElement root, Action onClose)
+            {
+                _root = root;
+                if (_root == null)
+                {
+                    return;
+                }
+
+                var header = new VisualElement();
+                header.AddToClassList("audio-tuning__header");
+                var title = new Label("Audio Tuning (Live)");
+                title.AddToClassList("audio-tuning__title");
+                title.AddToClassList("font-semibold");
+                header.Add(title);
+
+                var actions = new VisualElement();
+                actions.AddToClassList("audio-tuning__header-actions");
+                var copyBtn = new Button(CopyCurrentSettingsToClipboard) { text = "Copy" };
+                copyBtn.AddToClassList("btn");
+                copyBtn.AddToClassList("audio-tuning__chip");
+                var closeBtn = new Button(() => onClose?.Invoke()) { text = "X" };
+                closeBtn.AddToClassList("btn");
+                closeBtn.AddToClassList("audio-tuning__chip");
+                actions.Add(copyBtn);
+                actions.Add(closeBtn);
+                header.Add(actions);
+                _root.Add(header);
+
+                _feedbackLabel = new Label(string.Empty);
+                _feedbackLabel.AddToClassList("audio-tuning__feedback");
+                _feedbackLabel.AddToClassList(HiddenClass);
+                _root.Add(_feedbackLabel);
+
+                var telemetryBox = new VisualElement();
+                telemetryBox.AddToClassList("audio-tuning__telemetry");
+                _rmsLine = new Label("In: -- dBFS | Out: -- dBFS | Gate: 0 dB");
+                _rmsLine.AddToClassList("audio-tuning__telemetry-line");
+                _vadLine = new Label("VAD Speech: 0.00 | HighBand (>1.2k): 0.00");
+                _vadLine.AddToClassList("audio-tuning__telemetry-line");
+                _iosLine = new Label("iOS: --");
+                _iosLine.AddToClassList("audio-tuning__telemetry-line");
+                var meterTrack = new VisualElement();
+                meterTrack.AddToClassList("audio-tuning__meter-track");
+                _vadFill = new VisualElement();
+                _vadFill.AddToClassList("audio-tuning__meter-fill");
+                meterTrack.Add(_vadFill);
+                telemetryBox.Add(_rmsLine);
+                telemetryBox.Add(_vadLine);
+                telemetryBox.Add(_iosLine);
+                telemetryBox.Add(meterTrack);
+                _root.Add(telemetryBox);
+
+                var scroll = new ScrollView();
+                scroll.AddToClassList("audio-tuning__scroll");
+                _root.Add(scroll);
+
+                // Presets
+                var presetTitle = new Label("1-Tap A/B Presets");
+                presetTitle.AddToClassList("audio-tuning__section-title");
+                presetTitle.AddToClassList("font-semibold");
+                scroll.Add(presetTitle);
+
+                var presetRow = new VisualElement();
+                presetRow.AddToClassList("audio-tuning__presets");
+                AddPresetButton(presetRow, "Proto Clean", CreateProtoCleanPreset);
+                AddPresetButton(presetRow, "Old Main", CreateOldMainPreset);
+                AddPresetButton(presetRow, "VPIO + Gate", CreateVpioPlusGatePreset);
+                AddPresetButton(presetRow, "Max Kill", CreateMaxKillPreset);
+                AddPresetButton(presetRow, "WebRTC Only", CreateWebRtcOnlyPreset);
+                scroll.Add(presetRow);
+
+                // iOS Hardware & Session
+                var iosSection = CreateSection(scroll, "iOS Hardware & Session");
+                _iosMicModeButton = new Button(() =>
+                {
+                    AudioTuningBridge.ShowIosMicModePicker();
+                    SetFeedback("Opened iOS Mic Mode picker (try Voice Isolation).");
+                }) { text = "Open iOS Mic Mode Picker (Voice Isolation)" };
+                _iosMicModeButton.AddToClassList("btn");
+                _iosMicModeButton.AddToClassList("livestream-drawer__secondary-btn");
+                _iosMicModeButton.SetEnabled(AudioTuningBridge.IsIosDevice);
+                iosSection.Add(_iosMicModeButton);
+
+                _iosVoiceChatToggle = CreateToggle(iosSection, "AVAudioSession VoiceChat (vs VideoChat)", v =>
+                {
+                    _config.IosPreferVoiceChatMode = v;
+                    ApplyCustom();
+                });
+                _iosVpioBypassToggle = CreateToggle(iosSection, "VPIO Bypass (disable HW AEC/NS/AGC)", v =>
+                {
+                    _config.IosVpioBypass = v;
+                    ApplyCustom();
+                });
+                _iosVpioAgcToggle = CreateToggle(iosSection, "VPIO HW AGC Enabled", v =>
+                {
+                    _config.IosVpioEnableAgc = v;
+                    ApplyCustom();
+                });
+                (_iosInputGainSlider, _iosInputGainLabel) = CreateSlider(iosSection, "iOS Input Gain", 0f, 1f, v =>
+                {
+                    AudioTuningBridge.SetIosInputGain(v);
+                    _iosInputGainLabel.text = $"iOS Input Gain: {v:F2}";
+                });
+
+                // Neural Voice Gate & Squeak Removal
+                var gateSection = CreateSection(scroll, "Neural Voice Gate & Squeak Guard (Post-AGC2)");
+                _gateToggle = CreateToggle(gateSection, "Neural RNN-VAD Gate Enabled", v =>
+                {
+                    _config.GateEnabled = v;
+                    ApplyCustom();
+                });
+                _squeakGuardToggle = CreateToggle(gateSection, "Squeak Guard (block >1.2 kHz non-vocal)", v =>
+                {
+                    _config.SqueakGuardEnabled = v;
+                    ApplyCustom();
+                });
+                (_gateThrSlider, _gateThrLabel) = CreateSlider(gateSection, "Gate Speech Threshold", 0.10f, 0.90f, v =>
+                {
+                    _config.GateSpeechThreshold = v;
+                    ApplyCustom();
+                });
+                (_gateAttenSlider, _gateAttenLabel) = CreateSlider(gateSection, "Gate Attenuation (dB)", -60f, 0f, v =>
+                {
+                    _config.GateAttenuationDb = Mathf.Round(v);
+                    ApplyCustom();
+                });
+                (_gateHoldSlider, _gateHoldLabel) = CreateSlider(gateSection, "Gate Hold (ms)", 50f, 600f, v =>
+                {
+                    _config.GateHoldMs = Mathf.RoundToInt(v / 10f) * 10;
+                    ApplyCustom();
+                });
+                (_gateReleaseSlider, _gateReleaseLabel) = CreateSlider(gateSection, "Gate Release (ms)", 30f, 500f, v =>
+                {
+                    _config.GateReleaseMs = Mathf.RoundToInt(v / 10f) * 10;
+                    ApplyCustom();
+                });
+                _highCutButton = CreateCycleRow(gateSection, "High-Cut LPF (De-Squeak)", () =>
+                {
+                    var idx = Array.IndexOf(HighCutValues, _config.HighCutHz);
+                    idx = (idx + 1) % HighCutValues.Length;
+                    _config.HighCutHz = HighCutValues[idx];
+                    ApplyCustom();
+                });
+
+                // WebRTC APM & AGC2
+                var apmSection = CreateSection(scroll, "WebRTC APM & AGC2 Gain");
+                _apmToggle = CreateToggle(apmSection, "APM Master Enabled", v =>
+                {
+                    _config.ApmEnabled = v;
+                    ApplyCustom();
+                });
+                _aecButton = CreateCycleRow(apmSection, "Software AEC Mode", () =>
+                {
+                    _config.AecMode = (_config.AecMode + 1) % 3;
+                    ApplyCustom();
+                });
+                _nsButton = CreateCycleRow(apmSection, "WebRTC Noise Suppression", () =>
+                {
+                    if (!_config.NsEnabled)
+                    {
+                        _config.NsEnabled = true;
+                        _config.NsLevel = 0;
+                    }
+                    else if (_config.NsLevel < 3)
+                    {
+                        _config.NsLevel++;
+                    }
+                    else
+                    {
+                        _config.NsEnabled = false;
+                    }
+                    ApplyCustom();
+                });
+                _hpfToggle = CreateToggle(apmSection, "High-Pass Filter (80 Hz)", v =>
+                {
+                    _config.HpfEnabled = v;
+                    ApplyCustom();
+                });
+                _agcToggle = CreateToggle(apmSection, "WebRTC AGC2 Adaptive Digital", v =>
+                {
+                    _config.AgcEnabled = v;
+                    ApplyCustom();
+                });
+                (_headroomSlider, _headroomLabel) = CreateSlider(apmSection, "AGC2 Headroom dB (higher = quieter)", 1f, 18f, v =>
+                {
+                    _config.AgcHeadroomDb = Mathf.Round(v);
+                    ApplyCustom();
+                });
+                (_maxGainSlider, _maxGainLabel) = CreateSlider(apmSection, "AGC2 Max Gain (dB)", 1f, 50f, v =>
+                {
+                    _config.AgcMaxGainDb = Mathf.Round(v);
+                    if (_config.AgcInitialGainDb > _config.AgcMaxGainDb)
+                    {
+                        _config.AgcInitialGainDb = _config.AgcMaxGainDb;
+                    }
+                    ApplyCustom();
+                });
+                (_initGainSlider, _initGainLabel) = CreateSlider(apmSection, "AGC2 Initial Gain (dB)", 0f, 35f, v =>
+                {
+                    _config.AgcInitialGainDb = Mathf.Round(v);
+                    ApplyCustom();
+                });
+                (_maxNoiseSlider, _maxNoiseLabel) = CreateSlider(apmSection, "AGC2 Max Output Noise (dBFS)", -75f, -30f, v =>
+                {
+                    _config.AgcMaxOutputNoiseDbfs = Mathf.Round(v);
+                    ApplyCustom();
+                });
+                (_preGainSlider, _preGainLabel) = CreateSlider(apmSection, "Pre-APM Gain (dB)", -18f, 12f, v =>
+                {
+                    _config.PreGainDb = Mathf.Round(v);
+                    ApplyCustom();
+                });
+                (_postGainSlider, _postGainLabel) = CreateSlider(apmSection, "Post-Gate Output Gain (dB)", -18f, 12f, v =>
+                {
+                    _config.PostGainDb = Mathf.Round(v);
+                    ApplyCustom();
+                });
+            }
+
+            public void SetOpen(bool isOpen)
+            {
+                _isOpen = isOpen;
+                _root?.EnableInClassList(HiddenClass, !isOpen);
+                if (isOpen)
+                {
+                    _nextTelemetryPollTime = 0f;
+                }
+            }
+
+            public void SyncFromNative()
+            {
+                if (_root == null)
+                {
+                    return;
+                }
+
+                _config = AudioTuningBridge.GetConfig();
+                RefreshControls();
+                PollTelemetry();
+            }
+
+            public void Update()
+            {
+                if (!_isOpen || _root == null)
+                {
+                    return;
+                }
+
+                if (Time.unscaledTime >= _nextTelemetryPollTime)
+                {
+                    _nextTelemetryPollTime = Time.unscaledTime + 0.15f;
+                    PollTelemetry();
+                }
+            }
+
+            private void AddPresetButton(VisualElement parent, string name, Func<AudioTuningSnapshot> builder)
+            {
+                var btn = new Button(() =>
+                {
+                    _activePreset = name;
+                    _config = builder();
+                    AudioTuningBridge.ApplyConfig(_config);
+                    RefreshControls();
+                    SetFeedback($"Applied preset: {name}");
+                }) { text = name };
+                btn.AddToClassList("btn");
+                btn.AddToClassList("audio-tuning__chip");
+                _presetButtons[name] = btn;
+                parent.Add(btn);
+            }
+
+            private void ApplyCustom()
+            {
+                if (_suppressCallbacks)
+                {
+                    return;
+                }
+
+                _activePreset = "Custom";
+                AudioTuningBridge.ApplyConfig(_config);
+                RefreshControls();
+            }
+
+            private void RefreshControls()
+            {
+                _suppressCallbacks = true;
+                try
+                {
+                    foreach (var kv in _presetButtons)
+                    {
+                        kv.Value.EnableInClassList(SelectedClass, kv.Key == _activePreset);
+                    }
+
+                    _apmToggle.SetValueWithoutNotify(_config.ApmEnabled);
+                    _aecButton.text = AecNames[Mathf.Clamp(_config.AecMode, 0, AecNames.Length - 1)];
+                    var nsIdx = _config.NsEnabled ? Mathf.Clamp(_config.NsLevel, 0, 3) + 1 : 0;
+                    _nsButton.text = NsNames[nsIdx];
+                    _hpfToggle.SetValueWithoutNotify(_config.HpfEnabled);
+                    _agcToggle.SetValueWithoutNotify(_config.AgcEnabled);
+
+                    _headroomSlider.SetValueWithoutNotify(_config.AgcHeadroomDb);
+                    _headroomLabel.text = $"AGC2 Headroom (higher = quieter): {_config.AgcHeadroomDb:F0} dB";
+                    _maxGainSlider.SetValueWithoutNotify(_config.AgcMaxGainDb);
+                    _maxGainLabel.text = $"AGC2 Max Gain: {_config.AgcMaxGainDb:F0} dB";
+                    _initGainSlider.SetValueWithoutNotify(_config.AgcInitialGainDb);
+                    _initGainLabel.text = $"AGC2 Initial Gain: {_config.AgcInitialGainDb:F0} dB";
+                    _maxNoiseSlider.SetValueWithoutNotify(_config.AgcMaxOutputNoiseDbfs);
+                    _maxNoiseLabel.text = $"AGC2 Max Output Noise: {_config.AgcMaxOutputNoiseDbfs:F0} dBFS";
+                    _preGainSlider.SetValueWithoutNotify(_config.PreGainDb);
+                    _preGainLabel.text = $"Pre-APM Gain: {_config.PreGainDb:+0;-0;0} dB";
+                    _postGainSlider.SetValueWithoutNotify(_config.PostGainDb);
+                    _postGainLabel.text = $"Post-Gate Output Gain: {_config.PostGainDb:+0;-0;0} dB";
+
+                    _gateToggle.SetValueWithoutNotify(_config.GateEnabled);
+                    _squeakGuardToggle.SetValueWithoutNotify(_config.SqueakGuardEnabled);
+                    _gateThrSlider.SetValueWithoutNotify(_config.GateSpeechThreshold);
+                    _gateThrLabel.text = $"Gate Speech Threshold: {_config.GateSpeechThreshold:F2}";
+                    _gateAttenSlider.SetValueWithoutNotify(_config.GateAttenuationDb);
+                    _gateAttenLabel.text = $"Gate Attenuation: {_config.GateAttenuationDb:F0} dB";
+                    _gateHoldSlider.SetValueWithoutNotify(_config.GateHoldMs);
+                    _gateHoldLabel.text = $"Gate Hold: {_config.GateHoldMs} ms";
+                    _gateReleaseSlider.SetValueWithoutNotify(_config.GateReleaseMs);
+                    _gateReleaseLabel.text = $"Gate Release: {_config.GateReleaseMs} ms";
+
+                    var hcIdx = Array.IndexOf(HighCutValues, _config.HighCutHz);
+                    _highCutButton.text = hcIdx >= 0 ? HighCutNames[hcIdx] : $"{_config.HighCutHz} Hz";
+
+                    _iosVoiceChatToggle.SetValueWithoutNotify(_config.IosPreferVoiceChatMode);
+                    _iosVpioBypassToggle.SetValueWithoutNotify(_config.IosVpioBypass);
+                    _iosVpioAgcToggle.SetValueWithoutNotify(_config.IosVpioEnableAgc);
+                }
+                finally
+                {
+                    _suppressCallbacks = false;
+                }
+            }
+
+            private void PollTelemetry()
+            {
+                var t = AudioTuningBridge.GetTelemetry();
+                _rmsLine.text = $"In: {t.InputRmsDbfs:F1} dBFS | Out: {t.OutputRmsDbfs:F1} dBFS | Gate: {t.GateGainDb:F1} dB";
+                _vadLine.text = $"VAD Speech: {t.SpeechProbability:F2} | HighBand (>1.2k): {t.HighBandRatio:F2}";
+
+                var micModeName = t.IosActiveMicMode switch
+                {
+                    0 => "Standard",
+                    1 => "WideSpectrum",
+                    2 => "VoiceIsolation",
+                    _ => "N/A"
+                };
+                var vpioStr = t.IosVpioBypassActual < 0 ? "N/A" : (t.IosVpioBypassActual == 0 ? "ON" : "BYPASS");
+                var vpioAgcStr = t.IosVpioAgcActual < 0 ? "N/A" : (t.IosVpioAgcActual != 0 ? "ON" : "OFF");
+                var gainStr = t.IosInputGain >= 0f ? $"{t.IosInputGain:F2}" : "N/A";
+                _iosLine.text = $"iOS: VPIO={vpioStr} HWAGC={vpioAgcStr} Mic={micModeName} Gain={gainStr}";
+
+                _vadFill.style.width = Length.Percent(Mathf.Clamp01(t.SpeechProbability) * 100f);
+                _vadFill.EnableInClassList("is-gated", t.GateGainDb < -3f);
+
+                _iosInputGainSlider.SetEnabled(t.IosInputGainSettable);
+                if (t.IosInputGainSettable && t.IosInputGain >= 0f)
+                {
+                    _suppressCallbacks = true;
+                    _iosInputGainSlider.SetValueWithoutNotify(t.IosInputGain);
+                    _iosInputGainLabel.text = $"iOS Input Gain: {t.IosInputGain:F2}";
+                    _suppressCallbacks = false;
+                }
+                else
+                {
+                    _iosInputGainLabel.text = "iOS Input Gain: (not settable on this route)";
+                }
+            }
+
+            private void CopyCurrentSettingsToClipboard()
+            {
+                var t = AudioTuningBridge.GetTelemetry();
+                var text =
+                    $"Preset={_activePreset} APM={_config.ApmEnabled} AEC={AecNames[Mathf.Clamp(_config.AecMode, 0, 2)]} " +
+                    $"NS={(_config.NsEnabled ? NsNames[Mathf.Clamp(_config.NsLevel, 0, 3) + 1] : "Off")} HPF={_config.HpfEnabled} " +
+                    $"AGC={_config.AgcEnabled}(headroom={_config.AgcHeadroomDb:F0},max={_config.AgcMaxGainDb:F0},init={_config.AgcInitialGainDb:F0},noise={_config.AgcMaxOutputNoiseDbfs:F0}) " +
+                    $"Pre={_config.PreGainDb:F0}dB Post={_config.PostGainDb:F0}dB " +
+                    $"Gate={_config.GateEnabled}(thr={_config.GateSpeechThreshold:F2},atten={_config.GateAttenuationDb:F0}dB,hold={_config.GateHoldMs}ms,rel={_config.GateReleaseMs}ms,squeak={_config.SqueakGuardEnabled},lpf={_config.HighCutHz}Hz) " +
+                    $"iOS(voiceChat={_config.IosPreferVoiceChatMode},vpioBypass={_config.IosVpioBypass}[actual={t.IosVpioBypassActual}],vpioAgc={_config.IosVpioEnableAgc}[actual={t.IosVpioAgcActual}],micMode={t.IosActiveMicMode})";
+                GUIUtility.systemCopyBuffer = text;
+                SetFeedback("Copied current audio settings to clipboard.");
+            }
+
+            private void SetFeedback(string message)
+            {
+                _feedbackLabel.text = message;
+                _feedbackLabel.EnableInClassList(HiddenClass, string.IsNullOrEmpty(message));
+            }
+
+            private static VisualElement CreateSection(VisualElement parent, string title)
+            {
+                var sec = new VisualElement();
+                sec.AddToClassList("audio-tuning__section");
+                var lbl = new Label(title);
+                lbl.AddToClassList("audio-tuning__section-title");
+                lbl.AddToClassList("font-semibold");
+                sec.Add(lbl);
+                parent.Add(sec);
+                return sec;
+            }
+
+            private static Toggle CreateToggle(VisualElement parent, string label, Action<bool> onChange)
+            {
+                var toggle = new Toggle(label);
+                toggle.AddToClassList("audio-tuning__toggle");
+                toggle.RegisterValueChangedCallback(evt => onChange(evt.newValue));
+                parent.Add(toggle);
+                return toggle;
+            }
+
+            private static (Slider, Label) CreateSlider(VisualElement parent, string label, float min, float max, Action<float> onChange)
+            {
+                var row = new VisualElement();
+                row.AddToClassList("audio-tuning__slider-row");
+                var lbl = new Label(label);
+                lbl.AddToClassList("audio-tuning__slider-label");
+                var slider = new Slider(min, max);
+                slider.RegisterValueChangedCallback(evt => onChange(evt.newValue));
+                row.Add(lbl);
+                row.Add(slider);
+                parent.Add(row);
+                return (slider, lbl);
+            }
+
+            private static Button CreateCycleRow(VisualElement parent, string label, Action onClick)
+            {
+                var row = new VisualElement();
+                row.AddToClassList("audio-tuning__cycle-row");
+                var lbl = new Label(label);
+                lbl.AddToClassList("audio-tuning__cycle-label");
+                var btn = new Button(onClick) { text = "--" };
+                btn.AddToClassList("btn");
+                btn.AddToClassList("audio-tuning__chip");
+                row.Add(lbl);
+                row.Add(btn);
+                parent.Add(row);
+                return btn;
+            }
+
+            private static AudioTuningSnapshot CreateProtoCleanPreset() => new AudioTuningSnapshot
+            {
+                ApmEnabled = true,
+                AecMode = 1, // AEC3
+                NsEnabled = true,
+                NsLevel = 2, // High
+                HpfEnabled = true,
+                AgcEnabled = true,
+                AgcHeadroomDb = 9f,
+                AgcMaxGainDb = 15f,
+                AgcInitialGainDb = 6f,
+                AgcMaxOutputNoiseDbfs = -58f,
+                AgcFixedDigitalGainDb = 0f,
+                PreGainDb = 0f,
+                PostGainDb = 0f,
+                GateEnabled = true,
+                GateSpeechThreshold = 0.45f,
+                GateAttenuationDb = -30f,
+                GateHoldMs = 250,
+                GateReleaseMs = 150,
+                SqueakGuardEnabled = true,
+                HighCutHz = 7500,
+                IosVpioBypass = false,
+                IosVpioEnableAgc = true,
+                IosPreferVoiceChatMode = false,
+            };
+
+            private static AudioTuningSnapshot CreateOldMainPreset() => new AudioTuningSnapshot
+            {
+                ApmEnabled = true,
+                AecMode = 2, // AECM
+                NsEnabled = true,
+                NsLevel = 3, // VeryHigh
+                HpfEnabled = true,
+                AgcEnabled = true,
+                AgcHeadroomDb = 3f,
+                AgcMaxGainDb = 50f,
+                AgcInitialGainDb = 30f,
+                AgcMaxOutputNoiseDbfs = -40f,
+                AgcFixedDigitalGainDb = 0f,
+                PreGainDb = 0f,
+                PostGainDb = 0f,
+                GateEnabled = false,
+                GateSpeechThreshold = 0.45f,
+                GateAttenuationDb = -30f,
+                GateHoldMs = 250,
+                GateReleaseMs = 150,
+                SqueakGuardEnabled = false,
+                HighCutHz = 0,
+                IosVpioBypass = false,
+                IosVpioEnableAgc = true,
+                IosPreferVoiceChatMode = false,
+            };
+
+            private static AudioTuningSnapshot CreateVpioPlusGatePreset() => new AudioTuningSnapshot
+            {
+                ApmEnabled = true,
+                AecMode = 0, // VPIO HW AEC only
+                NsEnabled = false, // VPIO HW NS only
+                NsLevel = 2,
+                HpfEnabled = true,
+                AgcEnabled = false, // VPIO HW AGC only
+                AgcHeadroomDb = 9f,
+                AgcMaxGainDb = 15f,
+                AgcInitialGainDb = 6f,
+                AgcMaxOutputNoiseDbfs = -58f,
+                AgcFixedDigitalGainDb = 0f,
+                PreGainDb = 0f,
+                PostGainDb = -3f,
+                GateEnabled = true,
+                GateSpeechThreshold = 0.45f,
+                GateAttenuationDb = -32f,
+                GateHoldMs = 250,
+                GateReleaseMs = 150,
+                SqueakGuardEnabled = true,
+                HighCutHz = 7500,
+                IosVpioBypass = false,
+                IosVpioEnableAgc = true,
+                IosPreferVoiceChatMode = true,
+            };
+
+            private static AudioTuningSnapshot CreateMaxKillPreset() => new AudioTuningSnapshot
+            {
+                ApmEnabled = true,
+                AecMode = 1, // AEC3
+                NsEnabled = true,
+                NsLevel = 3, // VeryHigh
+                HpfEnabled = true,
+                AgcEnabled = true,
+                AgcHeadroomDb = 10f,
+                AgcMaxGainDb = 10f,
+                AgcInitialGainDb = 3f,
+                AgcMaxOutputNoiseDbfs = -62f,
+                AgcFixedDigitalGainDb = 0f,
+                PreGainDb = 0f,
+                PostGainDb = -2f,
+                GateEnabled = true,
+                GateSpeechThreshold = 0.55f,
+                GateAttenuationDb = -42f,
+                GateHoldMs = 220,
+                GateReleaseMs = 120,
+                SqueakGuardEnabled = true,
+                HighCutHz = 6000,
+                IosVpioBypass = false,
+                IosVpioEnableAgc = true,
+                IosPreferVoiceChatMode = true,
+            };
+
+            private static AudioTuningSnapshot CreateWebRtcOnlyPreset() => new AudioTuningSnapshot
+            {
+                ApmEnabled = true,
+                AecMode = 1, // AEC3
+                NsEnabled = true,
+                NsLevel = 2, // High
+                HpfEnabled = true,
+                AgcEnabled = true,
+                AgcHeadroomDb = 8f,
+                AgcMaxGainDb = 20f,
+                AgcInitialGainDb = 10f,
+                AgcMaxOutputNoiseDbfs = -55f,
+                AgcFixedDigitalGainDb = 0f,
+                PreGainDb = 0f,
+                PostGainDb = 0f,
+                GateEnabled = true,
+                GateSpeechThreshold = 0.45f,
+                GateAttenuationDb = -30f,
+                GateHoldMs = 250,
+                GateReleaseMs = 150,
+                SqueakGuardEnabled = true,
+                HighCutHz = 7500,
+                IosVpioBypass = true,
+                IosVpioEnableAgc = false,
+                IosPreferVoiceChatMode = false,
+            };
         }
     }
 }

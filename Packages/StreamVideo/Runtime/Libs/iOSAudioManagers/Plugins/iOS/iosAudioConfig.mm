@@ -41,6 +41,10 @@ static BOOL s_streamOutputRouteExplicit = NO;
 // SelectedOutputRoute stays aligned with actual iOS hardware output.
 static int s_streamObservedOutputRoute = -1;
 static BOOL s_streamActiveOutputRouteChanged = NO;
+// Runtime tuning: allow switching Speaker mode between VideoChat (far-field) and VoiceChat (tight voice).
+static BOOL s_streamPreferVoiceChatMode = NO;
+// Prototype: avoid slamming adjustable preamp gain to 1.0 on configure unless explicitly requested.
+static float s_streamPreferredInputGain = -1.0f;
 
 extern "C" {
 
@@ -282,7 +286,7 @@ static BOOL StreamApplyVideoChatCategory() {
                   AVAudioSessionCategoryOptionAllowBluetoothA2DP |
                   AVAudioSessionCategoryOptionAllowAirPlay;
     } else {
-        mode = AVAudioSessionModeVideoChat;
+        mode = s_streamPreferVoiceChatMode ? AVAudioSessionModeVoiceChat : AVAudioSessionModeVideoChat;
         options = AVAudioSessionCategoryOptionAllowBluetooth |
                   AVAudioSessionCategoryOptionAllowBluetoothA2DP |
                   AVAudioSessionCategoryOptionAllowAirPlay |
@@ -538,9 +542,77 @@ int _StreamConfigureAudioSessionForWebRTC() {
               ioBufferMs, preferredIoBufferMs);
     }
 
-    _StreamMaximizeInputGain();
+    if (s_streamPreferredInputGain >= 0.0f && audioSession.isInputGainSettable) {
+        NSError *gainError = nil;
+        [audioSession setInputGain:s_streamPreferredInputGain error:&gainError];
+        if (gainError) {
+            NSLog(@"[StreamVideo iOS Audio] Could not set input gain %.2f: %@", s_streamPreferredInputGain, gainError);
+        }
+    }
 
     return ok ? 1 : 0;
+}
+
+void _StreamSetPreferVoiceChatMode(int preferVoiceChat) {
+    s_streamPreferVoiceChatMode = (preferVoiceChat != 0);
+    if (s_streamSessionConfigured) {
+        StreamApplyVideoChatCategory();
+        StreamApplyStoredOutputRoute();
+        AVAudioSession *audioSession = [AVAudioSession sharedInstance];
+        StreamRestorePreferredIOParamsIfDrifted(audioSession);
+        NSLog(@"[StreamVideo iOS Audio] SetPreferVoiceChatMode(%d): mode=%@ sampleRate=%.0f IOBuffer=%.1fms",
+              preferVoiceChat, audioSession.mode, audioSession.sampleRate, audioSession.IOBufferDuration * 1000.0);
+    }
+}
+
+int _StreamGetPreferVoiceChatMode() {
+    return s_streamPreferVoiceChatMode ? 1 : 0;
+}
+
+int _StreamSetInputGain(float gain) {
+    if (gain < 0.0f) gain = 0.0f;
+    if (gain > 1.0f) gain = 1.0f;
+    s_streamPreferredInputGain = gain;
+    AVAudioSession *audioSession = [AVAudioSession sharedInstance];
+    if (!audioSession.isInputGainSettable) {
+        return 0;
+    }
+    NSError *error = nil;
+    BOOL ok = [audioSession setInputGain:gain error:&error];
+    if (!ok || error) {
+        NSLog(@"[StreamVideo iOS Audio] SetInputGain(%.2f) failed: %@", gain, error);
+        return 0;
+    }
+    return 1;
+}
+
+float _StreamGetInputGain() {
+    AVAudioSession *audioSession = [AVAudioSession sharedInstance];
+    return audioSession.inputGain;
+}
+
+int _StreamIsInputGainSettable() {
+    return [AVAudioSession sharedInstance].isInputGainSettable ? 1 : 0;
+}
+
+int _StreamGetActiveMicrophoneMode() {
+    if (@available(iOS 15.0, *)) {
+        switch (AVCaptureDevice.activeMicrophoneMode) {
+            case AVCaptureMicrophoneModeStandard: return 0;
+            case AVCaptureMicrophoneModeWideSpectrum: return 1;
+            case AVCaptureMicrophoneModeVoiceIsolation: return 2;
+            default: return -1;
+        }
+    }
+    return -1;
+}
+
+void _StreamShowMicrophoneModePicker() {
+    if (@available(iOS 15.0, *)) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [AVCaptureDevice showSystemUserInterface:AVCaptureSystemUserInterfaceMicrophoneModes];
+        });
+    }
 }
 
 // Tear down the session so other apps can resume audio. Safe to call when no

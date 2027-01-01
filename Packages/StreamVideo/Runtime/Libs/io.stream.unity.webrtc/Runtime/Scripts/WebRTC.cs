@@ -733,6 +733,49 @@ namespace Unity.WebRTC
         VoiceCommunication = 2
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct AudioProcessingTuningConfig
+    {
+        public int apmEnabled;
+        public int aecMode; // 0 = Off, 1 = AEC3, 2 = AECM
+        public int nsEnabled;
+        public int nsLevel; // 0 = Low, 1 = Moderate, 2 = High, 3 = VeryHigh
+        public int hpfEnabled;
+
+        public int agcEnabled;
+        public float agcHeadroomDb;
+        public float agcMaxGainDb;
+        public float agcInitialGainDb;
+        public float agcMaxOutputNoiseDbfs;
+        public float agcFixedDigitalGainDb;
+
+        public float preGainDb;
+        public float postGainDb;
+
+        public int gateEnabled;
+        public float gateSpeechThreshold;
+        public float gateAttenuationDb;
+        public int gateHoldMs;
+        public int gateReleaseMs;
+        public int squeakGuardEnabled;
+        public int highCutHz;
+
+        public int iosVpioBypass;
+        public int iosVpioEnableAgc;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct AudioProcessingTelemetry
+    {
+        public float inputRmsDbfs;
+        public float outputRmsDbfs;
+        public float speechProbability;
+        public float gateGainDb;
+        public float highBandRatio;
+        public int iosVpioBypassActual;
+        public int iosVpioAgcActual;
+    }
+
     /// <summary>
     ///     Provides utilities and management functions for integrating WebRTC functionality.
     /// </summary>
@@ -1139,6 +1182,23 @@ namespace Unity.WebRTC
         public static void GetAudioProcessingModuleConfig(out bool enabled, out bool echoCancellationEnabled, out bool autoGainEnabled, out bool noiseSuppressionEnabled, out int noiseSuppressionLevel)
         {
             WebRTC.Context.GetAudioProcessingModuleConfig(out enabled, out echoCancellationEnabled, out autoGainEnabled, out noiseSuppressionEnabled, out noiseSuppressionLevel);
+        }
+
+        public static void SetAudioProcessingTuning(AudioProcessingTuningConfig tuning)
+        {
+            WebRTC.Context.SetAudioProcessingTuning(ref tuning);
+        }
+
+        public static AudioProcessingTuningConfig GetAudioProcessingTuning()
+        {
+            WebRTC.Context.GetAudioProcessingTuning(out var tuning);
+            return tuning;
+        }
+
+        public static AudioProcessingTelemetry GetAudioProcessingTelemetry()
+        {
+            WebRTC.Context.GetAudioProcessingTelemetry(out var telemetry);
+            return telemetry;
         }
 
         // Channel count is intentionally not a parameter. WebRTC's voice pipeline (APM, mixer,
@@ -1963,6 +2023,15 @@ namespace Unity.WebRTC
 
         [DllImport(WebRTC.Lib)]
         public static extern void GetAudioProcessingModuleConfig(IntPtr context, out bool enabled, out bool echoCancellationEnabled, out bool autoGainEnabled, out bool noiseSuppressionEnabled, out int noiseSuppressionLevel);
+
+        [DllImport(WebRTC.Lib)]
+        public static extern void SetAudioProcessingTuning(IntPtr context, ref AudioProcessingTuningConfig tuning);
+
+        [DllImport(WebRTC.Lib)]
+        public static extern void GetAudioProcessingTuning(IntPtr context, out AudioProcessingTuningConfig tuning);
+
+        [DllImport(WebRTC.Lib)]
+        public static extern void GetAudioProcessingTelemetry(IntPtr context, out AudioProcessingTelemetry telemetry);
 
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX
         [DllImport(WebRTC.Lib)]

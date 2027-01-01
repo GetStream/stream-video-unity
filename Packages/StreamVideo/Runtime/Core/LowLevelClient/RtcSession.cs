@@ -1715,6 +1715,11 @@ namespace StreamVideo.Core.LowLevelClient
             public const byte DirectionPlayback = 1 << 0;
             public const byte DirectionCapture = 1 << 1;
 
+            // Matches unity::webrtc::AudioRecoveryFailureReason in the WebRTC fork.
+            public const int FailureReasonActivationDenied = 7;
+            public const int FailureReasonPermissionDenied = 8;
+            public const int FailureReasonRetriesExhausted = 14;
+
             public NativeAudioRecoveryStatus(
                 ulong ownerGeneration,
                 ulong interruptionSequence,
@@ -1764,6 +1769,10 @@ namespace StreamVideo.Core.LowLevelClient
             public bool IsInterrupted => State == NativeAudioRecoveryState.Interrupted;
 
             public bool IsRecovered => State == NativeAudioRecoveryState.Recovered;
+
+            public bool NeedsForegroundFallback =>
+                State == NativeAudioRecoveryState.PendingForeground ||
+                (State == NativeAudioRecoveryState.Failed && FailureReason != FailureReasonPermissionDenied);
 
             public bool HasAllRequestedDirectionsVerified =>
                 (VerifiedDirections & RequestedDirections) == RequestedDirections;

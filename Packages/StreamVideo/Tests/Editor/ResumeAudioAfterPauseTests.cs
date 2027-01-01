@@ -949,6 +949,164 @@ namespace StreamVideo.Tests.Editor
                 "Background-enabled call must publish managedAudioSuspended=false.");
         }
 
+        [Test]
+        public void When_native_foreground_recovery_exhausts_without_pause_expect_managed_watchdog_retries_within_shared_budget_and_stops()
+        {
+            PublishMicrophone(CallingState.Joined);
+            _session.SetNativeAudioPlaybackOpenForTests(true);
+            _session.FramesPlayed = 100;
+
+            var now = 10f;
+            _session.NativeRecoveryStatus = new RtcSession.NativeAudioRecoveryStatus(
+                ownerGeneration: 1,
+                interruptionSequence: 2,
+                desiredStateRevision: 3,
+                state: RtcSession.NativeAudioRecoveryState.Rebuilding,
+                failureReason: 0,
+                verifiedDirections: 0,
+                requestedDirections: RtcSession.NativeAudioRecoveryStatus.DirectionPlayback |
+                                     RtcSession.NativeAudioRecoveryStatus.DirectionCapture,
+                attemptsUsed: 1,
+                completedInBackground: false,
+                playoutDelta: 0,
+                captureDelta: 0,
+                lastTransitionElapsedMs: 100);
+            _client.UpdateAudioDeviceRecovery(now);
+
+            Assert.That(_client.AudioDeviceCheckPending, Is.False,
+                "In-flight native foreground recovery must not arm a competing managed watchdog.");
+
+            _session.NativeRecoveryStatus = new RtcSession.NativeAudioRecoveryStatus(
+                ownerGeneration: 1,
+                interruptionSequence: 2,
+                desiredStateRevision: 3,
+                state: RtcSession.NativeAudioRecoveryState.PendingForeground,
+                failureReason: RtcSession.NativeAudioRecoveryStatus.FailureReasonRetriesExhausted,
+                verifiedDirections: 0,
+                requestedDirections: RtcSession.NativeAudioRecoveryStatus.DirectionPlayback |
+                                     RtcSession.NativeAudioRecoveryStatus.DirectionCapture,
+                attemptsUsed: 3,
+                completedInBackground: false,
+                playoutDelta: 0,
+                captureDelta: 0,
+                lastTransitionElapsedMs: 2500);
+            now += 2.5f;
+            _client.UpdateAudioDeviceRecovery(now);
+
+            Assert.That(_client.AudioDeviceCheckPending, Is.True,
+                "Exhausted foreground native recovery must arm the managed watchdog without requiring a pause/resume cycle.");
+            Assert.That(_session.RestartCalls, Is.Zero,
+                "Arming the watchdog waits for the settle/sample window before running a managed restart.");
+
+            for (var i = 0; i < 5; i++)
+            {
+                now = SampleAndAdvanceFrames(now, framesAtSample: 100, framesAtVerify: 100);
+            }
+
+            Assert.That(_session.RestartCalls, Is.EqualTo(2),
+                "Managed fallback shares the 5-attempt budget with the 3 native attempts and performs at most 2 restarts.");
+            Assert.That(_client.AudioDeviceCheckPending, Is.False,
+                "The watchdog stops once the shared attempt budget is exhausted.");
+
+            _client.UpdateAudioDeviceRecovery(now + 5f);
+
+            Assert.That(_client.AudioDeviceCheckPending, Is.False,
+                "The same exhausted (ownerGeneration, interruptionSequence) must not re-arm an infinite retry loop.");
+            Assert.That(_session.RestartCalls, Is.EqualTo(2),
+                "No additional restarts may fire after the shared budget is exhausted.");
+        }
+
+        [Test]
+        public void When_new_native_foreground_interruption_fails_after_prior_exhaustion_expect_fresh_shared_budget()
+        {
+            PublishMicrophone(CallingState.Joined);
+            _session.SetNativeAudioPlaybackOpenForTests(true);
+            _session.FramesPlayed = 100;
+
+            var now = 10f;
+            _session.NativeRecoveryStatus = new RtcSession.NativeAudioRecoveryStatus(
+                ownerGeneration: 1,
+                interruptionSequence: 2,
+                desiredStateRevision: 3,
+                state: RtcSession.NativeAudioRecoveryState.PendingForeground,
+                failureReason: RtcSession.NativeAudioRecoveryStatus.FailureReasonRetriesExhausted,
+                verifiedDirections: 0,
+                requestedDirections: RtcSession.NativeAudioRecoveryStatus.DirectionPlayback |
+                                     RtcSession.NativeAudioRecoveryStatus.DirectionCapture,
+                attemptsUsed: 3,
+                completedInBackground: false,
+                playoutDelta: 0,
+                captureDelta: 0,
+                lastTransitionElapsedMs: 2500);
+            _client.UpdateAudioDeviceRecovery(now);
+            for (var i = 0; i < 3; i++)
+            {
+                now = SampleAndAdvanceFrames(now, framesAtSample: 100, framesAtVerify: 100);
+            }
+            Assert.That(_session.RestartCalls, Is.EqualTo(2),
+                "First exhausted foreground sequence uses its 2 remaining managed attempts.");
+
+            // A subsequent interruption sequence ends with ActivationDenied after 1 native attempt.
+            _session.NativeRecoveryStatus = new RtcSession.NativeAudioRecoveryStatus(
+                ownerGeneration: 1,
+                interruptionSequence: 3,
+                desiredStateRevision: 3,
+                state: RtcSession.NativeAudioRecoveryState.PendingForeground,
+                failureReason: RtcSession.NativeAudioRecoveryStatus.FailureReasonActivationDenied,
+                verifiedDirections: 0,
+                requestedDirections: RtcSession.NativeAudioRecoveryStatus.DirectionPlayback |
+                                     RtcSession.NativeAudioRecoveryStatus.DirectionCapture,
+                attemptsUsed: 1,
+                completedInBackground: false,
+                playoutDelta: 0,
+                captureDelta: 0,
+                lastTransitionElapsedMs: 5000);
+            now += 1f;
+            _client.UpdateAudioDeviceRecovery(now);
+
+            Assert.That(_client.AudioDeviceCheckPending, Is.True,
+                "A new foreground interruption sequence must arm the managed fallback watchdog.");
+
+            now = SampleAndAdvanceFrames(now, framesAtSample: 100, framesAtVerify: 100);
+            Assert.That(_session.RestartCalls, Is.EqualTo(3),
+                "The new interruption sequence must start with a fresh shared budget instead of inheriting the prior exhaustion.");
+
+            // Recovery succeeds once frames advance after the managed restart.
+            now = SampleAndAdvanceFrames(now, framesAtSample: 100, framesAtVerify: 600);
+            Assert.That(_client.AudioDeviceCheckPending, Is.False,
+                "The watchdog clears once playout advances after the managed fallback restart.");
+            Assert.That(_session.RestartCalls, Is.EqualTo(3),
+                "No extra restart runs once audio is healthy.");
+        }
+
+        [Test]
+        public void When_native_recovery_fails_with_permission_denied_expect_no_managed_restart_loop()
+        {
+            PublishMicrophone(CallingState.Joined);
+            _session.SetNativeAudioPlaybackOpenForTests(false);
+            _session.FramesPlayed = 0;
+            _session.NativeRecoveryStatus = new RtcSession.NativeAudioRecoveryStatus(
+                ownerGeneration: 1,
+                interruptionSequence: 2,
+                desiredStateRevision: 3,
+                state: RtcSession.NativeAudioRecoveryState.Failed,
+                failureReason: RtcSession.NativeAudioRecoveryStatus.FailureReasonPermissionDenied,
+                verifiedDirections: 0,
+                requestedDirections: RtcSession.NativeAudioRecoveryStatus.DirectionCapture,
+                attemptsUsed: 1,
+                completedInBackground: false,
+                playoutDelta: 0,
+                captureDelta: 0,
+                lastTransitionElapsedMs: 100);
+
+            _client.UpdateAudioDeviceRecovery(10f);
+
+            Assert.That(_client.AudioDeviceCheckPending, Is.False,
+                "PermissionDenied must not arm managed audio restart retries.");
+            Assert.That(_session.RestartCalls, Is.Zero,
+                "PermissionDenied must not restart audio devices.");
+        }
+
         private void PrepareBackgroundCall(bool backgroundAudioEnabled, CallBackgroundHealthTimer timer)
         {
             _client.EnableMobilePauseForTests();

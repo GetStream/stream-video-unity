@@ -29,14 +29,12 @@ static const int32_t kStreamSessionConfigureActivationDenied = 2;
 typedef int32_t (*StreamSessionConfigureCbFn)(int32_t outputRoute, int32_t mixWithOthersRequested, void* userData);
 typedef int32_t (*StreamSessionHealthCbFn)(void* userData);
 typedef void (*StreamRegisterRecoveryCbsFn)(StreamSessionConfigureCbFn, StreamSessionHealthCbFn, void*);
-typedef void (*StreamClearRecoveryCbsFn)(void);
 typedef void (*StreamNotifyIntFn)(int32_t);
 typedef void (*StreamNotifyVoidFn)(void);
 typedef void (*StreamNotifyRouteFn)(int32_t, int32_t);
 
 struct StreamWebRTCRecoveryBridge {
     StreamRegisterRecoveryCbsFn registerCallbacks = nullptr;
-    StreamClearRecoveryCbsFn clearCallbacks = nullptr;
     StreamNotifyIntFn notifyAppBackgrounded = nullptr;
     StreamNotifyIntFn notifyInterruptionBegan = nullptr;
     StreamNotifyIntFn notifyInterruptionEnded = nullptr;
@@ -50,8 +48,6 @@ static const StreamWebRTCRecoveryBridge& StreamGetRecoveryBridge() {
     dispatch_once(&onceToken, ^{
         s_bridge.registerCallbacks =
             (StreamRegisterRecoveryCbsFn)dlsym(RTLD_DEFAULT, "RegisterAudioRecoverySessionCallbacks");
-        s_bridge.clearCallbacks =
-            (StreamClearRecoveryCbsFn)dlsym(RTLD_DEFAULT, "ClearAudioRecoverySessionCallbacks");
         s_bridge.notifyAppBackgrounded =
             (StreamNotifyIntFn)dlsym(RTLD_DEFAULT, "NotifyAudioRecoveryAppBackgrounded");
         s_bridge.notifyInterruptionBegan =
@@ -846,14 +842,20 @@ static void StreamEnsureNotificationObserversInstalled() {
                     StreamRecordObservedOutputRoute(kStreamOutputRouteSpeaker);
                     notifiedRoute = kStreamOutputRouteSpeaker;
                 } else {
-                    if (liveRoute >= 0 && liveRoute != s_streamOutputRoute) {
+                    BOOL routeChanged = (liveRoute >= 0 && liveRoute != s_streamOutputRoute);
+                    if (routeChanged) {
                         s_streamOutputRoute = liveRoute;
                         s_streamOutputRouteExplicit = NO;
                         StreamRecordObservedOutputRoute(liveRoute);
                     }
 
-                    if (s_streamMixWithOthersRequested && s_streamMixWithOthersDegraded) {
-                        // Retry preferred mixing policy on a genuine hardware/override route change.
+                    // Retry preferred mixing policy on a genuine hardware route change or an
+                    // override that actually switched routes. Do not retry on same-route Override
+                    // notifications, because our own setCategory + overrideOutputAudioPort echo
+                    // posts AVAudioSessionRouteChangeReasonOverride and would otherwise loop.
+                    if (s_streamMixWithOthersRequested &&
+                        s_streamMixWithOthersDegraded &&
+                        (routeChanged || reason != AVAudioSessionRouteChangeReasonOverride)) {
                         s_streamMixWithOthersDegraded = NO;
                         if (StreamApplyVideoChatCategory()) {
                             StreamApplyStoredOutputRoute();
@@ -1107,24 +1109,10 @@ void _StreamSetMixWithOthers(int enabled) {
     }
 }
 
-int _StreamIsMixWithOthersEffective() {
-    std::lock_guard<std::recursive_mutex> lock(s_streamSessionMutex);
-    return s_streamMixWithOthersEffective ? 1 : 0;
-}
-
-int _StreamIsMixWithOthersDegraded() {
-    std::lock_guard<std::recursive_mutex> lock(s_streamSessionMutex);
-    return s_streamMixWithOthersDegraded ? 1 : 0;
-}
-
 void _StreamEnsureNativeRecoveryBridgeReady() {
     StreamEnsureNotificationObserversInstalled();
     StreamSnapshotAppStateOnMainThread();
     StreamEnsureNativeRecoveryBridgeRegistered();
-}
-
-int _StreamIsAppInBackground() {
-    return s_streamAppInBackground.load(std::memory_order_acquire) ? 1 : 0;
 }
 
 // Returns 1 if the session is configured for VoiceProcessingIO

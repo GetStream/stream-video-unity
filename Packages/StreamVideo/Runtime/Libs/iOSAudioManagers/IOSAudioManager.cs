@@ -71,16 +71,7 @@ namespace StreamVideo.Libs.iOSAudioManagers
         private static extern void _StreamSetMixWithOthers(int enabled);
 
         [DllImport("__Internal")]
-        private static extern int _StreamIsMixWithOthersEffective();
-
-        [DllImport("__Internal")]
-        private static extern int _StreamIsMixWithOthersDegraded();
-
-        [DllImport("__Internal")]
         private static extern void _StreamEnsureNativeRecoveryBridgeReady();
-
-        [DllImport("__Internal")]
-        private static extern int _StreamIsAppInBackground();
 #endif
 
         /// <summary>
@@ -334,38 +325,6 @@ namespace StreamVideo.Libs.iOSAudioManagers
         }
 
         /// <summary>
-        /// <c>true</c> when <c>AVAudioSessionCategoryOptionMixWithOthers</c> was active on the
-        /// most recent session activation or route update.
-        /// </summary>
-        internal static bool IsMixWithOthersEffective
-        {
-            get
-            {
-#if UNITY_IOS && !UNITY_EDITOR
-                return _StreamIsMixWithOthersEffective() == 1;
-#else
-                throw NotSupported(nameof(IsMixWithOthersEffective));
-#endif
-            }
-        }
-
-        /// <summary>
-        /// <c>true</c> when <c>MixWithOthers</c> was requested for the current route but iOS
-        /// rejected or dropped it, causing a one-shot fallback to the unmixed route policy.
-        /// </summary>
-        internal static bool IsMixWithOthersDegraded
-        {
-            get
-            {
-#if UNITY_IOS && !UNITY_EDITOR
-                return _StreamIsMixWithOthersDegraded() == 1;
-#else
-                throw NotSupported(nameof(IsMixWithOthersDegraded));
-#endif
-            }
-        }
-
-        /// <summary>
         /// Ensures iOS notification observers (<c>AVAudioSession</c> + <c>UIApplication</c>) and
         /// the native WebRTC recovery session callbacks are registered before taking audio ownership.
         /// </summary>
@@ -376,18 +335,6 @@ namespace StreamVideo.Libs.iOSAudioManagers
 #else
             throw NotSupported(nameof(EnsureNativeRecoveryBridgeReady));
 #endif
-        }
-
-        internal static bool IsAppInBackground
-        {
-            get
-            {
-#if UNITY_IOS && !UNITY_EDITOR
-                return _StreamIsAppInBackground() == 1;
-#else
-                throw NotSupported(nameof(IsAppInBackground));
-#endif
-            }
         }
 
         /// <summary>

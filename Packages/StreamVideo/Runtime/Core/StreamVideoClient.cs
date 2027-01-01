@@ -452,10 +452,7 @@ namespace StreamVideo.Core
             {
                 if (nativeStatus.IsInFlight)
                 {
-                    if (nativeStatus.AttemptsUsed > _audioDeviceRestartAttempts)
-                    {
-                        _audioDeviceRestartAttempts = nativeStatus.AttemptsUsed;
-                    }
+                    SyncNativeRecoveryAttemptCount(nativeStatus);
 
                     if (_audioDeviceCheckDueAt.HasValue && unscaledNow >= _audioDeviceCheckDueAt.Value)
                     {
@@ -468,6 +465,22 @@ namespace StreamVideo.Core
 
                 if (nativeStatus.IsInterrupted)
                 {
+                    return;
+                }
+
+                if (rtcSession.HasActiveNativeAudio
+                    && !_audioDeviceCheckDueAt.HasValue
+                    && nativeStatus.NeedsForegroundFallback
+                    && !IsManagedFallbackArmed(nativeStatus))
+                {
+                    SyncNativeRecoveryAttemptCount(nativeStatus);
+                    MarkManagedFallbackArmed(nativeStatus);
+                    _logs.Warning(
+                        $"Native iOS audio recovery deferred in foreground "
+                        + $"(gen={nativeStatus.OwnerGeneration}, seq={nativeStatus.InterruptionSequence}, "
+                        + $"state={nativeStatus.State}, reason={nativeStatus.FailureReason}, "
+                        + $"attempts={nativeStatus.AttemptsUsed}); arming managed audio device check.");
+                    BeginAudioDeviceCheck(unscaledNow, resetAttempts: false);
                     return;
                 }
             }
@@ -591,6 +604,32 @@ namespace StreamVideo.Core
             _audioDeviceCheckCaptureBaseline = null;
         }
 
+        private void SyncNativeRecoveryAttemptCount(RtcSession.NativeAudioRecoveryStatus status)
+        {
+            var isNewSequence = _lastNativeRecoveryGeneration != status.OwnerGeneration
+                || _lastNativeRecoverySequence != status.InterruptionSequence;
+            if (isNewSequence)
+            {
+                _lastNativeRecoveryGeneration = status.OwnerGeneration;
+                _lastNativeRecoverySequence = status.InterruptionSequence;
+                _audioDeviceRestartAttempts = status.AttemptsUsed;
+            }
+            else if (status.AttemptsUsed > _audioDeviceRestartAttempts)
+            {
+                _audioDeviceRestartAttempts = status.AttemptsUsed;
+            }
+        }
+
+        private bool IsManagedFallbackArmed(RtcSession.NativeAudioRecoveryStatus status)
+            => _managedFallbackArmedGeneration == status.OwnerGeneration
+               && _managedFallbackArmedSequence == status.InterruptionSequence;
+
+        private void MarkManagedFallbackArmed(RtcSession.NativeAudioRecoveryStatus status)
+        {
+            _managedFallbackArmedGeneration = status.OwnerGeneration;
+            _managedFallbackArmedSequence = status.InterruptionSequence;
+        }
+
         internal void ApplyMobileApplicationPause(bool pauseStatus)
         {
             if (!pauseStatus)
@@ -661,7 +700,10 @@ namespace StreamVideo.Core
                             $"Joining in-flight native iOS audio recovery on resume "
                             + $"(gen={nativeStatus.OwnerGeneration}, seq={nativeStatus.InterruptionSequence}, "
                             + $"state={nativeStatus.State}, attempts={nativeStatus.AttemptsUsed}).");
-                        _audioDeviceRestartAttempts = Math.Max(_audioDeviceRestartAttempts, nativeStatus.AttemptsUsed);
+                        _lastNativeRecoveryGeneration = nativeStatus.OwnerGeneration;
+                        _lastNativeRecoverySequence = nativeStatus.InterruptionSequence;
+                        _audioDeviceRestartAttempts = nativeStatus.AttemptsUsed;
+                        MarkManagedFallbackArmed(nativeStatus);
                         _audioDeviceManager.ReapplySelectedOutputRoute();
                         BeginAudioDeviceCheck(Time.unscaledTime, resetAttempts: false);
                     }
@@ -671,6 +713,7 @@ namespace StreamVideo.Core
                             $"Native iOS audio recovery already verified before foreground "
                             + $"(gen={nativeStatus.OwnerGeneration}, seq={nativeStatus.InterruptionSequence}, "
                             + $"bgDone={nativeStatus.CompletedInBackground}); skipping restart.");
+                        MarkManagedFallbackArmed(nativeStatus);
                         _audioDeviceManager.ReapplySelectedOutputRoute();
                         BeginAudioDeviceCheck(Time.unscaledTime);
                     }
@@ -694,7 +737,10 @@ namespace StreamVideo.Core
                                     $"Foreground audio reconciliation queued on native iOS coordinator "
                                     + $"(gen={reconciled.OwnerGeneration}, seq={reconciled.InterruptionSequence}, "
                                     + $"sessionClobbered={sessionClobbered}).");
-                                _audioDeviceRestartAttempts = Math.Max(_audioDeviceRestartAttempts, reconciled.AttemptsUsed);
+                                _lastNativeRecoveryGeneration = reconciled.OwnerGeneration;
+                                _lastNativeRecoverySequence = reconciled.InterruptionSequence;
+                                _audioDeviceRestartAttempts = reconciled.AttemptsUsed;
+                                MarkManagedFallbackArmed(reconciled);
                                 _audioDeviceManager.ReapplySelectedOutputRoute();
                                 BeginAudioDeviceCheck(Time.unscaledTime, resetAttempts: false);
                             }
@@ -709,18 +755,21 @@ namespace StreamVideo.Core
                                     $"Running managed audio restart fallback on resume "
                                     + $"(state={reconciled.State}, sessionClobbered={sessionClobbered}, "
                                     + $"interrupted={interruptedWhileBackgrounded}, audioContinued={audioContinued}).");
+                                MarkManagedFallbackArmed(reconciled);
                                 rtcSession.RestartAudioDevicesAfterResume();
                                 _audioDeviceManager.ReapplySelectedOutputRoute();
                                 BeginAudioDeviceCheck(Time.unscaledTime);
                             }
                             else
                             {
+                                MarkManagedFallbackArmed(reconciled);
                                 _audioDeviceManager.ReapplySelectedOutputRoute();
                                 BeginAudioDeviceCheck(Time.unscaledTime);
                             }
                         }
                         else
                         {
+                            MarkManagedFallbackArmed(nativeStatus);
                             rtcSession.RestartAudioDevicesAfterResume();
                             _audioDeviceManager.ReapplySelectedOutputRoute();
                             BeginAudioDeviceCheck(Time.unscaledTime);
@@ -1227,6 +1276,10 @@ namespace StreamVideo.Core
         private ulong? _audioDeviceCheckBaseline;
         private ulong? _audioDeviceCheckCaptureBaseline;
         private int _audioDeviceRestartAttempts;
+        private ulong _lastNativeRecoveryGeneration;
+        private ulong _lastNativeRecoverySequence;
+        private ulong _managedFallbackArmedGeneration;
+        private ulong _managedFallbackArmedSequence;
         private bool _runMobilePauseForTests;
         private readonly StreamClientConfig _config;
         private MonoBehaviour _captureCoroutineRunner;

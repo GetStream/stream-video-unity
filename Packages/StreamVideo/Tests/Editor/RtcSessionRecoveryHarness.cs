@@ -1368,6 +1368,7 @@ namespace StreamVideo.Tests.Editor
 
         public override async Task<RTCStatsReport> GetStatsReportAsync(CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var gate = GetStatsReportGate;
             if (gate != null)
             {
@@ -1376,7 +1377,8 @@ namespace StreamVideo.Tests.Editor
                 await gate.Task;
             }
 
-            return await base.GetStatsReportAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            return null;
         }
 
         public override void AddIceCandidate(RTCIceCandidateInit iceCandidateInit)
@@ -1479,6 +1481,12 @@ namespace StreamVideo.Tests.Editor
         {
             RestartIceCount++;
             return base.RestartIce();
+        }
+
+        public override Task<RTCStatsReport> GetStatsReportAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult<RTCStatsReport>(null);
         }
 
         public void SimulateIceState(RTCIceConnectionState state)

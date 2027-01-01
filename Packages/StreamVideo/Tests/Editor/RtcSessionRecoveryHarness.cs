@@ -917,6 +917,28 @@ namespace StreamVideo.Tests.Editor
             _schedulePump?.Invoke();
         }
 
+        public void SendCallUpdatedEvent(string callCid, bool backstage, DateTimeOffset? endedAt = null)
+        {
+            var separator = callCid.IndexOf(':');
+            var callType = separator > 0 ? callCid.Substring(0, separator) : "default";
+            var callId = separator > 0 ? callCid.Substring(separator + 1) : callCid;
+
+            var callDto = BuildCallDto(callType, callId);
+            callDto.Backstage = backstage;
+            callDto.EndedAt = endedAt;
+
+            var payload = new Dictionary<string, object>
+            {
+                ["type"] = CoordinatorEventType.CallUpdated,
+                ["call_cid"] = callCid,
+                ["call"] = callDto,
+                ["capabilities_by_role"] = new Dictionary<string, List<string>>()
+            };
+
+            _wsInbound.Enqueue(Encoding.UTF8.GetBytes(_serializer.Serialize(payload)));
+            _schedulePump?.Invoke();
+        }
+
         public Task ConnectAsync(Uri uri, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1268,6 +1290,7 @@ namespace StreamVideo.Tests.Editor
         public Action CreateOfferHook { get; set; }
         public Action InitTracksHook { get; set; }
         public Func<ISfuClient, Task> InitTracksAsyncHook { get; set; }
+        public TaskCompletionSource<bool> GetStatsReportGate { get; set; }
         public List<RTCIceCandidateInit> AddedIceCandidates { get; } = new List<RTCIceCandidateInit>();
         public List<TrackInfo> AnnouncedTracks { get; } = new List<TrackInfo>
         {
@@ -1341,6 +1364,21 @@ namespace StreamVideo.Tests.Editor
             }
 
             return RestartIceTask;
+        }
+
+        public override async Task<RTCStatsReport> GetStatsReportAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var gate = GetStatsReportGate;
+            if (gate != null)
+            {
+                GetStatsReportGate = null;
+                using var registration = cancellationToken.Register(() => gate.TrySetCanceled(cancellationToken));
+                await gate.Task;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            return null;
         }
 
         public override void AddIceCandidate(RTCIceCandidateInit iceCandidateInit)
@@ -1445,6 +1483,12 @@ namespace StreamVideo.Tests.Editor
             return base.RestartIce();
         }
 
+        public override Task<RTCStatsReport> GetStatsReportAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult<RTCStatsReport>(null);
+        }
+
         public void SimulateIceState(RTCIceConnectionState state)
         {
             MutableIceConnectionState = state;
@@ -1470,12 +1514,22 @@ namespace StreamVideo.Tests.Editor
     internal sealed class RecordingRecoverySession : RtcSession
     {
         public int PeakConcurrentAttempts { get; private set; }
+        public int? OverrideFinalStatsTimeoutMs { get; set; }
+        public List<(string reason, CallLeaveReason leaveReason)> StopCalls { get; }
+            = new List<(string reason, CallLeaveReason leaveReason)>();
 
         public RecordingRecoverySession(ISfuWebSocketFactory factory, Func<IStreamCall, HttpClient> httpClientFactory,
             ILogs logs, ISerializer serializer, ITimeService clock, StreamVideoLowLevelClient client,
             StreamClientConfig config, INetworkMonitor network)
             : base(factory, httpClientFactory, logs, serializer, clock, client, config, network)
         {
+        }
+
+        internal override Task StopAsync(string reason, int finalStatsTimeoutMs,
+            CallLeaveReason leaveReason = CallLeaveReason.Unknown)
+        {
+            StopCalls.Add((reason, leaveReason));
+            return base.StopAsync(reason, OverrideFinalStatsTimeoutMs ?? finalStatsTimeoutMs, leaveReason);
         }
 
         protected override Task ReconnectFast() => CountAttemptAsync(base.ReconnectFast);

@@ -5,9 +5,9 @@ namespace StreamVideo.Libs.iOSAudioManagers
 {
     /// <summary>
     /// Manages iOS AVAudioSession configuration for WebRTC calls.
-    /// Sets <c>category = PlayAndRecord</c> and <c>mode = VideoChat</c> with options
-    /// <c>AllowBluetooth | AllowBluetoothA2DP | AllowAirPlay</c>, plus
-    /// <c>DefaultToSpeaker</c> when the stored output route is Speaker.
+    /// Sets <c>category = PlayAndRecord</c> and <c>mode = VideoChat</c>/<c>VoiceChat</c> with
+    /// route-specific Bluetooth, AirPlay, and Speaker options, plus <c>MixWithOthers</c> when
+    /// enabled via <see cref="SetMixWithOthers"/> (<c>StreamAudioConfig.IosMixWithOthers</c>).
     /// That engages the <b>VoiceProcessingIO</b> audio unit (hardware AEC, NS, AGC).
     ///
     /// <para>
@@ -66,6 +66,12 @@ namespace StreamVideo.Libs.iOSAudioManagers
 
         [DllImport("__Internal")]
         private static extern void _StreamResetOutputRoute();
+
+        [DllImport("__Internal")]
+        private static extern void _StreamSetMixWithOthers(int enabled);
+
+        [DllImport("__Internal")]
+        private static extern void _StreamEnsureNativeRecoveryBridgeReady();
 #endif
 
         /// <summary>
@@ -223,7 +229,8 @@ namespace StreamVideo.Libs.iOSAudioManagers
         /// <summary>
         /// <c>true</c> when the iOS <c>AVAudioSession</c> is currently configured and healthy
         /// for WebRTC VoiceProcessingIO (<c>PlayAndRecord</c>, <c>VideoChat</c>/<c>VoiceChat</c>,
-        /// and expected I/O buffer / sample rate on non-Bluetooth-voice routes).
+        /// expected I/O buffer / sample rate on non-Bluetooth-voice routes, and requested
+        /// <c>MixWithOthers</c> unless degraded by an OS route fallback).
         /// </summary>
         /// <exception cref="PlatformNotSupportedException">Thrown on non-iOS targets.</exception>
         public static bool IsAudioSessionReadyForWebRTC
@@ -301,6 +308,32 @@ namespace StreamVideo.Libs.iOSAudioManagers
             _StreamResetOutputRoute();
 #else
             throw NotSupported(nameof(ResetOutputRoute));
+#endif
+        }
+
+        /// <summary>
+        /// Snapshots whether the active iOS audio owner requests <c>AVAudioSessionCategoryOptionMixWithOthers</c>.
+        /// Must be called before the first <see cref="ConfigureForWebRTC"/> activation for a call.
+        /// </summary>
+        internal static void SetMixWithOthers(bool enabled)
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            _StreamSetMixWithOthers(enabled ? 1 : 0);
+#else
+            throw NotSupported(nameof(SetMixWithOthers));
+#endif
+        }
+
+        /// <summary>
+        /// Ensures iOS notification observers (<c>AVAudioSession</c> + <c>UIApplication</c>) and
+        /// the native WebRTC recovery session callbacks are registered before taking audio ownership.
+        /// </summary>
+        internal static void EnsureNativeRecoveryBridgeReady()
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            _StreamEnsureNativeRecoveryBridgeReady();
+#else
+            throw NotSupported(nameof(EnsureNativeRecoveryBridgeReady));
 #endif
         }
 

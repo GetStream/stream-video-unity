@@ -35,6 +35,7 @@ namespace StreamVideo.Tests.Editor
                 enableRed: true,
                 enableDtx: true,
                 suspendAudioOnBackground: true,
+                iosMixWithOthers: false,
                 defaultResolution: VideoResolution.Res_240p);
 
             var second = StreamClientConfig.Default;
@@ -52,6 +53,7 @@ namespace StreamVideo.Tests.Editor
                 enableRed: false,
                 enableDtx: false,
                 suspendAudioOnBackground: false,
+                iosMixWithOthers: true,
                 defaultResolution: VideoResolution.Res_1080p,
                 "Mutating a previously fetched StreamClientConfig.Default must not affect subsequent reads.");
         }
@@ -67,6 +69,7 @@ namespace StreamVideo.Tests.Editor
                 enableRed: true,
                 enableDtx: true,
                 suspendAudioOnBackground: true,
+                iosMixWithOthers: false,
                 defaultResolution: VideoResolution.Res_720p);
 
             var clone = source.Clone();
@@ -85,6 +88,7 @@ namespace StreamVideo.Tests.Editor
                 enableRed: false,
                 enableDtx: false,
                 suspendAudioOnBackground: false,
+                iosMixWithOthers: true,
                 defaultResolution: VideoResolution.Res_144p);
 
             AssertConfigValues(
@@ -94,6 +98,7 @@ namespace StreamVideo.Tests.Editor
                 enableRed: true,
                 enableDtx: true,
                 suspendAudioOnBackground: true,
+                iosMixWithOthers: false,
                 defaultResolution: VideoResolution.Res_720p,
                 "Mutating the source config after Clone must not affect the snapshot.");
         }
@@ -113,6 +118,7 @@ namespace StreamVideo.Tests.Editor
                 nameof(StreamAudioConfig.EnableRed),
                 nameof(StreamAudioConfig.EnableDtx),
                 nameof(StreamAudioConfig.SuspendAudioOnBackground),
+                nameof(StreamAudioConfig.IosMixWithOthers),
             });
             AssertPublicPropertiesMatch(typeof(StreamVideoConfig), new[]
             {
@@ -134,6 +140,7 @@ namespace StreamVideo.Tests.Editor
                     enableRed: true,
                     enableDtx: true,
                     suspendAudioOnBackground: true,
+                    iosMixWithOthers: false,
                     defaultResolution: VideoResolution.Res_240p);
 
                 MutateAllFields(
@@ -143,6 +150,7 @@ namespace StreamVideo.Tests.Editor
                     enableRed: true,
                     enableDtx: true,
                     suspendAudioOnBackground: true,
+                    iosMixWithOthers: false,
                     defaultResolution: VideoResolution.Res_360p);
 
                 var clientAConfig = GetClientConfig(clientA);
@@ -166,6 +174,7 @@ namespace StreamVideo.Tests.Editor
                     enableRed: false,
                     enableDtx: false,
                     suspendAudioOnBackground: false,
+                    iosMixWithOthers: true,
                     defaultResolution: VideoResolution.Res_1080p,
                     "Client A must retain default configuration values after Default is mutated.");
                 AssertConfigValues(
@@ -175,6 +184,7 @@ namespace StreamVideo.Tests.Editor
                     enableRed: false,
                     enableDtx: false,
                     suspendAudioOnBackground: false,
+                    iosMixWithOthers: true,
                     defaultResolution: VideoResolution.Res_1080p,
                     "Client B must retain default configuration values after its original config and Default are mutated.");
                 AssertConfigValues(
@@ -184,6 +194,7 @@ namespace StreamVideo.Tests.Editor
                     enableRed: false,
                     enableDtx: false,
                     suspendAudioOnBackground: false,
+                    iosMixWithOthers: true,
                     defaultResolution: VideoResolution.Res_1080p,
                     "Client A RtcSession must retain default configuration values.");
                 AssertConfigValues(
@@ -193,6 +204,7 @@ namespace StreamVideo.Tests.Editor
                     enableRed: false,
                     enableDtx: false,
                     suspendAudioOnBackground: false,
+                    iosMixWithOthers: true,
                     defaultResolution: VideoResolution.Res_1080p,
                     "Client B RtcSession must retain default configuration values.");
             }
@@ -209,6 +221,7 @@ namespace StreamVideo.Tests.Editor
                 enableRed: true,
                 enableDtx: true,
                 suspendAudioOnBackground: true,
+                iosMixWithOthers: false,
                 defaultResolution: VideoResolution.Res_720p);
 
             using (var clientA = (StreamVideoClient)StreamVideoClient.CreateDefaultClient(sharedConfig))
@@ -221,6 +234,7 @@ namespace StreamVideo.Tests.Editor
                     enableRed: false,
                     enableDtx: false,
                     suspendAudioOnBackground: false,
+                    iosMixWithOthers: true,
                     defaultResolution: VideoResolution.Res_144p);
 
                 AssertConfigValues(
@@ -230,6 +244,7 @@ namespace StreamVideo.Tests.Editor
                     enableRed: true,
                     enableDtx: true,
                     suspendAudioOnBackground: true,
+                    iosMixWithOthers: false,
                     defaultResolution: VideoResolution.Res_720p,
                     "Client A must keep its snapshotted config after the shared caller config is mutated.");
                 AssertConfigValues(
@@ -239,6 +254,7 @@ namespace StreamVideo.Tests.Editor
                     enableRed: true,
                     enableDtx: true,
                     suspendAudioOnBackground: true,
+                    iosMixWithOthers: false,
                     defaultResolution: VideoResolution.Res_720p,
                     "Client B must keep its snapshotted config after the shared caller config is mutated.");
 
@@ -288,6 +304,7 @@ namespace StreamVideo.Tests.Editor
                     EnableRed = true,
                     EnableDtx = true,
                     SuspendAudioOnBackground = false,
+                    IosMixWithOthers = false,
                 },
                 Video =
                 {
@@ -304,6 +321,7 @@ namespace StreamVideo.Tests.Editor
                     enableRed: false,
                     enableDtx: false,
                     suspendAudioOnBackground: true,
+                    iosMixWithOthers: true,
                     defaultResolution: VideoResolution.Res_144p);
 
                 await harness.ConnectAndJoinAsync();
@@ -319,6 +337,8 @@ namespace StreamVideo.Tests.Editor
                     "PublisherPeerConnection must observe the snapshotted EnableRed value.");
                 Assert.That(publisherAudioConfig.EnableDtx, Is.True,
                     "PublisherPeerConnection must observe the snapshotted EnableDtx value.");
+                Assert.That(sessionAudioConfig.IosMixWithOthers, Is.False,
+                    "RtcSession must observe the snapshotted IosMixWithOthers value rather than post-construction mutations.");
 
                 var requestedResolution = InvokeGetRequestedVideoResolution(harness.Session, participant: null);
                 Assert.That(requestedResolution, Is.EqualTo(VideoResolution.Res_720p),
@@ -343,6 +363,7 @@ namespace StreamVideo.Tests.Editor
             bool enableRed,
             bool enableDtx,
             bool suspendAudioOnBackground,
+            bool iosMixWithOthers,
             VideoResolution defaultResolution)
         {
             config.LogLevel = logLevel;
@@ -350,6 +371,7 @@ namespace StreamVideo.Tests.Editor
             config.Audio.EnableRed = enableRed;
             config.Audio.EnableDtx = enableDtx;
             config.Audio.SuspendAudioOnBackground = suspendAudioOnBackground;
+            config.Audio.IosMixWithOthers = iosMixWithOthers;
             config.Video.DefaultParticipantVideoResolution = defaultResolution;
         }
 
@@ -360,6 +382,7 @@ namespace StreamVideo.Tests.Editor
             bool enableRed,
             bool enableDtx,
             bool suspendAudioOnBackground,
+            bool iosMixWithOthers,
             VideoResolution defaultResolution,
             string context)
         {
@@ -373,6 +396,8 @@ namespace StreamVideo.Tests.Editor
                 $"{context} (Audio.EnableDtx mismatch)");
             Assert.That(config.Audio.SuspendAudioOnBackground, Is.EqualTo(suspendAudioOnBackground),
                 $"{context} (Audio.SuspendAudioOnBackground mismatch)");
+            Assert.That(config.Audio.IosMixWithOthers, Is.EqualTo(iosMixWithOthers),
+                $"{context} (Audio.IosMixWithOthers mismatch)");
             Assert.That(config.Video.DefaultParticipantVideoResolution, Is.EqualTo(defaultResolution),
                 $"{context} (Video.DefaultParticipantVideoResolution mismatch)");
         }

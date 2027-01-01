@@ -32,6 +32,17 @@
         /// </summary>
         public bool SuspendAudioOnBackground { get; set; }
 
+        /// <summary>
+        /// When true (default), configures the iOS <c>AVAudioSession</c> with
+        /// <c>AVAudioSessionCategoryOptionMixWithOthers</c> so call audio can play concurrently with
+        /// media from other apps instead of interrupting or being interrupted by them.
+        /// Enabling mixing changes what users hear while other media plays during a call; it does not
+        /// publish other apps' audio into the call. Set to <c>false</c> to preserve exclusive call
+        /// audio on iOS. Ignored on non-iOS platforms.
+        /// Snapshotted when the client is created and applied when a call takes iOS audio ownership.
+        /// </summary>
+        public bool IosMixWithOthers { get; set; } = true;
+
         internal StreamAudioConfig Clone()
         {
             return new StreamAudioConfig
@@ -39,6 +50,7 @@
                 EnableRed = EnableRed,
                 EnableDtx = EnableDtx,
                 SuspendAudioOnBackground = SuspendAudioOnBackground,
+                IosMixWithOthers = IosMixWithOthers,
             };
         }
     }

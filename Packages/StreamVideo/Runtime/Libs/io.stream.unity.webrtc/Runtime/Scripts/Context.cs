@@ -429,6 +429,73 @@ namespace Unity.WebRTC
             NativeMethods.UnmuteAudioPlayback(self);
         }
 
+        public void GetAudioHealthStats(
+            out ulong playoutFrames,
+            out ulong targetCaptureCallbacks,
+            out ulong captureTargetToken,
+            out bool playbackOpen,
+            out bool captureAttached)
+        {
+            NativeMethods.GetAudioHealthStats(
+                self,
+                out playoutFrames,
+                out targetCaptureCallbacks,
+                out captureTargetToken,
+                out playbackOpen,
+                out captureAttached);
+        }
+
+        public ulong AcquireAudioRecoveryOwner(
+            bool backgroundAudioEligible,
+            bool mixWithOthersRequested,
+            int outputRoute,
+            bool capturePermissionGranted,
+            bool captureDeviceValid)
+        {
+            return NativeMethods.AcquireAudioRecoveryOwner(
+                self,
+                backgroundAudioEligible,
+                mixWithOthersRequested,
+                outputRoute,
+                capturePermissionGranted,
+                captureDeviceValid);
+        }
+
+        public ulong ReleaseAudioRecoveryOwner()
+        {
+            return NativeMethods.ReleaseAudioRecoveryOwner(self);
+        }
+
+        public void UpdateAudioRecoveryPolicy(
+            bool backgroundAudioEligible,
+            bool mixWithOthersRequested,
+            int outputRoute,
+            bool capturePermissionGranted,
+            bool captureDeviceValid,
+            bool managedAudioSuspended)
+        {
+            NativeMethods.UpdateAudioRecoveryPolicy(
+                self,
+                backgroundAudioEligible,
+                mixWithOthersRequested,
+                outputRoute,
+                capturePermissionGranted,
+                captureDeviceValid,
+                managedAudioSuspended);
+        }
+
+        public AudioRecoveryStatusSnapshot GetAudioRecoveryStatus()
+        {
+            NativeMethods.GetAudioRecoveryStatus(self, out var status);
+            return status;
+        }
+
+        public AudioRecoveryStatusSnapshot TriggerForegroundAudioReconcile(bool forceIfSessionUnhealthy)
+        {
+            NativeMethods.TriggerForegroundAudioReconcile(self, forceIfSessionUnhealthy, out var status);
+            return status;
+        }
+
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX
         public int GetCaptureDeviceCount()
         {

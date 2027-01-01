@@ -538,7 +538,8 @@ int _StreamConfigureAudioSessionForWebRTC() {
               ioBufferMs, preferredIoBufferMs);
     }
 
-    _StreamMaximizeInputGain();
+    // Leave adjustable preamp inputGain alone so iOS VPIO HW AGC + WebRTC AGC2 manage levels
+    // without pinning adjustable routes to 1.0 and amplifying background noise.
 
     return ok ? 1 : 0;
 }
